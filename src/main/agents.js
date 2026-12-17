@@ -3,6 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -11,30 +12,35 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
-import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, cdpRefusal, formatRead, humanCheck, parseKey, requestAllowed } from '../shared/agent-rules.js';
+import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, formatRead, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
+import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
 import { crawl } from './crawl.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { asContext, pageCall, readPage } from './reader.js';
+import { cleanLog } from '../shared/timeline.js';
+import { safeName, uniquePath } from '../shared/downloads.js';
+import { BACKGROUNDS } from '../shared/backgrounds.js';
+import { allEngines, usableEngines } from '../shared/engines.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const HANDOFF_TIMEOUT_MS = 180_000;
+/** "More time" adds this much, up to HANDOFF_MAX_MS from the start. */
+const HANDOFF_EXTEND_MS = 180_000;
+const HANDOFF_MAX_MS = 15 * 60_000;
+const HANDOFF_NOTE_CHARS = 500;
 // Many Cloudflare checks pass by themselves within a few seconds; only hand over the ones that don't.
 const CHECK_SETTLE_MS = 6000;
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const LOG_LIMIT = 300;
+const LOG_LIMIT = 1000;
+/** Screenshots after page actions, kept in memory only (never written to disk). */
+const SHOT_LIMIT = 150;
+const SHOT_TOOLS = new Set(['open', 'click', 'type', 'choose', 'press', 'scroll', 'navigate', 'handoff']);
 
-/**
- * @typedef {object} LogEntry
- * @property {number} at
- * @property {string} agent
- * @property {string} tool
- * @property {string} detail
- * @property {'ok' | 'denied' | 'error'} result
- */
+/** @typedef {import('../shared/timeline.js').LogEntry} LogEntry */
 
 /** @param {string} text */
 const text = (text) => ({ content: [{ type: /** @type {const} */ ('text'), text }] });
@@ -49,19 +55,22 @@ class Refused extends Error {}
  * @property {() => object} status          Window, tabs, memory, mode.
  * @property {(visible: boolean) => void} setVisible  Show the window, or keep running invisibly (pages still render).
  * @property {(changes: Record<string, unknown>) => object} setSettings  Returns the settings after the change.
+ * @property {(file: string) => void} setBackgroundImage  Use a picture file as the new tab background.
  * @property {() => import('../shared/stats.js').Stats} stats
  * @property {(query: string) => { title: string, url: string }[]} history
+ * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
  * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string) => void} attention  Bring the window up on this tab and tell the user why.
+ * @property {(tabId: number, message: string, id: string) => void} attention  Bring the window up on this tab and tell the user why.
+ * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
 /** Settings agents may never change: their own permissions and ports. */
-const LOCKED_SETTINGS = new Set(['agentControl', 'agentsEnabled', 'agentPort', 'askBeforeActing', 'cdpPort', 'setupDone']);
+const LOCKED_SETTINGS = new Set(['agentControl', 'agentsEnabled', 'agentPort', 'askBeforeActing', 'cdpPort', 'setupDone', 'siteRules', 'agentRunner', 'claudeModel', 'agentLiberal']);
 
-/** Agents may only load web pages and Keiro pages: never file://, so a page can't talk an agent into reading local files. @param {string} input */
+/** Agents may only load web pages and Keiroid pages: never file://, so a page can't talk an agent into reading local files. @param {string} input */
 function agentUrl(input) {
   const url = toUrl(input);
-  if (!/^(https?|keiro):/.test(url)) throw new Refused('Agents can only open http(s) pages.');
+  if (!/^(https?|keiroid):/.test(url)) throw new Refused('Agents can only open http(s) pages.');
   return url;
 }
 
@@ -85,10 +94,16 @@ function settled(wc, timeout = LOAD_TIMEOUT_MS) {
 
 export class Agents extends EventEmitter {
   /**
-   * @param {{ tabs: import('./tabs.js').Tabs, store: import('./store.js').Store, shields: import('./shields.js').Shields, dir: string, control?: BrowserControl }} deps
+   * @param {{ tabs: import('./tabs.js').Tabs, store: import('./store.js').Store, shields: import('./shields.js').Shields, dir: string, control?: BrowserControl, downloadsDir?: () => string, privateDirs?: string[] }} deps
+   *   downloadsDir: where `pdf` saves. privateDirs: Keiroid's own data (profiles, secrets), never uploaded.
    */
-  constructor({ tabs, store, shields, dir, control }) {
+  constructor({ tabs, store, shields, dir, control, downloadsDir = () => dir, privateDirs = [] }) {
     super();
+    this.downloadsDir = downloadsDir;
+    /** True inside a tool call from a restricted session (a model on this computer): no full control there. */
+    this.restricted = new AsyncLocalStorage();
+    /** Folders `upload` never sends from. */
+    this.privateDirs = [dir, ...privateDirs].map((d) => path.resolve(d));
     /** Window, settings and usage hooks from main, for the browser tools. */
     this.control = control;
     this.tabs = tabs;
@@ -102,10 +117,42 @@ export class Agents extends EventEmitter {
     this.server = null;
     /** @type {Map<string, { transport: StreamableHTTPServerTransport, mcp: McpServer }>} */
     this.sessions = new Map();
+    /** The tabs each agent connection used, so they can be closed once it disconnects. @type {WeakMap<McpServer, Set<number>>} */
+    this.used = new WeakMap();
+    this.logFile = path.join(dir, 'agent-log.json');
     /** @type {LogEntry[]} */
-    this.log = [];
-    /** approve: Allow / Deny. handoff: the user does something in the tab, then Done. @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', resolve: (allowed: boolean) => void }>} */
+    this.log = this.loadLog();
+    this.nextLogId = Math.max(0, ...this.log.map((e) => e.id)) + 1;
+    /** @type {Map<number, string>} entry id → JPEG data URL */
+    this.shots = new Map();
+    /** @type {NodeJS.Timeout | undefined} */
+    this.saveTimer = undefined;
+    /**
+     * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent).
+     * until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     */
     this.pending = new Map();
+  }
+
+  /** An agent disconnected: its tabs start their short wait before closing. @param {McpServer} mcp */
+  finished(mcp) {
+    for (const id of this.used.get(mcp) ?? []) {
+      const tab = this.tabs.get(id);
+      if (tab?.owner === 'agent') tab.agentDone = Date.now();
+    }
+  }
+
+  /** Close agent tabs that are done (see agentTabFinished). Returns how many closed. */
+  closeFinished(now = Date.now()) {
+    const waiting = new Set([...this.pending.values()].map((p) => p.tabId));
+    let closed = 0;
+    for (const tab of [...this.tabs.all.values()]) {
+      if (!agentTabFinished({ owner: tab.owner, active: tab.id === this.tabs.activeId, waiting: waiting.has(tab.id), lastUsed: tab.lastUsed, agentDone: tab.agentDone }, now)) continue;
+      this.tabs.close(tab.id);
+      closed++;
+    }
+    return closed;
   }
 
   get url() {
@@ -184,6 +231,7 @@ export class Agents extends EventEmitter {
         });
         transport.onclose = () => {
           if (transport.sessionId) this.sessions.delete(transport.sessionId);
+          this.finished(mcp);
           this.changed();
         };
         await mcp.connect(transport);
@@ -224,7 +272,7 @@ export class Agents extends EventEmitter {
 
   /** Full control: agents may use the user's tabs (never private tabs or Settings) without asking. */
   get full() {
-    return this.store.settings.agentControl !== 'ask';
+    return !this.restricted.getStore() && this.store.settings.agentControl !== 'ask';
   }
 
   /** @param {import('./tabs.js').Tab} tab */
@@ -233,55 +281,152 @@ export class Agents extends EventEmitter {
     return this.full && tab.owner === 'user' && !tab.private && !tab.internal;
   }
 
-  /** @param {number} tabId */
-  async usableTab(tabId) {
+  /** The user's rule for a URL (Settings → Agents & MCP → Sites). @param {string} url */
+  siteRule(url) {
+    return siteRuleFor(this.store.settings.siteRules, url);
+  }
+
+  /** Refuse a URL on a site the user blocked agents from. Returns the URL. @param {string} url */
+  checkSite(url) {
+    if (this.siteRule(url) === 'block') throw new Refused(`The user blocked agents on ${siteOf(url)}.`);
+    return url;
+  }
+
+  /** A URL an agent may load: web or Keiroid pages only, not on a blocked site. @param {string} input */
+  allowedUrl(input) {
+    return this.checkSite(agentUrl(input));
+  }
+
+  /** @param {import('./tabs.js').Tab} tab */
+  urlOf(tab) {
+    return tab.restore?.entries[tab.restore.index]?.url ?? tab.wc.getURL();
+  }
+
+  /**
+   * A file an agent may upload: an absolute path to an existing file, outside Keiroid's own data (profiles, passwords,
+   * keys). Returns the resolved path. @param {string} file
+   */
+  uploadable(file) {
+    if (!path.isAbsolute(file)) throw new Refused(`Give an absolute path: ${file}`);
+    let real = '';
+    try {
+      real = fs.realpathSync(file);
+    } catch {
+      throw new Refused(`No file at ${file}`);
+    }
+    if (!fs.statSync(real).isFile()) throw new Refused(`${file} is not a file.`);
+    const inside = (/** @type {string} */ dir) => { const rel = path.relative(dir, real); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
+    if (this.privateDirs.some(inside)) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
+    return real;
+  }
+
+  /**
+   * A tab the agent may use, awake. While the page shows an alert, confirm or prompt it can't run anything, so every tool
+   * but `dialog` refuses with what the dialog says.
+   * @param {number} tabId @param {{ dialog?: boolean }} [opts]
+   */
+  async usableTab(tabId, opts = {}) {
     const tab = this.tabs.get(tabId);
     if (!tab || !this.reachable(tab)) throw new Refused(`No tab ${tabId} you can use. Call tabs to list yours, or open one.`);
+    this.checkSite(this.urlOf(tab));
     tab.lastUsed = Date.now();
     if (tab.owner === 'agent') this.tabs.raise(tab);
     if (tab.sleeping) await this.tabs.wake(tab);
+    await cdp.watchDialogs(tab.wc).catch(() => {});
+    const open = cdp.openDialog(tab.wc);
+    if (open && !opts.dialog) throw new Refused(`The page shows a ${open.type} dialog: "${open.message}". Answer it with the dialog tool first.`);
     return tab;
   }
 
   /**
-   * Ask the user before acting on a tab they shared. Agent tabs need no approval.
-   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action
+   * Ask the user before acting on a tab they shared. Agent tabs need no approval. `always` asks whatever the tab, site
+   * rule or control level (sending the user's files to a site).
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {{ always?: boolean }} [opts]
    */
-  async approve(tab, agent, action) {
-    if (tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing) return;
+  async approve(tab, agent, action, opts = {}) {
+    const url = tab.wc.getURL();
+    const rule = this.siteRule(url);
+    this.checkSite(url);
+    // Liberal agents (the default) are never asked; only a site the user blocked stops them (checkSite above).
+    if (this.store.settings.agentLiberal) return;
+    // "Ask" sites ask for every action, even in the agent's own tabs or with full control. "Allow" sites never ask.
+    if (!opts.always && rule !== 'ask' && (rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing)) return;
+    const site = siteOf(url) || undefined;
     const id = crypto.randomUUID();
     const allowed = await new Promise((resolve) => {
       const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
       this.pending.set(id, {
-        id, tabId: tab.id, agent, action, kind: 'approve',
+        id, tabId: tab.id, agent, action, kind: 'approve', site,
         resolve: (/** @type {boolean} */ ok) => {
           clearTimeout(timer);
           resolve(ok);
         },
       });
       this.tabs.activate(tab.id);
+      this.control?.attention(tab.id, `${agent} wants to ${action}. Allow or Deny in Keiroid.`, id);
       this.changed();
     });
     if (!allowed) throw new Refused('The user said no to this action.');
   }
 
   /**
-   * Hand a tab to the user for something only a person should do. Resolves true when they click Done (or `cleared`
-   * reports the job done by itself), false if they cancel, agents are stopped, or it times out.
+   * A click or key that opened a popup (a "Sign in with Google" window): tell the agent which tab it is.
+   * @param {number | undefined} tabId @param {any} result
+   */
+  announcePopups(tabId, result) {
+    if (tabId === undefined || !Array.isArray(result?.content)) return;
+    for (const popup of this.tabs.all.values()) {
+      if (popup.opener !== tabId || popup.announced) continue;
+      popup.announced = true;
+      result.content.push({ type: 'text', text: `\nA new tab opened from tab ${tabId} (a link or a sign-in popup): tab ${popup.id}, ${siteOf(this.urlOf(popup)) || 'loading'}. Read it and act there; for a login only the user can do, call handoff with tab ${popup.id}, then come back to tab ${tabId}. Its page can't report back to tab ${tabId} by itself.` });
+    }
+  }
+
+  /**
+   * Hand a tab to the user for something only a person should do. Resolves when they click Done (or `cleared`
+   * reports the job done by itself), with their note for the agent; `done` is false if they cancel, agents are
+   * stopped, or time runs out. They can ask for more time, up to HANDOFF_MAX_MS.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {() => Promise<boolean>} [cleared]
+   * @returns {Promise<{ done: boolean, note: string }>}
    */
   handoff(tab, agent, action, cleared) {
     const id = crypto.randomUUID();
+    const started = Date.now();
     return new Promise((resolve) => {
       /** @type {NodeJS.Timeout | undefined} */
       let poll;
-      const timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
-      this.pending.set(id, { id, tabId: tab.id, agent, action, kind: 'handoff', resolve: (ok) => { clearTimeout(timer); clearInterval(poll); resolve(ok); } });
+      let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
+      const request = {
+        id, tabId: tab.id, agent, action, kind: /** @type {const} */ ('handoff'), started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
+        extend: () => {
+          request.until = Math.min(request.until + HANDOFF_EXTEND_MS, started + HANDOFF_MAX_MS);
+          clearTimeout(timer);
+          timer = setTimeout(() => this.answer(id, false), request.until - Date.now());
+        },
+        resolve: (/** @type {boolean} */ ok, note = '') => { clearTimeout(timer); clearInterval(poll); resolve({ done: ok, note }); },
+      };
+      this.pending.set(id, request);
       if (cleared) poll = setInterval(() => void cleared().then((done) => done && this.answer(id, true), () => {}), 1000);
-      if (this.control) this.control.attention(tab.id, `${agent} needs you: ${action}`);
+      if (this.control) this.control.attention(tab.id, `${agent} needs you: ${action}`, id);
       else this.tabs.activate(tab.id);
       this.changed();
     });
+  }
+
+  /** "More time" on a handoff. @param {string} id */
+  extend(id) {
+    const request = this.pending.get(id);
+    if (request?.kind !== 'handoff' || !request.extend) return;
+    request.extend();
+    this.changed();
+  }
+
+  /** After a load: if the page ended up on a blocked site (a redirect), leave it. @param {import('./tabs.js').Tab} t */
+  async leaveBlocked(t) {
+    const url = t.wc.getURL();
+    if (this.siteRule(url) !== 'block') return;
+    await t.wc.loadURL('about:blank').catch(() => {});
+    throw new Refused(`The page went to ${siteOf(url)}, where the user blocked agents.`);
   }
 
   /** The page as the human-check detector sees it. @param {import('./tabs.js').Tab} t */
@@ -297,6 +442,9 @@ export class Agents extends EventEmitter {
    * @param {import('./tabs.js').Tab} t @param {string} agent @returns {Promise<string>} a note for the agent, or ''
    */
   async passCheck(t, agent) {
+    // A dialog stops the page: report it instead of reading the page (which would wait for the dialog).
+    const open = cdp.openDialog(t.wc);
+    if (open) return `\nThe page opened a ${open.type} dialog: "${open.message}". Answer it with the dialog tool.`;
     let check = await this.pageCheck(t);
     if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. If it stops you, call handoff.`;
     const until = Date.now() + CHECK_SETTLE_MS;
@@ -306,17 +454,18 @@ export class Agents extends EventEmitter {
     }
     if (!check?.blocking) return '';
     const provider = check.provider;
-    const done = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
+    const { done } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
     await settled(t.wc);
     return done ? `\nA ${provider} human check came up; the user completed it.` : `\nA ${provider} human check is still waiting for the user. Call read later.`;
   }
 
-  /** The user's answer from the agent bar. @param {string} id @param {boolean} allowed */
-  answer(id, allowed) {
+  /** The user's answer from the agent bar, with their note for the agent on a handoff. @param {string} id @param {boolean} allowed @param {string} [note] */
+  answer(id, allowed, note = '') {
     const request = this.pending.get(id);
     if (!request) return;
     this.pending.delete(id);
-    request.resolve(allowed);
+    request.resolve(allowed, note.trim().slice(0, HANDOFF_NOTE_CHARS));
+    this.control?.resolved?.(id);
     this.changed();
   }
 
@@ -335,17 +484,69 @@ export class Agents extends EventEmitter {
     this.emit('change');
   }
 
-  /** @param {Omit<LogEntry, 'at'>} entry */
+  /** @param {Omit<LogEntry, 'at' | 'id'>} entry @returns {LogEntry} */
   record(entry) {
-    this.log.push({ ...entry, at: Date.now() });
-    if (this.log.length > LOG_LIMIT) this.log.splice(0, this.log.length - LOG_LIMIT);
+    const saved = { ...entry, id: this.nextLogId++, at: Date.now() };
+    this.log.push(saved);
+    if (this.log.length > LOG_LIMIT) {
+      for (const gone of this.log.splice(0, this.log.length - LOG_LIMIT)) this.shots.delete(gone.id);
+    }
+    this.saveLog();
+    this.changed();
+    return saved;
+  }
+
+  /** @returns {LogEntry[]} */
+  loadLog() {
+    try {
+      return cleanLog(JSON.parse(fs.readFileSync(this.logFile, 'utf8')), LOG_LIMIT);
+    } catch {
+      return [];
+    }
+  }
+
+  /** Write the log a moment after the last change (screenshots stay in memory). */
+  saveLog() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      const data = JSON.stringify(this.log.map(({ shot, ...rest }) => rest));
+      fs.promises.writeFile(this.logFile, data, { mode: 0o600 }).catch((error) => console.error('Saving the agent log failed:', error));
+    }, 1000);
+  }
+
+  clearLog() {
+    this.log = [];
+    this.shots.clear();
+    this.saveLog();
+    this.changed();
+  }
+
+  /**
+   * Keep a small screenshot of the tab after an action, for the timeline.
+   * @param {LogEntry} entry @param {number} tabId
+   */
+  async snap(entry, tabId) {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.private || tab.internal || tab.wc.isDestroyed()) return;
+    const image = await tab.wc.capturePage().catch(() => null);
+    if (!image || image.isEmpty()) return;
+    const small = image.getSize().width > 480 ? image.resize({ width: 480, quality: 'good' }) : image;
+    this.shots.set(entry.id, `data:image/jpeg;base64,${small.toJPEG(70).toString('base64')}`);
+    entry.shot = true;
+    for (const id of this.shots.keys()) {
+      if (this.shots.size <= SHOT_LIMIT) break;
+      this.shots.delete(id);
+      const old = this.log.find((e) => e.id === id);
+      if (old) delete old.shot;
+    }
     this.changed();
   }
 
   // ---------- tools ----------
 
-  buildServer() {
-    const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  /** @param {{ restricted?: boolean }} [opts] */
+  buildServer(opts = {}) {
+    const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: INSTRUCTIONS, capabilities: { logging: {} } });
     const who = () => agentName(mcp.server.getClientVersion()?.name);
 
     /**
@@ -353,25 +554,45 @@ export class Agents extends EventEmitter {
      * @template {Record<string, unknown>} A
      * @param {string} tool
      * @param {(args: A) => string} describe
-     * @param {(args: A, agent: string) => Promise<any>} run
+     * @param {(args: A, agent: string, ctx: { tab?: number }) => Promise<any>} run
      */
     const guarded = (tool, describe, run) => async (/** @type {A} */ args) => {
       const agent = who();
       const detail = describe(args).slice(0, 200);
-      if (this.paused) return fail('The user paused agents in Keiro. Ask them to resume.');
+      if (this.paused) return fail('The user paused agents in Keiroid. Ask them to resume.');
       const tabId = typeof args.tab === 'number' ? args.tab : undefined;
       const tab = tabId === undefined ? undefined : this.tabs.get(tabId);
       if (tab) {
         tab.activity = { agent, text: `${tool} ${detail}`.trim(), at: Date.now() };
         this.tabs.changed();
       }
+      const started = Date.now();
+      /** Tools that open a tab say which one here, for the timeline. */
+      const ctx = { tab: tabId };
+      const where = () => {
+        const t = ctx.tab === undefined ? undefined : this.tabs.get(ctx.tab);
+        const site = t && !t.wc.isDestroyed() ? siteOf(this.urlOf(t)) : '';
+        return { ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site ? { site } : {}) };
+      };
+      const used = () => {
+        const t = ctx.tab === undefined ? undefined : this.tabs.get(ctx.tab);
+        if (t?.owner !== 'agent') return;
+        t.agentDone = 0;
+        const set = this.used.get(mcp) ?? new Set();
+        set.add(t.id);
+        this.used.set(mcp, set);
+      };
       try {
-        const result = await run(args, agent);
-        this.record({ agent, tool, detail, result: 'ok' });
+        const result = await this.restricted.run(Boolean(opts.restricted), () => run(args, agent, ctx));
+        used();
+        this.announcePopups(tabId, result);
+        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where() });
+        if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
         return result;
       } catch (error) {
+        used();
         const refused = error instanceof Refused || error instanceof keiro.KeiroError;
-        this.record({ agent, tool, detail, result: refused ? 'denied' : 'error' });
+        this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
         return fail(error instanceof Error ? error.message : String(error));
       }
@@ -386,7 +607,9 @@ export class Agents extends EventEmitter {
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('search', (a) => a.query, async ({ query, deep }) => {
       const key = this.store.secret('keiroKey');
-      const results = deep ? await keiro.deep(key, query) : await keiro.search(key, query);
+      // No key: Keiro Free (keyless Lite, a few a day). Deep always needs a key.
+      const zdr = this.store.settings.keiroZdr;
+      const results = deep ? await keiro.deep(key, query, zdr) : key ? await (this.store.settings.keiroSearch === 'lite' ? keiro.lite : keiro.search)(key, query, zdr) : await keiro.lite('', query);
       return text(results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet.slice(0, 500)}`).join('\n') || 'No results.');
     }));
 
@@ -395,7 +618,8 @@ export class Agents extends EventEmitter {
       inputSchema: { url: z.string().url() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('extract', (a) => a.url, async ({ url }) => {
-      const page = await keiro.extract(this.store.secret('keiroKey'), url);
+      this.checkSite(url);
+      const page = await keiro.extract(this.store.secret('keiroKey'), url, this.store.settings.keiroZdr);
       return text(formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }));
     }));
 
@@ -404,22 +628,24 @@ export class Agents extends EventEmitter {
       inputSchema: { url: z.string().url(), max_chars: z.number().int().min(1000).max(200_000).optional() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('crawl', (a) => a.url, async ({ url, max_chars }, agent) => {
-      agentUrl(url);
+      this.allowedUrl(url);
       const fetched = await crawl(url).catch(() => null);
       if (fetched) {
+        this.checkSite(fetched.url);
         const note = fetched.via === 'llms.txt' ? 'From the site’s llms.txt.' : 'Read over HTTP without a browser: text hidden by stylesheets may be included.';
         return text(`${note}
 ${formatRead({ title: fetched.title, url: fetched.url, markdown: fetched.markdown, elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
       }
       const key = this.store.secret('keiroKey');
       if (key) {
-        const page = await keiro.extract(key, url);
+        const page = await keiro.extract(key, url, this.store.settings.keiroZdr);
         return text(`Read with KeiroLabs extract.
 ${formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
       }
-      const opened = this.tabs.create(agentUrl(url), { owner: 'agent', agent, activate: false });
+      const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, activate: false });
       try {
         await settled(opened.wc);
+        await this.leaveBlocked(opened);
         return text(`Needed a browser tab.
 ${formatRead(await readPage(opened.wc), max_chars)}`);
       } finally {
@@ -439,10 +665,12 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     mcp.registerTool('open', {
       description: 'Open a URL (or search words) in a new agent tab and return the page as read would.',
       inputSchema: { url: z.string().min(1).max(4000), max_chars: z.number().int().min(1000).max(200_000).optional() },
-    }, guarded('open', (a) => a.url, async ({ url, max_chars }, agent) => {
-      const opened = this.tabs.create(agentUrl(url), { owner: 'agent', agent, activate: false });
+    }, guarded('open', (a) => a.url, async ({ url, max_chars }, agent, ctx) => {
+      const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, activate: false });
+      ctx.tab = opened.id;
       opened.activity = { agent, text: `open ${url}`, at: Date.now() };
       await settled(opened.wc);
+      await this.leaveBlocked(opened).catch((error) => { this.tabs.close(opened.id); throw error; });
       const note = await this.passCheck(opened, agent);
       return text(`Tab ${opened.id}${note}\n${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
@@ -524,14 +752,109 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       return text(`At ${pos.y} of ${Math.max(0, pos.height - pos.viewport)} px.`);
     }));
 
+    mcp.registerTool('hover', {
+      description: 'Move the mouse over a control, for menus and tooltips that open on hover.',
+      inputSchema: { tab, ref },
+    }, guarded('hover', (a) => a.ref, async ({ tab: id, ref: r }, agent) => {
+      const t = await this.usableTab(id);
+      const target = await pageCall(t.wc, 'target', r);
+      if (!target) throw new Refused(`No control ${r} on this page. Call read again.`);
+      await this.approve(t, agent, `hover "${target.label}"`);
+      await cdp.hover(t.wc, target.x, target.y);
+      return text(`Hovering "${target.label}". Call read to see what opened.`);
+    }));
+
+    mcp.registerTool('drag', {
+      description: 'Drag one control onto another with the mouse (sortable lists, sliders, drag and drop).',
+      inputSchema: { tab, from: ref, to: ref },
+    }, guarded('drag', (a) => `${a.from} → ${a.to}`, async ({ tab: id, from, to }, agent) => {
+      const t = await this.usableTab(id);
+      const start = await pageCall(t.wc, 'target', from);
+      if (!start) throw new Refused(`No control ${from} on this page. Call read again.`);
+      const end = await pageCall(t.wc, 'target', to);
+      if (!end) throw new Refused(`No control ${to} on this page. Call read again.`);
+      await this.approve(t, agent, `drag "${start.label}" onto "${end.label}"`);
+      // Scrolling the second into view can move the first: measure it again.
+      const again = await pageCall(t.wc, 'target', from);
+      const kind = await cdp.drag(t.wc, again ?? start, end);
+      await settled(t.wc);
+      return text(`Dragged "${start.label}" onto "${end.label}"${kind === 'html5' ? ' (drag and drop)' : ''}.`);
+    }));
+
+    mcp.registerTool('upload', {
+      description: 'Choose files for a file input, by absolute path on this computer. The user is always asked first, with the file names.',
+      inputSchema: { tab, ref, files: z.array(z.string().min(1).max(1000)).min(1).max(10) },
+    }, guarded('upload', (a) => `${a.ref} ${a.files.map((f) => path.basename(f)).join(', ')}`, async ({ tab: id, ref: r, files }, agent) => {
+      const t = await this.usableTab(id);
+      const paths = files.map((f) => this.uploadable(f));
+      const input = await pageCall(t.wc, 'fileInput', r);
+      if (!input) throw new Refused(`No control ${r} on this page. Call read again.`);
+      if (!input.ok) throw new Refused(`"${input.label}" is not a file input.`);
+      if (paths.length > 1 && !input.multiple) throw new Refused(`"${input.label}" takes one file.`);
+      await this.approve(t, agent, `upload ${paths.map((f) => path.basename(f)).join(', ')} to ${siteOf(t.wc.getURL()) || 'this page'}`, { always: true });
+      await cdp.setFiles(t.wc, r, paths);
+      await settled(t.wc);
+      return text(`Chose ${paths.length === 1 ? path.basename(paths[0]) : `${paths.length} files`} for "${input.label}".`);
+    }));
+
+    mcp.registerTool('dialog', {
+      description: 'See or answer an alert, confirm or prompt the page opened. accept=false dismisses (Cancel); text fills a prompt.',
+      inputSchema: { tab, accept: z.boolean().optional().describe('Leave out to only see the dialog'), text: z.string().max(2000).optional() },
+    }, guarded('dialog', (a) => (a.accept === undefined ? 'status' : a.accept ? 'accept' : 'dismiss'), async ({ tab: id, accept, text: value }, agent) => {
+      const t = await this.usableTab(id, { dialog: true });
+      const open = cdp.openDialog(t.wc);
+      if (!open) return text('No dialog is open.');
+      if (accept === undefined) return text(`${open.type}: "${open.message}"${open.type === 'prompt' ? ` (default "${open.defaultPrompt}")` : ''}`);
+      await this.approve(t, agent, `${accept ? 'accept' : 'dismiss'} the ${open.type} "${open.message.slice(0, 80)}"`);
+      await cdp.answerDialog(t.wc, accept, open.type === 'prompt' && accept ? value ?? open.defaultPrompt : undefined);
+      await settled(t.wc);
+      return text(`${accept ? 'Accepted' : 'Dismissed'} the ${open.type}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}`);
+    }));
+
+    mcp.registerTool('wait', {
+      description: 'Wait until text or a CSS selector appears on the page (gone=true: until it disappears). With neither, wait for the page to finish loading.',
+      inputSchema: {
+        tab, text: z.string().max(500).optional(), selector: z.string().max(500).optional(), gone: z.boolean().optional(),
+        timeout_ms: z.number().int().min(100).max(60_000).optional().describe('Default 10000'),
+      },
+      annotations: { readOnlyHint: true },
+    }, guarded('wait', (a) => a.text ?? a.selector ?? 'load', async ({ tab: id, text: needle, selector, gone, timeout_ms }) => {
+      const t = await this.usableTab(id);
+      const timeout = timeout_ms ?? 10_000;
+      const started = Date.now();
+      if (!needle && !selector) {
+        await settled(t.wc, timeout);
+        return text(`${t.wc.isLoading() ? 'Still loading' : 'Loaded'} after ${Date.now() - started} ms: ${t.wc.getTitle()} ${t.wc.getURL()}`);
+      }
+      const met = await pageCall(t.wc, 'waitFor', needle ?? '', selector ?? '', Boolean(gone), timeout);
+      const what = [needle && `"${needle}"`, selector].filter(Boolean).join(' and ');
+      return text(met ? `${what} ${gone ? 'gone' : 'there'} after ${Date.now() - started} ms.` : `Gave up after ${timeout} ms: ${what} ${gone ? 'still there' : 'not there'}.`);
+    }));
+
+    mcp.registerTool('pdf', {
+      description: 'Save a tab as a PDF in the downloads folder and return its path.',
+      inputSchema: { tab, landscape: z.boolean().optional() },
+    }, guarded('pdf', (a) => `tab ${a.tab}`, async ({ tab: id, landscape }) => {
+      const t = await this.usableTab(id);
+      const data = await t.wc.printToPDF({ landscape: Boolean(landscape), printBackground: true });
+      const folder = this.downloadsDir();
+      fs.mkdirSync(folder, { recursive: true });
+      const file = uniquePath(folder, `${safeName(t.wc.getTitle() || siteOf(t.wc.getURL()) || 'page')}.pdf`);
+      fs.writeFileSync(file, data);
+      return text(`Saved ${file} (${Math.round(data.length / 1024)} KB).`);
+    }));
+
     mcp.registerTool('handoff', {
-      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Shows them the tab and waits (up to 3 minutes) until they click Done.',
+      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note.',
       inputSchema: { tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"') },
     }, guarded('handoff', (a) => a.task, async ({ tab: id, task }, agent) => {
       const t = await this.usableTab(id);
-      const done = await this.handoff(t, agent, task);
+      // The agent's client shows this as a log line in its chat; the user also gets Keiroid's own notification.
+      void mcp.server.sendLoggingMessage({ level: 'warning', logger: SERVER, data: `Waiting for you in Keiroid: ${task}. Open the tab, then click Done (or leave a note).` }).catch(() => {});
+      const { done, note } = await this.handoff(t, agent, task);
       await settled(t.wc);
-      return text(done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : 'The user didn’t finish (cancelled, or 3 minutes passed).');
+      const said = note ? `\nThe user's note: ${note}` : '';
+      return text(done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`);
     }));
 
     mcp.registerTool('navigate', {
@@ -539,7 +862,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       inputSchema: { tab, to: z.string().min(1).max(4000).describe('A URL, search words, or back | forward | reload') },
     }, guarded('navigate', (a) => a.to, async ({ tab: id, to }, agent) => {
       const t = await this.usableTab(id);
-      const target = ['back', 'forward', 'reload'].includes(to) ? '' : agentUrl(to);
+      const target = ['back', 'forward', 'reload'].includes(to) ? '' : this.allowedUrl(to);
       await this.approve(t, agent, `go to ${to}`);
       const history = t.wc.navigationHistory;
       if (to === 'back') history.goBack();
@@ -547,6 +870,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       else if (to === 'reload') t.wc.reload();
       else void t.wc.loadURL(target).catch(() => {});
       await settled(t.wc);
+      await this.leaveBlocked(t);
       const check = await this.passCheck(t, agent);
       return text(`Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}`);
     }));
@@ -592,7 +916,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         response: { status: n.status, statusText: n.error, httpVersion: '', headers: [], cookies: [], content: { size: -1, mimeType: '' }, redirectURL: '', headersSize: -1, bodySize: -1 },
         cache: {}, timings: { send: 0, wait: 0, receive: 0 }, _resourceType: n.type,
       }));
-      const har = { log: { version: '1.2', creator: { name: 'Keiro', version: '0.1' }, pages: [{ startedDateTime: entries[0]?.startedDateTime ?? new Date().toISOString(), id: 'page', title: t.wc.getURL(), pageTimings: {} }], entries } };
+      const har = { log: { version: '1.2', creator: { name: 'Keiroid', version: '0.1' }, pages: [{ startedDateTime: entries[0]?.startedDateTime ?? new Date().toISOString(), id: 'page', title: t.wc.getURL(), pageTimings: {} }], entries } };
       return text(JSON.stringify(har));
     }));
 
@@ -609,27 +933,46 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('devtools', {
-      description: 'Chrome DevTools for a tab. cdp: send any DevTools protocol method (a few that reach past the tab, or touch the user\'s cookies, are refused). inspect: an element\'s HTML, box, computed styles and matching CSS rules (by ref from read, or CSS selector). performance: page metrics and load timing. coverage: how much of each script and stylesheet ran (optionally across a reload). open: show DevTools to the user in a tab.',
+      description: 'Chrome DevTools for a tab. cdp: send any DevTools protocol method (a few that reach past the tab, or touch the user\'s cookies, are refused). inspect: an element\'s HTML, box, computed styles and matching CSS rules (by ref from read, or CSS selector). performance: page metrics and load timing. coverage: how much of each script and stylesheet ran (optionally across a reload). open: show DevTools to the user in a tab. screen: emulate a device or size, colour scheme, print media, reduced motion, vision deficiency, network throttling, and where DevTools dock (opens DevTools; closing them resets the screen).',
       inputSchema: {
         tab,
-        action: z.enum(['cdp', 'inspect', 'performance', 'coverage', 'open']),
+        action: z.enum(['cdp', 'inspect', 'performance', 'coverage', 'open', 'screen']),
         method: z.string().max(100).optional().describe('For cdp, like DOM.getDocument'),
         params: z.record(z.string(), z.unknown()).optional().describe('For cdp'),
         ref: ref.optional().describe('For inspect'),
         selector: z.string().max(500).optional().describe('For inspect, instead of ref'),
         reload: z.boolean().optional().describe('For coverage: reload first, to cover page load'),
         ms: z.number().int().min(500).max(15_000).optional().describe('For coverage: how long to record (default 3000)'),
+        screen: z.object({
+          device: z.enum(/** @type {[string, ...string[]]} */ (DEVICE_IDS)).optional(),
+          width: z.number().int().min(200).max(4096).optional(),
+          height: z.number().int().min(200).max(4096).optional(),
+          rotate: z.boolean().optional(),
+          scheme: z.enum(['auto', 'light', 'dark']).optional(),
+          media: z.enum(['', 'print']).optional(),
+          reducedMotion: z.boolean().optional(),
+          vision: z.enum(/** @type {[string, ...string[]]} */ ([...VISION])).optional(),
+          throttle: z.enum(/** @type {[string, ...string[]]} */ (Object.keys(THROTTLE))).optional(),
+          dock: z.enum(['auto', 'right', 'bottom', 'left']).optional(),
+        }).optional().describe('For screen'),
       },
-    }, guarded('devtools', (/** @type {any} */ a) => `${a.action}${a.method ? ` ${a.method}` : ''} tab ${a.tab}`, async (/** @type {any} */ { tab: id, action, method, params, ref: elementRef, selector, reload, ms }, /** @type {string} */ agent) => {
+    }, guarded('devtools', (/** @type {any} */ a) => `${a.action}${a.method ? ` ${a.method}` : ''} tab ${a.tab}`, async (/** @type {any} */ { tab: id, action, method, params, ref: elementRef, selector, reload, ms, screen }, /** @type {string} */ agent) => {
       const t = await this.usableTab(id);
       const userTab = t.owner !== 'agent';
-      await this.approve(t, agent, action === 'open' ? 'show DevTools' : `use DevTools (${action}${method ? ` ${method}` : ''})`);
+      await this.approve(t, agent, action === 'open' ? 'show DevTools' : action === 'screen' ? 'change the screen mode' : `use DevTools (${action}${method ? ` ${method}` : ''})`);
       const wc = t.wc;
       const send = (/** @type {string} */ m, /** @type {Record<string, unknown>} */ p = {}) => cdp.send(wc, m, p);
       const cap = (/** @type {unknown} */ v) => {
         const out = typeof v === 'string' ? v : JSON.stringify(v, null, 1) ?? 'undefined';
         return text(out.length > CDP_RESULT_LIMIT ? `${out.slice(0, CDP_RESULT_LIMIT)}\n…cut at ${CDP_RESULT_LIMIT} characters` : out);
       };
+      if (action === 'screen') {
+        if (!t.devtools) this.tabs.openDevTools(t);
+        await this.tabs.setScreen(t.id, screen ?? {});
+        const size = screenSize(t.screen);
+        const viewport = await send('Runtime.evaluate', { expression: 'JSON.stringify([innerWidth, innerHeight, devicePixelRatio])', returnByValue: true }).catch(() => null);
+        return text(`Screen: ${size ? `${size.width}×${size.height} at ${size.dpr}x${size.mobile ? ', mobile, touch' : ''}` : 'responsive'}; scheme ${t.screen.scheme}; network ${t.screen.throttle}; vision ${t.screen.vision}${t.screen.media ? `; media ${t.screen.media}` : ''}${t.screen.reducedMotion ? '; reduced motion' : ''}. Page viewport ${viewport?.result?.value ?? 'unknown'}.`);
+      }
       if (action === 'open') {
         if (!t.wc.isDevToolsOpened()) this.tabs.openDevTools(t);
         return text(`DevTools is open beside the page in tab ${id}.`);
@@ -641,7 +984,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         return cap(await send(method, params ?? {}));
       }
       if (action === 'inspect') {
-        const css = elementRef ? `[data-keiro-ref="${elementRef}"]` : selector;
+        const css = elementRef ? `[data-keiroid-ref="${elementRef}"]` : selector;
         if (!css) throw new Refused('inspect needs a ref from read, or a CSS selector.');
         await send('DOM.enable');
         await send('CSS.enable');
@@ -773,23 +1116,24 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     const control = this.control;
     if (!control) return;
     const needFull = () => {
-      if (!this.full) throw new Refused('This needs full control. The user can turn it on in Keiro: Settings > Agents & MCP.');
+      if (!this.full) throw new Refused('This needs full control. The user can turn it on in Keiroid: Settings > Agents & MCP.');
     };
     const json = (/** @type {unknown} */ v) => text(JSON.stringify(v, null, 2));
 
     mcp.registerTool('browser', {
-      description: 'Keiro itself: status (window, tabs, memory, control level), show or hide the window (hidden keeps running and pages still render, for working without a screen), switch to a user tab, or open a URL in a user tab.',
+      description: 'Keiroid itself: status (window, tabs, memory, control level), show or hide the window (headed / headless: hidden keeps running and pages still render, for working without a screen), switch to a user tab, or open a URL in a user tab.',
       inputSchema: {
-        action: z.enum(['status', 'show', 'hide', 'activate', 'open']),
+        action: z.enum(['status', 'show', 'hide', 'headed', 'headless', 'activate', 'open']),
         tab: tab.optional().describe('For activate'),
         url: z.string().min(1).max(4000).optional().describe('For open'),
       },
     }, guarded('browser', (/** @type {any} */ a) => `${a.action}${a.tab ? ` ${a.tab}` : ''}${a.url ? ` ${a.url}` : ''}`, async (/** @type {any} */ { action, tab: id, url }) => {
       if (action === 'status') return json(control.status());
       needFull();
-      if (action === 'show' || action === 'hide') {
-        control.setVisible(action === 'show');
-        return text(action === 'show' ? 'Window shown.' : 'Window hidden. Keiro keeps running; pages still render, so read, click and screenshot work.');
+      if (['show', 'hide', 'headed', 'headless'].includes(action)) {
+        const show = action === 'show' || action === 'headed';
+        control.setVisible(show);
+        return text(show ? 'Window shown (headed).' : 'Window hidden (headless). Keiroid keeps running; pages still render, so read, click and screenshot work.');
       }
       if (action === 'activate') {
         const t = await this.usableTab(Number(id));
@@ -797,13 +1141,14 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         return text(`Tab ${t.id} is now the active tab.`);
       }
       if (!url) throw new Refused('Give a url to open.');
-      const opened = this.tabs.create(agentUrl(url));
+      const opened = this.tabs.create(this.allowedUrl(url));
       await settled(opened.wc);
+      await this.leaveBlocked(opened);
       return text(`Opened user tab ${opened.id}: ${opened.wc.getTitle()} ${opened.wc.getURL()}`);
     }));
 
     mcp.registerTool('settings', {
-      description: 'Read Keiro settings, or change them with full control (theme, accent, background, searchEngine, shieldsLevel, toolbar, startup, …). Agent permissions, ports and API keys can\'t be changed this way.',
+      description: 'Read Keiroid settings, or change them with full control (theme, accent, background, searchEngine, shieldsLevel, toolbar, startup, …). Agent permissions, ports and API keys can\'t be changed this way.',
       inputSchema: { set: z.record(z.string(), z.unknown()).optional() },
     }, guarded('settings', (/** @type {any} */ a) => (a.set ? Object.keys(a.set).join(', ') : 'get'), async (/** @type {any} */ { set }) => {
       if (!set) return json(this.store.settings);
@@ -817,8 +1162,73 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       return text(`Changed: ${changed.join(', ') || 'nothing'}${ignored.length ? `. Not changed (unknown or invalid value): ${ignored.join(', ')}` : ''}`);
     }));
 
+    mcp.registerTool('newtab', {
+      description: 'The new tab page: list the backgrounds, widgets and search engines; set a background, a gradient (2-3 colours) or a picture (an absolute path to a PNG, JPEG, WebP, GIF or SVG you made or found); add, update or remove widgets (note, tasks, list with links, countdown, clock, calendar, system, working now and more); set the search engine. Changing them needs full control.',
+      inputSchema: {
+        action: z.enum(['list', 'background', 'image', 'gradient', 'engine', 'widgets', 'add-widget', 'remove-widget']),
+        id: z.string().max(80).optional().describe('For background: a background id. For engine: a search engine id. For remove-widget: the widget id.'),
+        file: z.string().max(1000).optional().describe('For image: absolute path of the picture'),
+        colors: z.array(z.string().regex(/^#[0-9a-fA-F]{6}$/)).min(2).max(3).optional().describe('For gradient: 2 or 3 colours like #1f2a44'),
+        angle: z.number().min(0).max(360).optional().describe('For gradient: direction in degrees'),
+        widget: z.object({
+          id: z.string().max(20).optional().describe('An existing widget id updates it; leave out to add one'),
+          type: z.enum(['stats', 'clock', 'calendar', 'countdown', 'note', 'tasks', 'list', 'bookmarks', 'recent', 'system', 'working']),
+          slot: z.enum(['tl', 'tc', 'tr', 'ml', 'under', 'mr', 'bl', 'bc', 'br']).optional(), look: z.enum(['card', 'plain']).optional(), size: z.enum(['small', 'medium', 'large']).optional(),
+          text: z.string().max(600).optional().describe('Note, tasks (one per line, [x] = done) or list lines (Name | https://address)'),
+          label: z.string().max(40).optional().describe('Countdown label or list title'), until: z.string().max(10).optional().describe('Countdown day, YYYY-MM-DD'),
+          items: z.array(z.string().max(20)).max(5).optional().describe('Today: blocked, saved, upgrades, cookies, links'),
+          hour12: z.boolean().optional(), seconds: z.boolean().optional(), date: z.boolean().optional(), count: z.number().int().min(1).max(10).optional(),
+        }).optional().describe('For add-widget'),
+      },
+    }, guarded('newtab', (/** @type {any} */ a) => `${a.action} ${a.id ?? a.file ?? a.widget?.type ?? ''}`.trim(), async (/** @type {any} */ { action, id, file, colors, angle, widget }) => {
+      const s = this.store.settings;
+      if (action === 'list') {
+        const engines = usableEngines(allEngines(s.customEngines), Boolean(this.store.secret('keiroKey')));
+        return text([
+          `Background: ${s.background}. Options: ${BACKGROUNDS.map((b) => `${b.id} (${b.name})`).join(', ')}.`,
+          `Custom background: gradient with 2-3 colours and an angle. Widgets: ${s.widgets.length} (newtab widgets lists them; add-widget adds or updates; types stats, clock, calendar, countdown, note, tasks, list, bookmarks, recent, system, working; places tl tc tr ml under mr bl bc br).`,
+          `Search engine: ${s.searchEngine}. Options: ${engines.map((e) => e.id).join(', ')}.`,
+        ].join('\n'));
+      }
+      if (action === 'widgets') return text(s.widgets.map((w) => `${w.id}: ${w.type} at ${w.slot}, ${w.look}, ${w.size}${w.label ? `, "${w.label}"` : ''}`).join('\n') || 'No widgets.');
+      needFull();
+      if (action === 'gradient') {
+        if (!colors || colors.length < 2) throw new Refused('Give 2 or 3 colours like #1f2a44.');
+        control.setSettings({ background: 'custom', bgColors: colors, ...(angle === undefined ? {} : { bgAngle: angle }) });
+        return text(`The new tab now has a ${colors.length}-colour gradient.`);
+      }
+      if (action === 'add-widget') {
+        if (!widget) throw new Refused('Give a widget.');
+        const existing = widget.id ? s.widgets.find((w) => w.id === widget.id) : undefined;
+        const next = existing ? s.widgets.map((w) => (w.id === existing.id ? { ...w, ...widget } : w)) : [...s.widgets, { ...widget, id: `w-${Math.random().toString(36).slice(2, 8)}` }];
+        control.setSettings({ widgets: next });
+        const saved = this.store.settings.widgets;
+        return text(saved.length === next.length ? `${existing ? 'Updated' : 'Added'} the ${widget.type} widget (${saved[saved.length - 1]?.id}). Up to 12 widgets.` : 'Could not add it: up to 12 widgets.');
+      }
+      if (action === 'remove-widget') {
+        if (!id || !s.widgets.some((w) => w.id === id)) throw new Refused('Unknown widget id. Call newtab widgets.');
+        control.setSettings({ widgets: s.widgets.filter((w) => w.id !== id) });
+        return text(`Removed widget ${id}.`);
+      }
+      if (action === 'image') {
+        if (!file || !path.isAbsolute(file)) throw new Refused('Give the absolute path of a picture file.');
+        const real = this.uploadable(file);
+        this.control?.setBackgroundImage(real);
+        return text('The new tab now shows that picture.');
+      }
+      if (action === 'background') {
+        if (!id || !BACKGROUNDS.some((b) => b.id === id)) throw new Refused(`Unknown background. Options: ${BACKGROUNDS.map((b) => b.id).join(', ')}`);
+        if (id === 'image') throw new Refused('Use action image with a file.');
+        control.setSettings({ background: id });
+        return text(`Background: ${id}.`);
+      }
+      if (!id || !usableEngines(allEngines(s.customEngines), Boolean(this.store.secret('keiroKey'))).some((e) => e.id === id)) throw new Refused('Unknown search engine. Call newtab list for the ids.');
+      control.setSettings({ searchEngine: id });
+      return text(`Search engine: ${id}.`);
+    }));
+
     mcp.registerTool('usage', {
-      description: 'Memory and CPU used by Keiro, per process, with the tabs each page process serves.',
+      description: 'Memory and CPU used by Keiroid, per process, with the tabs each page process serves.',
       annotations: { readOnlyHint: true },
     }, guarded('usage', () => '', async () => {
       const s = control.stats();
@@ -833,11 +1243,22 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('history', {
-      description: 'Search the user\'s history and bookmarks (full control only).',
-      inputSchema: { query: z.string().max(200) },
-      annotations: { readOnlyHint: true },
-    }, guarded('history', (/** @type {any} */ a) => a.query, async (/** @type {any} */ { query }) => {
+      description: 'Search the user\'s history and bookmarks, or delete history (full control only). delete takes urls, a host (whole site), or a range.',
+      inputSchema: {
+        query: z.string().max(200).optional(),
+        delete: z.object({
+          urls: z.array(z.string().max(4000)).max(500).optional(),
+          host: z.string().max(253).optional(),
+          range: z.enum(['hour', 'today', 'week', 'month', 'all']).optional(),
+        }).optional(),
+      },
+      annotations: { destructiveHint: true },
+    }, guarded('history', (/** @type {any} */ a) => a.query ?? (a.delete ? 'delete' : ''), async (/** @type {any} */ { query = '', delete: del }) => {
       needFull();
+      if (del) {
+        const removed = control.deleteHistory(del);
+        return text(`Deleted ${removed} ${removed === 1 ? 'entry' : 'entries'}.`);
+      }
       return text(control.history(query).map((h) => `${h.title}  ${h.url}`).join('\n') || 'Nothing found.');
     }));
 
@@ -850,7 +1271,8 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
   }
 
-  state() {
+  /** @param {boolean} [withLog] The timeline is sent only while a panel shows it: it is the largest part of the state. */
+  state(withLog = false) {
     return {
       enabled: Boolean(this.server),
       paused: this.paused,
@@ -858,8 +1280,8 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       token: this.token,
       discoveryFile: this.discoveryFile,
       connected: this.connectedAgents(),
-      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind }) => ({ id, tabId, agent, action, kind })),
-      log: this.log.slice(-60).reverse(),
+      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, started, until, auto }) => ({ id, tabId, agent, action, kind, site, started, until, auto })),
+      log: withLog ? this.log.slice(-200) : [],
     };
   }
 }

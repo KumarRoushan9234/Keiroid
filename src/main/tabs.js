@@ -3,15 +3,29 @@ import { WebContentsView, clipboard } from 'electron';
 import { EventEmitter } from 'node:events';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
+import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
+import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
+import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
+import * as cdp from './cdp.js';
 
 /** @typedef {import('../shared/menu.js').MenuItem} MenuItem */
 
+
+/**
+ * Agent tabs are drawn (under the active tab) while an agent works in them, so input and screenshots work, and for
+ * this long after. Then they stop drawing, which frees graphics memory; the next tool call draws them again.
+ */
+export const AGENT_PAINT_MS = 60_000;
 
 /** A request that went wrong. Requests shields blocked on purpose don't count. @param {{ status: number, error: string }} n */
 export const isFailed = (n) => (n.error ? n.error !== 'net::ERR_BLOCKED_BY_CLIENT' && n.error !== 'net::ERR_ABORTED' : n.status >= 400);
 
 const LOG_LIMIT = 300;
 const WAKE_TIMEOUT_MS = 15_000;
+/** Space between the two pages in split view, where the divider is. */
+const SPLIT_GAP = 8;
+/** The gap between a page and its DevTools, where the UI draws the divider. */
+const DEVTOOLS_GAP = 6;
 
 /** @typedef {'user' | 'agent'} Owner */
 /** @typedef {{ level: string, text: string, source: string, at: number }} ConsoleEntry */
@@ -31,10 +45,14 @@ export class Tab {
     /** A private tab: in-memory profile, never in history or the session file, wiped when the last one closes. */
     this.private = incognito;
     this.pinned = false;
-    /** The Settings page (keiro://settings): a local page with the UI bridge, in its own in-memory session. */
+    /** The Settings page (keiroid://settings): a local page with the UI bridge, in its own in-memory session. */
     this.internal = false;
     /** Which agent opened this tab (agent tabs only). */
     this.agent = agent;
+    /** The tab whose link or window.open made this one (a sign-in popup), so the agent can be told. @type {number | null} */
+    this.opener = null;
+    /** The agent has been told about this popup. */
+    this.announced = false;
     /** A user tab the user has shared with agents. */
     this.shared = false;
     this.favicon = '';
@@ -47,8 +65,18 @@ export class Tab {
     /** Asleep: its page process was shut down to free memory. It reloads when you or an agent come back. */
     this.sleeping = false;
     this.lastUsed = Date.now();
+    /** When the agent that used this tab disconnected (0 while it's still connected). */
+    this.agentDone = 0;
     /** History from the last session, not loaded yet: loads when the tab is first shown. @type {import('./session.js').TabState | null} */
     this.restore = null;
+    /** The tab group it belongs to (user tabs only). @type {string | null} */
+    this.group = null;
+    /** DevTools for this page, docked beside it in the same tab. @type {WebContentsView | null} */
+    this.devtools = null;
+    /** Screen mode while DevTools are open (device, scheme, throttling). @type {import('../shared/devices.js').Screen} */
+    this.screen = { ...DEFAULT_SCREEN };
+    /** The device scale last sent to the page, so layout changes resend it only when it moves. */
+    this.screenScale = 0;
   }
   get wc() {
     return this.view.webContents;
@@ -69,12 +97,19 @@ export class Tabs extends EventEmitter {
     this.sessions = sessions;
     /** Default engine and custom engines for typed searches; main sets this. @type {() => import('../shared/address.js').SearchOptions} */
     this.searchOptions = () => ({});
+    /** Background for sign-in popups before their page paints (main sets it to the theme's). @type {() => string} */
+    this.popupBackground = () => '#ffffff';
     /** Set by main: the Settings page and the preload that gives it the UI bridge. @type {{ file: string, preload: string } | null} */
     this.internalPage = null;
     /** @type {Map<number, Tab>} */
     this.all = new Map();
+    /** Tab groups by id. @type {Map<string, import('../shared/groups.js').Group>} */
+    this.groups = new Map();
+    this.nextGroup = 1;
     /** @type {number | null} */
     this.activeId = null;
+    /** When a tab was last switched to. */
+    this.switchedAt = 0;
     /** Where web content goes, measured by the UI. */
     this.bounds = { x: 0, y: 80, width: 800, height: 600 };
     /** @type {NodeJS.Timeout | undefined} */
@@ -82,10 +117,18 @@ export class Tabs extends EventEmitter {
     for (const s of [sessions.user, sessions.agent, sessions.private]) this.watchNetwork(s);
     /** The tab showing a page in fullscreen (a video, say), which then covers the whole window. @type {number | null} */
     this.fullscreenId = null;
+    /** Split view: two tabs side by side, shown while either is the active tab. @type {{ left: number, right: number, ratio: number } | null} */
+    this.split = null;
+    /** DevTools' share of a tab's area, the same for every tab. */
+    this.devtoolsShare = 0.36;
+    /** Where DevTools dock in every tab. @type {'auto' | 'right' | 'bottom' | 'left'} */
+    this.devtoolsDock = 'auto';
     /** Extra right-click items main adds (reader mode and the like). @type {(tab: Tab, params: Electron.ContextMenuParams) => MenuItem[]} */
     this.pageMenu = () => [];
-    /** Draws a menu (main sets this to Keiro's own menus). @type {(items: MenuItem[], at: { x: number, y: number }, options?: { returnTo?: Electron.WebContents }) => void} */
+    /** Draws a menu (main sets this to Keiroid's own menus). @type {(items: MenuItem[], at: { x: number, y: number }, options?: { returnTo?: Electron.WebContents }) => void} */
     this.showMenu = () => {};
+    /** Whether a popup from this (user) tab should become a tab: set by main while an agent with full control is connected. @type {(tab: Tab) => boolean} */
+    this.popupAsTab = () => false;
     /** Opens DevTools docked beside the page (main sets this). @type {(tab: Tab, at?: { x: number, y: number }) => void} */
     this.inspect = () => {};
     win.on('resize', () => {
@@ -142,6 +185,7 @@ export class Tabs extends EventEmitter {
       // Restored tabs wait asleep until shown, so a restart with many tabs doesn't load them all at once.
       tab.restore = restore;
       tab.pinned = restore.pinned === true;
+      if (owner === 'user' && !tab.pinned && restore.group && this.groups.has(restore.group)) tab.group = restore.group;
       tab.sleeping = true;
     } else if (tab.internal && this.internalPage) {
       // It stays on its own page: no links, no popups, only #section changes.
@@ -171,11 +215,29 @@ export class Tabs extends EventEmitter {
     wc.on('did-start-loading', changed);
     wc.on('audio-state-changed', changed);
     wc.on('found-in-page', (_e, result) => this.emit('found', tab, result));
+    // keiroid://settings/<section> from Keiroid's own pages (the new tab's Customize gear) opens the Settings tab.
+    // Only keiroid:// pages may: a web page linking there does nothing.
+    wc.on('will-navigate', (e) => {
+      if (!e.url.startsWith('keiroid://settings')) return;
+      e.preventDefault();
+      if (tab.owner === 'user' && e.initiator?.url.startsWith('keiroid://')) this.emit('open-settings', new URL(e.url).pathname.slice(1));
+    });
+    // In split view, clicking or focusing a page makes it the active tab (the address bar follows).
+    const takeFocus = () => {
+      if (this.splitShown() && this.inSplit(tab) && this.activeId !== tab.id) {
+        this.activeId = tab.id;
+        tab.lastUsed = Date.now();
+        this.changed();
+      }
+    };
+    wc.on('focus', takeFocus);
+    wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') takeFocus(); });
     wc.on('enter-html-full-screen', () => this.setFullscreen(tab, true));
     wc.on('leave-html-full-screen', () => this.setFullscreen(tab, false));
     wc.on('did-stop-loading', changed);
     wc.on('page-favicon-updated', (_e, favicons) => {
       tab.favicon = favicons.find((f) => /^(https|data):/.test(f)) ?? '';
+      if (tab.favicon) this.emit('favicon', tab);
       changed();
     });
     wc.on('did-start-navigation', (details) => {
@@ -205,11 +267,14 @@ export class Tabs extends EventEmitter {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       // Real popups (window.open with a size) from the user's tabs open as popups, keeping window.opener:
       // "Sign in with Google / GitHub / Apple" flows report back to the page through it.
-      if (tab.owner === 'user' && disposition === 'new-window' && /^https:/.test(url)) {
-        return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, backgroundColor: '#ffffff' } };
+      // While an agent drives this tab (full control) a popup becomes a tab instead, which the agent can reach. The page loses
+      // window.opener then, so a login that reports back through it needs the user's own window.
+      if (tab.owner === 'user' && disposition === 'new-window' && /^https:/.test(url) && !this.popupAsTab(tab)) {
+        return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, backgroundColor: this.popupBackground() } };
       }
-      if (/^(https?|keiro):/.test(url)) {
-        this.create(url, { owner: tab.owner, agent: tab.agent, incognito: tab.private, activate: tab.owner === 'user' && disposition !== 'background-tab' });
+      if (/^(https?|keiroid):/.test(url)) {
+        const child = this.create(url, { owner: tab.owner, agent: tab.agent, incognito: tab.private, activate: tab.owner === 'user' && disposition !== 'background-tab' });
+        child.opener = tab.id;
       }
       return { action: 'deny' };
     });
@@ -224,17 +289,54 @@ export class Tabs extends EventEmitter {
   }
 
   /**
-   * DevTools docked inside the tab, beside the page (at the bottom when the window is narrow), the way Chrome does it.
+   * DevTools docked inside the tab, on the right of the page (under it when the window is narrow), the way Chrome does it.
+   * DevTools draws into a view of ours, so it moves, hides and closes with its tab and never opens a window.
    * With a point it selects the element there (Inspect). Calling it again with no point closes it.
    * @param {Tab} target @param {{ x: number, y: number }} [at]
    */
   openDevTools(target, at) {
     const wc = target.wc;
     if (wc.isDestroyed()) return;
-    if (wc.isDevToolsOpened() && !at) return wc.closeDevTools();
+    if (target.devtools && !at) return this.closeDevTools(target);
     if (target.sleeping) void this.wake(target);
-    if (!wc.isDevToolsOpened()) wc.openDevTools({ mode: this.bounds.width < 900 ? 'bottom' : 'right', activate: true });
+    if (!target.devtools) {
+      const view = new WebContentsView();
+      view.setBackgroundColor('#00000000');
+      target.devtools = view;
+      wc.setDevToolsWebContents(view.webContents);
+      wc.once('devtools-closed', () => this.dropDevTools(target));
+      wc.openDevTools({ mode: 'detach', activate: true });
+      this.win.contentView.addChildView(view, this.win.contentView.children.indexOf(target.view) + 1);
+      this.layout();
+      this.changed();
+    }
     if (at) wc.inspectElement(Math.round(at.x), Math.round(at.y));
+  }
+
+  /** @param {Tab} tab */
+  closeDevTools(tab) {
+    if (!tab.wc.isDestroyed() && tab.wc.isDevToolsOpened()) tab.wc.closeDevTools();
+    this.dropDevTools(tab);
+  }
+
+  /** Take a tab's DevTools view away (DevTools closed, or the tab did). @param {Tab} tab */
+  dropDevTools(tab) {
+    const view = tab.devtools;
+    if (!view) return;
+    tab.devtools = null;
+    // Screen modes belong to DevTools: closing it gives the page its own screen back.
+    if (!isPlainScreen(tab.screen) && !tab.wc.isDestroyed()) {
+      tab.screen = { ...DEFAULT_SCREEN };
+      void this.applyScreen(tab);
+    }
+    this.win.contentView.removeChildView(view);
+    // Closed on the next turn: right after closeDevTools the frontend still belongs to DevTools and ignores close().
+    const frontend = view.webContents;
+    setTimeout(() => { if (!frontend.isDestroyed()) frontend.close(); }, 0);
+    if (this.all.has(tab.id)) {
+      this.layout(false);
+      this.changed();
+    }
   }
 
   /** @param {Tab} tab @param {Electron.ContextMenuParams} params */
@@ -322,21 +424,31 @@ export class Tabs extends EventEmitter {
     return this.activeId === null ? undefined : this.all.get(this.activeId);
   }
 
+  /**
+   * Put a tab before another (or last with `null`): dragging a tab in the strip. Only user tabs move.
+   * @param {number} id @param {number | null} beforeId
+   */
+  move(id, beforeId) {
+    const tab = this.all.get(id);
+    if (!tab || tab.owner !== 'user' || id === beforeId || (beforeId !== null && !this.all.has(beforeId))) return;
+    const entries = [...this.all].filter(([key]) => key !== id);
+    const at = beforeId === null ? entries.length : entries.findIndex(([key]) => key === beforeId);
+    entries.splice(at, 0, [id, tab]);
+    this.all = new Map(entries);
+    this.changed();
+  }
+
   /** @param {number} id */
   activate(id) {
     const next = this.all.get(id);
     if (!next) return;
     const previous = this.active;
-    if (previous && previous !== next) {
-      if (this.fullscreenId === previous.id) void previous.wc.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
-      previous.view.setVisible(previous.owner === 'agent');
-    }
+    if (previous && previous !== next && this.fullscreenId === previous.id) void previous.wc.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
     this.activeId = id;
     next.lastUsed = Date.now();
+    this.switchedAt = next.lastUsed;
     if (next.sleeping) void this.wake(next);
-    next.view.setBounds(this.bounds);
-    next.view.setVisible(true);
-    this.win.contentView.addChildView(next.view); // re-adding moves it to the top
+    this.layout();
     this.changed();
   }
 
@@ -355,6 +467,11 @@ export class Tabs extends EventEmitter {
    */
   raise(tab) {
     if (tab.id === this.activeId) return;
+    if (!tab.view.getVisible()) {
+      // It stopped drawing while idle (AGENT_PAINT_MS): draw it again from scratch.
+      tab.view.setVisible(true);
+      tab.wc.invalidate();
+    }
     this.win.contentView.removeChildView(tab.view);
     this.win.contentView.addChildView(tab.view, this.belowActive());
   }
@@ -363,13 +480,19 @@ export class Tabs extends EventEmitter {
   close(id) {
     const tab = this.all.get(id);
     if (!tab) return;
-    if (tab.owner === 'user' && !tab.private) this.emit('closed', this.historyOf(tab));
+    if (tab.owner === 'user' && !tab.private && !tab.wc.isDestroyed()) this.emit('closed', this.historyOf(tab));
     if (this.fullscreenId === id) this.setFullscreen(tab, false);
     const order = [...this.all.keys()];
     const index = order.indexOf(id);
     this.all.delete(id);
+    this.dropDevTools(tab);
     this.win.contentView.removeChildView(tab.view);
     tab.wc.close();
+    if (tab.group) this.dropEmptyGroups();
+    if (this.split && (this.split.left === id || this.split.right === id)) {
+      this.split = null;
+      this.layout();
+    }
     // The last private tab closed: forget everything the private profile kept.
     if (tab.private && ![...this.all.values()].some((t) => t.private)) {
       void this.sessions.private.clearStorageData().catch(() => {});
@@ -382,6 +505,8 @@ export class Tabs extends EventEmitter {
       if (neighbour !== undefined) this.activate(neighbour);
       else this.create();
     }
+    // Every tab, any owner: whatever main keeps per tab is dropped.
+    this.emit('removed', id);
     this.changed();
   }
 
@@ -394,17 +519,29 @@ export class Tabs extends EventEmitter {
   sleepIdle(idleMs) {
     const now = Date.now();
     const awake = [...this.all.values()].filter((t) => !t.sleeping);
-    for (const tab of awake) {
+    const idle = (/** @type {Tab} */ tab) => {
       const wc = tab.wc;
-      if (tab.id === this.activeId || now - tab.lastUsed < idleMs) continue;
-      if (!/^https?:/.test(wc.getURL()) || wc.isLoading() || wc.isCurrentlyAudible() || wc.isDevToolsOpened()) continue;
-      const pid = wc.getOSProcessId();
-      if (!pid || awake.some((other) => other !== tab && !other.sleeping && other.wc.getOSProcessId() === pid)) continue;
-      tab.sleeping = true;
-      if (wc.debugger.isAttached()) wc.debugger.detach();
-      wc.forcefullyCrashRenderer();
+      return tab.id !== this.activeId && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
+    };
+    // Tabs on one site can share a page process (Memory saver). Stopping it stops all of them, so a process sleeps
+    // only when every tab in it is idle; then they all sleep together.
+    /** @type {Map<number, Tab[]>} */
+    const byProcess = new Map();
+    for (const tab of awake) {
+      const pid = tab.wc.getOSProcessId();
+      if (pid) byProcess.set(pid, [...(byProcess.get(pid) ?? []), tab]);
     }
-    this.changed();
+    let slept = false;
+    for (const group of byProcess.values()) {
+      if (!group.every(idle)) continue;
+      for (const tab of group) {
+        tab.sleeping = true;
+        if (tab.wc.debugger.isAttached()) tab.wc.debugger.detach();
+      }
+      group[0].wc.forcefullyCrashRenderer();
+      slept = true;
+    }
+    if (slept) this.changed();
   }
 
   /** Reload a sleeping tab in a fresh process; resolves when it has loaded. @param {Tab} tab */
@@ -445,7 +582,7 @@ export class Tabs extends EventEmitter {
     if (!on && this.fullscreenId !== tab.id) return;
     this.fullscreenId = on ? tab.id : null;
     this.win.setFullScreen(on);
-    tab.view.setBounds(on ? this.fullBounds() : this.bounds);
+    this.layout(false);
     if (on) this.win.contentView.addChildView(tab.view);
     this.changed();
   }
@@ -465,6 +602,11 @@ export class Tabs extends EventEmitter {
   /** @param {Tab} tab */
   togglePin(tab) {
     tab.pinned = !tab.pinned;
+    // Pinned tabs sit before every group, so pinning takes a tab out of its group.
+    if (tab.pinned && tab.group) {
+      tab.group = null;
+      this.dropEmptyGroups();
+    }
     this.changed();
   }
 
@@ -475,24 +617,313 @@ export class Tabs extends EventEmitter {
 
   /** A tab's history to save: what it would restore, or its back/forward list. @param {Tab} tab @returns {import('./session.js').TabState} */
   historyOf(tab) {
-    if (tab.restore) return { ...tab.restore, pinned: tab.pinned };
+    const group = tab.group ? { group: tab.group } : {};
+    if (tab.restore) return { ...tab.restore, pinned: tab.pinned, ...group };
     const history = tab.wc.navigationHistory;
     const entries = history.getAllEntries().map((e) => ({ url: e.url, title: e.title }));
     const index = history.getActiveIndex();
-    if (!entries.length) return { entries: [{ url: tab.wc.getURL(), title: tab.wc.getTitle() }], index: 0, pinned: tab.pinned };
+    if (!entries.length) return { entries: [{ url: tab.wc.getURL(), title: tab.wc.getTitle() }], index: 0, pinned: tab.pinned, ...group };
     const start = Math.max(0, Math.min(index - Math.floor(MAX_ENTRIES / 2), entries.length - MAX_ENTRIES));
-    return { entries: entries.slice(start, start + MAX_ENTRIES), index: index - start, pinned: tab.pinned };
+    return { entries: entries.slice(start, start + MAX_ENTRIES), index: index - start, pinned: tab.pinned, ...group };
   }
 
   /** User tabs in strip order with their history, and which one is active, for the session file. */
   sessionState() {
-    const user = [...this.all.values()].filter((t) => t.owner === 'user' && !t.private && !t.internal).sort((a, b) => Number(b.pinned) - Number(a.pinned));
-    return { tabs: user.map((t) => this.historyOf(t)), active: Math.max(0, user.findIndex((t) => t.id === this.activeId)) };
+    const user = this.ordered().filter((t) => !t.private && !t.internal);
+    const used = new Set(user.map((t) => t.group));
+    return {
+      tabs: user.map((t) => this.historyOf(t)),
+      active: Math.max(0, user.findIndex((t) => t.id === this.activeId)),
+      groups: [...this.groups.values()].filter((g) => used.has(g.id)),
+    };
+  }
+
+  // ---------- split view ----------
+
+  /** @param {Tab} tab */
+  inSplit(tab) {
+    return Boolean(this.split && (this.split.left === tab.id || this.split.right === tab.id));
+  }
+
+  /** The split is on screen: it exists and one of its tabs is the active tab. */
+  splitShown() {
+    return Boolean(this.split && this.activeId !== null && (this.split.left === this.activeId || this.split.right === this.activeId));
+  }
+
+  /** Where a tab's page goes: the whole window in fullscreen, its half in split view, else the content area. @param {Tab} tab */
+  boundsOf(tab) {
+    if (tab.id === this.fullscreenId) return this.fullBounds();
+    if (!this.split || !this.splitShown() || !this.inSplit(tab)) return this.bounds;
+    const [left, right] = splitRects(this.bounds, this.split.ratio, SPLIT_GAP);
+    return tab.id === this.split.left ? left : right;
+  }
+
+  /**
+   * Place and show pages for the active tab (and its split partner); hide the rest except agent tabs.
+   * `raise` puts them on top (after a tab change; main then raises the overlay above them).
+   */
+  /** A tab's page rectangle, and its DevTools' when they're open (never in fullscreen). @param {Tab} tab */
+  rectsOf(tab) {
+    const area = this.boundsOf(tab);
+    if (!tab.devtools || tab.id === this.fullscreenId) return /** @type {const} */ ([area, null]);
+    const [page, tools] = devtoolsRects(area, this.devtoolsShare, DEVTOOLS_GAP, this.devtoolsDock);
+    return /** @type {const} */ ([page, tools]);
+  }
+
+  /**
+   * Change a tab's screen mode (and where DevTools dock, for every tab). Only while its DevTools are open.
+   * @param {number} id @param {Record<string, unknown>} changes
+   */
+  async setScreen(id, changes) {
+    const tab = this.all.get(id);
+    if (!tab?.devtools) return false;
+    if (typeof changes.dock === 'string' && DOCKS.includes(/** @type {any} */ (changes.dock))) this.devtoolsDock = /** @type {any} */ (changes.dock);
+    tab.screen = cleanScreen(changes, tab.screen);
+    tab.screenScale = 0;
+    this.layout(false);
+    await this.applyScreen(tab);
+    this.changed();
+    return true;
+  }
+
+  /** Send a tab's screen mode to its page over the DevTools protocol. @param {Tab} tab */
+  async applyScreen(tab) {
+    const wc = tab.wc;
+    const s = tab.screen;
+    const size = screenSize(s);
+    const send = (/** @type {string} */ method, /** @type {Record<string, unknown>} */ params = {}) => cdp.send(wc, method, params).catch(() => undefined);
+    const [page] = this.rectsOf(tab);
+    const { scale } = screenRects(page, size);
+    tab.screenScale = scale;
+    if (size) await send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: size.dpr, mobile: size.mobile, scale, screenWidth: size.width, screenHeight: size.height, screenOrientation: { type: size.width > size.height ? 'landscapePrimary' : 'portraitPrimary', angle: size.width > size.height ? 90 : 0 } });
+    else await send('Emulation.clearDeviceMetricsOverride');
+    await send('Emulation.setTouchEmulationEnabled', { enabled: Boolean(size?.mobile), maxTouchPoints: size?.mobile ? 5 : 1 });
+    await send('Emulation.setUserAgentOverride', { userAgent: size?.ua || wc.session.getUserAgent() });
+    await send('Emulation.setEmulatedMedia', { media: s.media, features: [{ name: 'prefers-color-scheme', value: s.scheme === 'auto' ? '' : s.scheme }, { name: 'prefers-reduced-motion', value: s.reducedMotion ? 'reduce' : '' }] });
+    await send('Emulation.setEmulatedVisionDeficiency', { type: s.vision });
+    const net = THROTTLE[s.throttle] ?? THROTTLE.off;
+    if (s.throttle !== 'off') await send('Network.enable');
+    await send('Network.emulateNetworkConditions', { offline: net.offline, latency: net.latency, downloadThroughput: net.down, uploadThroughput: net.up });
+  }
+
+  /**
+   * The dividers the UI draws over the content area (in its coordinates): between split pages, and between a page and its DevTools.
+   * @returns {{ kind: 'split' | 'devtools' | 'screen', id: number, axis: 'x' | 'y', value: number, x: number, y: number, width: number, height: number }[]}
+   */
+  dividers() {
+    if (this.fullscreenId !== null) return [];
+    const b = this.bounds;
+    /** @type {ReturnType<Tabs['dividers']>} */
+    const out = [];
+    const shown = this.splitShown() && this.split;
+    if (shown) {
+      const [left] = splitRects(b, shown.ratio, SPLIT_GAP);
+      out.push({ kind: 'split', id: 0, axis: 'x', value: shown.ratio, x: left.x + left.width - b.x, y: 0, width: SPLIT_GAP, height: b.height });
+    }
+    const visible = shown ? [shown.left, shown.right] : [this.activeId];
+    for (const id of visible) {
+      const tab = id === null ? undefined : this.all.get(id);
+      if (!tab?.devtools) continue;
+      const [page, tools] = this.rectsOf(tab);
+      if (!tools) continue;
+      if (tools.y === page.y && tools.x > page.x) out.push({ kind: 'devtools', id: tab.id, axis: 'x', value: this.devtoolsShare, x: page.x + page.width - b.x, y: page.y - b.y, width: DEVTOOLS_GAP, height: page.height });
+      else if (tools.y === page.y) out.push({ kind: 'devtools', id: tab.id, axis: 'x', value: this.devtoolsShare, x: tools.x + tools.width - b.x, y: page.y - b.y, width: DEVTOOLS_GAP, height: page.height });
+      else out.push({ kind: 'devtools', id: tab.id, axis: 'y', value: this.devtoolsShare, x: page.x - b.x, y: page.y + page.height - b.y, width: page.width, height: DEVTOOLS_GAP });
+      const { bar } = screenRects(page, null);
+      out.push({ kind: 'screen', id: tab.id, axis: 'x', value: 0, x: bar.x - b.x, y: bar.y - b.y, width: bar.width, height: bar.height });
+    }
+    return out;
+  }
+
+  /** DevTools' share of a tab's area, between 0.2 and DEVTOOLS_MAX, for every tab. @param {number} share */
+  setDevtoolsShare(share) {
+    if (!Number.isFinite(share)) return;
+    this.devtoolsShare = Math.min(DEVTOOLS_MAX, Math.max(0.2, share));
+    this.layout(false);
+    this.changed();
+  }
+
+  /**
+   * A divider dragged to a point in window coordinates.
+   * @param {{ kind: 'split' | 'devtools', id: number }} which @param {number} x @param {number} y
+   */
+  moveDivider(which, x, y) {
+    if (which.kind === 'split') {
+      const b = this.bounds;
+      if (b.width > 0) this.setSplitRatio((x - b.x) / b.width);
+      return;
+    }
+    const tab = this.all.get(which.id);
+    if (!tab?.devtools) return;
+    const [page, tools] = this.rectsOf(tab);
+    if (!tools) return;
+    const area = this.boundsOf(tab);
+    if (tools.y === page.y && tools.x > page.x) { if (area.width > 0) this.setDevtoolsShare((area.x + area.width - x) / area.width); }
+    else if (tools.y === page.y) { if (area.width > 0) this.setDevtoolsShare((x - area.x) / area.width); }
+    else if (area.height > 0) this.setDevtoolsShare((area.y + area.height - y) / area.height);
+  }
+
+  layout(raise = true) {
+    const active = this.active;
+    const shown = this.splitShown();
+    for (const tab of this.all.values()) {
+      const [page, tools] = this.rectsOf(tab);
+      if (tab.devtools && tools) {
+        // The screen bar sits above the page; an emulated device is scaled to fit and centred.
+        const size = screenSize(tab.screen);
+        const { view, scale } = screenRects(page, size);
+        tab.view.setBounds(view);
+        if (size && Math.abs(scale - tab.screenScale) > 0.001) void this.applyScreen(tab);
+      } else tab.view.setBounds(page);
+      const onScreen = tab === active || (shown && this.inSplit(tab));
+      tab.view.setVisible(onScreen || (tab.owner === 'agent' && !tab.sleeping && Date.now() - tab.lastUsed < AGENT_PAINT_MS));
+      if (tab.devtools) {
+        if (tools) tab.devtools.setBounds(tools);
+        tab.devtools.setVisible(onScreen && Boolean(tools) && (this.fullscreenId === null || tab.id !== this.fullscreenId));
+      }
+    }
+    if (!raise) return;
+    // Re-adding moves a view to the top: the split partner first, then the active tab.
+    if (shown && this.split) {
+      const partner = this.all.get(this.split.left === this.activeId ? this.split.right : this.split.left);
+      if (partner) {
+        if (partner.sleeping) void this.wake(partner);
+        this.win.contentView.addChildView(partner.view);
+        if (partner.devtools) this.win.contentView.addChildView(partner.devtools);
+      }
+    }
+    if (active) {
+      this.win.contentView.addChildView(active.view);
+      if (active.devtools) this.win.contentView.addChildView(active.devtools);
+    }
+    if (this.fullscreenId !== null) {
+      const full = this.all.get(this.fullscreenId);
+      if (full) this.win.contentView.addChildView(full.view);
+    }
+  }
+
+  /** Show two tabs side by side; `left` becomes the active tab. @param {Tab} left @param {Tab} right */
+  openSplit(left, right) {
+    if (left === right || left.internal && right.internal) return;
+    this.split = { left: left.id, right: right.id, ratio: 0.5 };
+    if (left.owner === 'user' && right.owner === 'user' && !right.pinned && !left.pinned) {
+      right.group = left.group;
+      this.moveAfter(right, left);
+    }
+    this.activate(left.id);
+  }
+
+  closeSplit() {
+    if (!this.split) return;
+    this.split = null;
+    this.layout();
+    this.changed();
+  }
+
+  swapSplit() {
+    if (!this.split) return;
+    this.split = { left: this.split.right, right: this.split.left, ratio: 1 - this.split.ratio };
+    this.layout();
+    this.changed();
+  }
+
+  /** Move the divider: share of the width for the left page, kept between 20% and 80%. @param {number} ratio */
+  setSplitRatio(ratio) {
+    if (!this.split || !Number.isFinite(ratio)) return;
+    this.split.ratio = Math.min(0.8, Math.max(0.2, ratio));
+    this.layout(false);
+    this.changed();
+  }
+
+  // ---------- tab groups ----------
+
+  /** User tabs in strip order: pinned first, each group's tabs together. */
+  ordered() {
+    return stripOrder([...this.all.values()].filter((t) => t.owner === 'user'));
+  }
+
+  /** Move a tab to just after another in strip order. @param {Tab} tab @param {Tab} after */
+  moveAfter(tab, after) {
+    if (tab === after) return;
+    const entries = [...this.all.entries()].filter(([id]) => id !== tab.id);
+    const at = entries.findIndex(([id]) => id === after.id);
+    entries.splice(at + 1, 0, [tab.id, tab]);
+    this.all = new Map(entries);
+  }
+
+  /** Groups from the session file, before its tabs are restored. @param {unknown[]} list */
+  restoreGroups(list) {
+    for (const raw of list.slice(0, MAX_GROUPS)) {
+      const g = cleanGroup(raw);
+      if (!g) continue;
+      this.groups.set(g.id, g);
+      this.nextGroup = Math.max(this.nextGroup, Number(g.id.slice(1)) + 1);
+    }
+  }
+
+  /** Start a group with this tab. Returns its id, or '' for tabs that can't be grouped. @param {Tab} tab @param {string} [name] */
+  newGroup(tab, name = '') {
+    if (tab.owner !== 'user' || tab.pinned || this.groups.size >= MAX_GROUPS) return '';
+    const id = `g${this.nextGroup++}`;
+    this.groups.set(id, { id, name: cleanName(name), color: nextColor([...this.groups.values()]), collapsed: false });
+    tab.group = id;
+    this.dropEmptyGroups();
+    this.changed();
+    return id;
+  }
+
+  /** @param {Tab} tab @param {string} id */
+  addToGroup(tab, id) {
+    if (tab.owner !== 'user' || !this.groups.has(id) || tab.group === id) return;
+    const last = this.ordered().filter((t) => t.group === id).at(-1);
+    tab.pinned = false;
+    tab.group = id;
+    if (last) this.moveAfter(tab, last);
+    this.dropEmptyGroups();
+    this.changed();
+  }
+
+  /** Take a tab out of its group; it lands just after the group. @param {Tab} tab */
+  ungroup(tab) {
+    const id = tab.group;
+    if (!id) return;
+    const last = this.ordered().filter((t) => t.group === id).at(-1);
+    tab.group = null;
+    if (last) this.moveAfter(tab, last);
+    this.dropEmptyGroups();
+    this.changed();
+  }
+
+  /** Rename, recolour, collapse or expand. @param {string} id @param {{ name?: unknown, color?: unknown, collapsed?: unknown }} changes */
+  setGroup(id, changes) {
+    const g = this.groups.get(id);
+    if (!g) return;
+    if (changes.name !== undefined) g.name = cleanName(changes.name);
+    if (GROUP_COLORS.includes(/** @type {any} */ (changes.color))) g.color = /** @type {import('../shared/groups.js').GroupColor} */ (changes.color);
+    if (typeof changes.collapsed === 'boolean') g.collapsed = changes.collapsed;
+    this.changed();
+  }
+
+  /** Keep the tabs, drop the group. @param {string} id */
+  dissolveGroup(id) {
+    for (const t of this.all.values()) if (t.group === id) t.group = null;
+    this.groups.delete(id);
+    this.changed();
+  }
+
+  /** Close every tab in a group. @param {string} id */
+  closeGroup(id) {
+    for (const t of [...this.all.values()]) if (t.group === id) this.close(t.id);
+  }
+
+  dropEmptyGroups() {
+    const used = new Set([...this.all.values()].map((t) => t.group));
+    for (const id of this.groups.keys()) if (!used.has(id)) this.groups.delete(id);
   }
 
   /** @param {number} id @param {string} input */
   navigate(id, input) {
-    const settings = /^\s*keiro:\/\/settings\/?(?:#([a-z]{0,20}))?\s*$/i.exec(String(input));
+    const settings = /^\s*keiroid:\/\/settings\/?(?:#([a-z]{0,20}))?\s*$/i.exec(String(input));
     if (settings) return void this.emit('open-settings', settings[1] ?? '');
     const tab = this.all.get(id);
     if (!tab) return;
@@ -504,12 +935,12 @@ export class Tabs extends EventEmitter {
   /** @param {{ x: number, y: number, width: number, height: number }} bounds */
   setBounds(bounds) {
     this.bounds = bounds;
-    for (const tab of this.all.values()) tab.view.setBounds(tab.id === this.fullscreenId ? this.fullBounds() : bounds);
+    this.layout(false);
   }
 
   /** Cycle through tabs in strip order. @param {1 | -1} step */
   cycle(step) {
-    const ids = [...this.all.keys()];
+    const ids = this.active?.owner === 'user' ? this.ordered().map((t) => t.id) : [...this.all.keys()];
     if (!ids.length || this.activeId === null) return;
     const index = ids.indexOf(this.activeId);
     this.activate(ids[(index + step + ids.length) % ids.length]);
@@ -531,7 +962,7 @@ export class Tabs extends EventEmitter {
   snapshot() {
     return [...this.all.values()].map((t) => {
       const pending = t.restore?.entries[t.restore.index];
-      const url = t.internal ? 'keiro://settings' : pending?.url ?? t.wc.getURL();
+      const url = t.internal ? 'keiroid://settings' : pending?.url ?? t.wc.getURL();
       return {
         id: t.id,
         title: t.internal ? 'Settings' : (pending ? pending.title : t.wc.getTitle()) || displayUrl(url) || 'New tab',
@@ -544,12 +975,16 @@ export class Tabs extends EventEmitter {
         shared: t.shared,
         private: t.private,
         pinned: t.pinned,
+        group: t.group,
+        split: this.inSplit(t),
         audible: t.wc.isCurrentlyAudible(),
         muted: t.wc.isAudioMuted(),
         sleeping: t.sleeping,
         errors: t.console.filter((c) => c.level === 'error').length,
         failed: t.network.filter(isFailed).length,
         local: isLocalDev(url),
+        devtools: Boolean(t.devtools),
+        screen: t.devtools ? { ...t.screen, dock: this.devtoolsDock } : null,
         canGoBack: t.restore ? t.restore.index > 0 : t.wc.navigationHistory.canGoBack(),
         canGoForward: t.restore ? t.restore.index < t.restore.entries.length - 1 : t.wc.navigationHistory.canGoForward(),
         activity: t.activity && Date.now() - t.activity.at < 15_000 ? t.activity : null,

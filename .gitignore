@@ -1,5 +1,38 @@
+# Dependencies and build output
 node_modules/
-out/
 dist/
+out/
+*.tgz
+
+# Secrets and signing keys
 .env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.keystore
+
+# Test output
+.keiro-test/
+test-results/
+/shots/
 *.log
+npm-debug.log*
+
+# Editors, tools and OS files
+.vscode/
+.idea/
+.claude/
+.context/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# Installers built by hand
+*.exe
+*.dmg
+*.AppImage

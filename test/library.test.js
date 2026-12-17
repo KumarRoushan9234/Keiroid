@@ -7,7 +7,7 @@ test('history: visits count up, titles update, only web pages are kept', () => {
   const lib = new Library(':memory:');
   lib.visit('https://github.com/', 'GitHub');
   lib.visit('https://github.com/', '');
-  lib.visit('keiro://newtab/', 'New tab');
+  lib.visit('keiroid://newtab/', 'New tab');
   lib.visit('file:///C:/secret.txt', 'secret');
   const [entry, ...rest] = lib.history();
   assert.equal(rest.length, 0);

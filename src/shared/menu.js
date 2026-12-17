@@ -1,4 +1,4 @@
-// Menus drawn by Keiro itself (not the OS): the item model sent to the menu view, and where a menu fits.
+// Menus drawn by Keiroid itself (not the OS): the item model sent to the menu view, and where a menu fits.
 // Items use the same shape as Electron's menu templates, so callers build them the same way.
 
 /**

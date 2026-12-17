@@ -1,5 +1,5 @@
 // Find in page (Ctrl+F): a bar under the toolbar. Chromium does the searching and highlighting; this shows the count.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 import { $, call, h } from './dom.js';
 
 export function initFind() {
@@ -26,13 +26,13 @@ export function initFind() {
       step(!e.shiftKey);
     } else if (e.key === 'Escape') close();
   });
-  window.keiro.on('find-open', () => {
+  window.keiroid.on('find-open', () => {
     bar.hidden = false;
     input.focus();
     input.select();
     if (input.value) call('find:query', input.value, true, false);
   });
-  window.keiro.on('find-result', ({ active, total }) => {
+  window.keiroid.on('find-result', ({ active, total }) => {
     count.textContent = input.value ? `${total ? active : 0}/${total}` : '';
     count.classList.toggle('none', input.value !== '' && total === 0);
   });

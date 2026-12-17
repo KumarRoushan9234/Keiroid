@@ -1,9 +1,9 @@
 // The browser UI's only bridge to the main process.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const EVENTS = new Set(['state', 'ai:text', 'focus-address', 'notices', 'menu', 'open-section', 'find-open', 'find-result', 'palette']);
+const EVENTS = new Set(['state', 'ai:event', 'ai:changed', 'focus-address', 'notices', 'menu', 'open-section', 'find-open', 'find-result', 'palette', 'group-rename', 'split-drag']);
 
-contextBridge.exposeInMainWorld('keiro', {
+contextBridge.exposeInMainWorld('keiroid', {
   /** @param {string} channel @param {...unknown} args */
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
   /** @param {string} event @param {(...args: unknown[]) => void} listener */

@@ -14,7 +14,14 @@ import { ruleLines } from '../shared/settings.js';
 
 const MAX_COUNTED_PER_PAGE = 10_000;
 const STATS_SAVE_MS = 30_000;
-const FP_PRELOAD = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'preload', 'fp-preload.cjs');
+/** Filter lists change daily; the cached engine is rebuilt from fresh lists once it is this old. */
+const LISTS_MAX_AGE_MS = 4 * 24 * 60 * 60 * 1000;
+const LISTS_CHECK_MS = 6 * 60 * 60 * 1000;
+/** "Continue on http" links work for this long. */
+const HTTP_TOKEN_MS = 10 * 60_000;
+const PRELOADS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'preload');
+const FP_PRELOAD = path.join(PRELOADS, 'fp-preload.cjs');
+const GOOGLE_PRELOAD = path.join(PRELOADS, 'google-preload.cjs');
 /** Standard = ads and trackers plus cookie notices. */
 const STANDARD_LISTS = [...adsAndTrackingLists, ...fullLists.filter((u) => /cookie/.test(u))];
 
@@ -53,27 +60,60 @@ export class Shields extends EventEmitter {
     this.allowedHttp = new Set();
     /** https URLs we upgraded to, so a failed load can offer the http page. @type {Set<string>} */
     this.upgraded = new Set();
-    /** One-time tokens for the "continue on http" link. @type {Map<string, string>} */
+    /** One-time tokens for the "continue on http" link. @type {Map<string, { url: string, at: number }>} */
     this.httpTokens = new Map();
     /** Secret for per-site fingerprint seeds, new each run. */
     this.fpSecret = crypto.randomBytes(16);
+    /** Fingerprint preload registrations, one per session, while the shield is on. @type {Map<Electron.Session, string>} */
+    this.fpPreloads = new Map();
+  }
+
+  /**
+   * Run the fingerprint preload in pages only while the shield is on: off (the default), pages pay nothing for it,
+   * not even the seed request each frame would make. Pages loaded after the change follow it.
+   */
+  applyFingerprinting() {
+    const on = this.store.settings.blockFingerprinting;
+    for (const s of this.sessions) {
+      const id = this.fpPreloads.get(s);
+      if (on && !id) this.fpPreloads.set(s, s.registerPreloadScript({ type: 'frame', filePath: FP_PRELOAD }));
+      if (!on && id) {
+        s.unregisterPreloadScript(id);
+        this.fpPreloads.delete(s);
+      }
+    }
   }
 
   /** @param {Electron.Session[]} sessions */
   async start(sessions) {
     this.sessions = sessions;
     await this.loadStats();
-    ipcMain.removeAllListeners('keiro:fp-seed');
-    ipcMain.on('keiro:fp-seed', (event, url) => {
+    ipcMain.removeAllListeners('keiroid:fp-seed');
+    ipcMain.on('keiroid:fp-seed', (event, url) => {
       event.returnValue = this.fingerprintSeed(typeof url === 'string' ? url : '');
     });
     for (const s of sessions) {
-      s.registerPreloadScript({ type: 'frame', filePath: FP_PRELOAD });
+      s.registerPreloadScript({ type: 'frame', filePath: GOOGLE_PRELOAD });
       s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
     }
+    this.applyFingerprinting();
     const timer = setInterval(() => void this.saveStats(), STATS_SAVE_MS);
     timer.unref();
     await this.build();
+    // A browser left running for days (tray, agents) still picks up new lists.
+    const refresh = setInterval(() => void this.listsStale().then((stale) => (stale ? this.build() : undefined)).catch((error) => console.error('Shields refresh failed:', error)), LISTS_CHECK_MS);
+    refresh.unref();
+  }
+
+  /** The cached engine file for the current level. */
+  cacheFile() {
+    return path.join(this.cacheDir, this.store.settings.shieldsLevel === 'strict' ? 'shields-strict.bin' : 'shields-standard-cookies.bin');
+  }
+
+  /** True when the cached engine is missing or older than LISTS_MAX_AGE_MS. */
+  async listsStale() {
+    const stat = await fs.stat(this.cacheFile()).catch(() => null);
+    return !stat || Date.now() - stat.mtimeMs > LISTS_MAX_AGE_MS;
   }
 
   async loadStats() {
@@ -154,29 +194,44 @@ export class Shields extends EventEmitter {
 
   /** A one-time link token for continuing to an http page that has no https. @param {string} httpUrl */
   httpToken(httpUrl) {
+    const now = Date.now();
+    for (const [old, { at }] of this.httpTokens) if (now - at > HTTP_TOKEN_MS) this.httpTokens.delete(old);
     const token = crypto.randomBytes(12).toString('hex');
-    this.httpTokens.set(token, httpUrl);
+    this.httpTokens.set(token, { url: httpUrl, at: now });
     return token;
   }
 
   /** Spend a token: remember the host as http-only for this run and return the URL. @param {string} token */
   continueHttp(token) {
-    const url = this.httpTokens.get(token);
-    if (!url) return null;
+    const saved = this.httpTokens.get(token);
     this.httpTokens.delete(token);
+    if (!saved || Date.now() - saved.at > HTTP_TOKEN_MS) return null;
+    const url = saved.url;
     this.allowedHttp.add(new URL(url).hostname);
     return url;
   }
 
   async build() {
     const level = this.store.settings.shieldsLevel;
-    const file = path.join(this.cacheDir, `shields-${level}.bin`);
-    const caching = { path: file, read: fs.readFile, write: fs.writeFile };
-    // Standard lists live in shields-standard-cookies.bin; the older shields-standard.bin is never read again.
+    const file = this.cacheFile();
+    // The older shields-standard.bin is never read again.
     void fs.rm(path.join(this.cacheDir, 'shields-standard.bin'), { force: true }).catch(() => {});
-    const blocker = level === 'strict'
-      ? await ElectronBlocker.fromPrebuiltFull(fetch, caching)
-      : await ElectronBlocker.fromLists(fetch, STANDARD_LISTS, { enableCompression: true }, { ...caching, path: path.join(this.cacheDir, 'shields-standard-cookies.bin') });
+    /** @param {(file: string) => Promise<Buffer>} read */
+    const load = (read) => {
+      const caching = { path: file, read, write: fs.writeFile };
+      return level === 'strict'
+        ? ElectronBlocker.fromPrebuiltFull(fetch, caching)
+        : ElectronBlocker.fromLists(fetch, STANDARD_LISTS, { enableCompression: true }, caching);
+    };
+    // Ghostery reads the cache whenever it exists and never refetches. Once it's old, fetch fresh lists (skipping the
+    // read); offline, keep blocking with the old cache.
+    const skipCache = () => Promise.reject(new Error('stale'));
+    const blocker = (await this.listsStale())
+      ? await load(skipCache).catch((error) => {
+        console.error('Could not fetch fresh filter lists, using the saved ones:', error);
+        return load(fs.readFile);
+      })
+      : await load(fs.readFile);
     this.wrap(blocker);
     if (this.blocker) for (const s of this.sessions) this.blocker.disableBlockingInSession(s);
     this.blocker = blocker;

@@ -1,6 +1,6 @@
 // Command palette (Ctrl+K): one box for commands, open tabs, search engines, history and bookmarks.
 // It floats over the page, so main lifts the UI view on top while it is open (same as address suggestions).
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 import { allEngines } from '../shared/engines.js';
 import { $, call, h } from './dom.js';
 
@@ -28,6 +28,9 @@ const COMMANDS = [
   ['agents', 'Agents', '', 'agent'],
   ['settings', 'Settings', '', 'settings'],
   ['devtools', 'Developer tools', 'F12', 'code'],
+  ['split-view', 'Split view', '', 'split'],
+  ['tab-layout', 'Vertical tabs or tabs on top', '', 'layout'],
+  ['sidebar', 'Fold the tab sidebar', 'Ctrl+Shift+B', 'layout'],
 ];
 const MAX_ITEMS = 12;
 
@@ -122,6 +125,6 @@ export function initPalette(getState) {
     input.focus();
     update();
   };
-  window.keiro.on('palette', () => open());
+  window.keiroid.on('palette', () => open());
   return { open, close };
 }

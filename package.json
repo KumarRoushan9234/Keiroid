@@ -1,13 +1,13 @@
 {
-  "name": "keiro",
+  "name": "keiroid",
   "version": "0.1.0",
-  "description": "Keiro by KeiroLabs: an open source Chromium browser for coders and AI agents. No ads, no tracking, fully controllable over MCP.",
+  "description": "Keiroid by KeiroLabs: an open source Chromium browser for coders and AI agents. No ads, no tracking, fully controllable over MCP.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "src/main/main.js",
   "bin": {
-    "keiro": "bin/keiro-mcp.js",
-    "keiro-mcp": "bin/keiro-mcp.js",
+    "keiroid": "bin/keiroid-mcp.js",
+    "keiroid-mcp": "bin/keiroid-mcp.js",
     "wayline-mcp": "bin/wayline-mcp.js"
   },
   "scripts": {
@@ -18,10 +18,12 @@
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "dist:dir": "electron-builder --win dir",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
     "live": "node test/live.js",
-    "release": "electron-builder --publish always",
     "live:tools": "node test/live-tools.js",
-    "shots": "node scripts/shots.mjs"
+    "shots": "node scripts/shots.mjs",
+    "site": "node scripts/site.mjs --serve"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.11.0",
@@ -41,12 +43,12 @@
     "electron": "45.4.1",
     "electron-builder": "26.18.1",
     "geist": "^1.9.2",
-    "lucide-static": "1.89.0",
     "typescript": "7.0.2"
   },
   "build": {
     "appId": "cloud.keirolabs.browser",
-    "productName": "Keiro",
+    "afterPack": "scripts/after-pack.mjs",
+    "productName": "Keiroid",
     "directories": {
       "output": "dist"
     },
@@ -66,41 +68,82 @@
       "!**/*.d.cts",
       "!**/*.ts",
       "!**/*.md",
-      "!**/{test,tests,__tests__,docs,example,examples}/**"
+      "!**/{test,tests,__tests__,docs,example,examples}/**",
+      "!**/node_modules/@mixmark-io/domino/.yarn/**",
+      "!**/node_modules/@anthropic-ai/sdk/**/*.js",
+      "!src/ui/assets/fonts/{inter,inter-ext,geist-mono}.woff2"
     ],
     "win": {
-      "target": "nsis",
-      "icon": "build/icon.png"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Keiroid-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Keiro",
-      "uninstallDisplayName": "Keiro",
-      "artifactName": "Keiro-Setup-${version}.${ext}"
+      "shortcutName": "Keiroid",
+      "uninstallDisplayName": "Keiroid",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Keiroid-Setup-${version}.${ext}"
     },
     "mac": {
       "target": [
-        "dmg",
-        "zip"
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ],
       "category": "public.app-category.productivity",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "artifactName": "Keiroid-${version}-mac-${arch}.${ext}"
     },
     "linux": {
-      "target": "AppImage",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "category": "Network",
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "artifactName": "Keiroid-${version}-linux-${arch}.${ext}"
     },
     "publish": [
       {
         "provider": "github",
         "owner": "KumarRoushan9234",
         "repo": "keirol-br",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ],
     "copyright": "Copyright © KeiroLabs"
@@ -109,10 +152,13 @@
     "type": "git",
     "url": "https://github.com/KumarRoushan9234/keirol-br.git"
   },
-  "productName": "Keiro",
+  "productName": "Keiroid",
   "author": {
     "name": "KeiroLabs",
     "url": "https://keirolabs.cloud"
   },
-  "homepage": "https://github.com/KumarRoushan9234/keirol-br"
+  "homepage": "https://github.com/KumarRoushan9234/keirol-br",
+  "overrides": {
+    "tar": "^8.1.5"
+  }
 }

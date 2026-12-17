@@ -1,13 +1,18 @@
 // The browser UI: tab strip, toolbar, agent bar and side panel. It renders whatever state main sends.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 import { allEngines, engineByKeyword } from '../shared/engines.js';
 import { $, call, h, svg } from './dom.js';
 import { initFind } from './find.js';
 import { initPalette } from './palette.js';
 import { downloadsPanel } from './downloads.js';
+import { askPanel } from './ask.js';
 
 import { switchButton } from './controls.js';
+import { foldConsole } from '../shared/devlog.js';
 import { formatMemory } from '../shared/stats.js';
+import { sessions } from '../shared/timeline.js';
+import { stripOrder } from '../shared/groups.js';
+import { DEVICES, THROTTLE, screenSize } from '../shared/devices.js';
 
 let state = null;
 const toast = (body, kind = 'info') => call('notify', { body, kind });
@@ -150,7 +155,7 @@ function focusAddress() {
   $('address').focus();
   $('address').select();
 }
-window.keiro.on('focus-address', focusAddress);
+window.keiroid.on('focus-address', focusAddress);
 
 // The web page sits over #content; tell main where that is whenever layout changes.
 new ResizeObserver(() => {
@@ -161,23 +166,175 @@ new ResizeObserver(() => {
 const activeTab = () => state?.tabs.find((t) => t.id === state.activeId);
 
 // ---------- render ----------
+/** Variables set last time, so ones the theme no longer has (an accent you cleared) are removed. */
+let appliedVars = new Set();
 function applyTheme(theme) {
   const root = document.documentElement;
+  for (const key of appliedVars) if (!(key in theme.vars)) root.style.removeProperty(`--${key}`);
   for (const [key, value] of Object.entries(theme.vars)) root.style.setProperty(`--${key}`, value);
+  appliedVars = new Set(Object.keys(theme.vars));
   root.style.colorScheme = theme.scheme;
-  root.dataset.glass = theme.glass;
-  root.dataset.density = state.settings.density;
   root.dataset.frame = state.framed ? 'window' : '';
 }
 
+// Main sends state many times a second (a blocked ad, a loading tab). Each part redraws only when what it shows
+// changed, so the strip and panels aren't rebuilt for nothing.
+const shown = new Map();
+/** True when this part's inputs differ from the last render. @param {string} part @param {unknown} inputs */
+function changedFor(part, inputs) {
+  const key = JSON.stringify(inputs);
+  if (shown.get(part) === key) return false;
+  shown.set(part, key);
+  return true;
+}
+
 function render() {
-  document.body.classList.toggle('mac', state.platform === 'darwin');
-  applyTheme(state.theme);
-  renderTabs();
-  renderNav();
-  renderAgentBar();
-  renderLoginBar();
-  renderPanel();
+  const { log, ...agents } = state.agents;
+  // Everything but the timeline and the process list, which only their own panels show.
+  const base = { ...state, agents, stats: { memory: state.stats.memory, cpu: state.stats.cpu } };
+  if (changedFor('theme', [state.theme, state.framed, state.platform])) {
+    document.body.classList.toggle('mac', state.platform === 'darwin');
+    applyTheme(state.theme);
+  }
+  renderLayout();
+  if (changedFor('tabs', [state.tabs, state.groups, state.activeId, state.settings.tabLayout, state.settings.sidebarCollapsed, state.agents.pending])) renderTabs();
+  renderDividers();
+  if (changedFor('nav', base)) {
+    renderNav();
+    renderAgentBar();
+    renderLoginBar();
+  }
+  const panelInputs = state.panel === 'stats' ? [state.panel, state.stats] : state.panel === 'agents' ? [base, log] : state.panel ? base : '';
+  if (changedFor('panel', panelInputs)) renderPanel();
+}
+
+// ---------- tab layout ----------
+// Vertical tabs: the tab list moves into #sidebar and the toolbar moves up into the title bar row, so the page keeps
+// the height. Folded, the sidebar is icons only (the strip's own narrow-tab rule does that).
+$('side-fold').innerHTML = svg('layout');
+$('side-fold').onclick = () => call('command', 'sidebar');
+function renderLayout() {
+  const side = state.settings.tabLayout === 'side';
+  const fold = side && state.settings.sidebarCollapsed;
+  const root = document.documentElement;
+  const key = `${side}:${fold}`;
+  if (root.dataset.layout === key) return;
+  root.dataset.layout = key;
+  root.dataset.tabs = side ? 'side' : 'top';
+  root.dataset.fold = String(fold);
+  $('side-fold').title = fold ? 'Open sidebar (Ctrl+Shift+B)' : 'Fold sidebar (Ctrl+Shift+B)';
+  const nav = document.querySelector('header nav');
+  $('sidebar').hidden = !side;
+  if (side) {
+    $('sidebar').append($('tabs'), $('new-tab'));
+    $('strip').append(nav);
+  } else {
+    $('strip').prepend($('tabs'), $('new-tab'));
+    $('strip').after(nav);
+  }
+}
+
+// ---------- dividers ----------
+// Main leaves gaps over #content between split pages and between a page and its DevTools; a divider sits in each.
+// Dragging hands over to the overlay (main covers the window with it) so the pointer can move over the pages;
+// pointer capture covers the start. Arrow keys nudge, double-click resets.
+const dividerEls = new Map();
+const NUDGE = 0.05;
+function dividerEl(key) {
+  if (dividerEls.has(key)) return dividerEls.get(key);
+  const el = h('div', { class: 'divider', role: 'separator', tabindex: '0' });
+  const current = () => (state.dividers || []).find((d) => `${d.kind}:${d.id}` === key);
+  el.addEventListener('pointerdown', (e) => {
+    const d = current();
+    if (e.button !== 0 || !d) return;
+    el.setPointerCapture(e.pointerId);
+    el.classList.add('dragging');
+    call('divider:drag', d.kind, d.id);
+  });
+  el.addEventListener('pointermove', (e) => { if (el.hasPointerCapture(e.pointerId)) call('divider:move', e.clientX, e.clientY); });
+  el.addEventListener('pointerup', () => { el.classList.remove('dragging'); call('divider:drag', null); });
+  el.addEventListener('lostpointercapture', () => el.classList.remove('dragging'));
+  el.addEventListener('dblclick', () => {
+    const d = current();
+    if (d) call(d.kind === 'split' ? 'split:ratio' : 'devtools:share', d.kind === 'split' ? 0.5 : 0.36);
+  });
+  el.addEventListener('keydown', (e) => {
+    const d = current();
+    if (!d) return;
+    // The split value is the left page's share; DevTools' value is its own share, so it grows toward the page.
+    const grow = d.axis === 'x' ? { ArrowLeft: -1, ArrowRight: 1 }[e.key] : { ArrowUp: -1, ArrowDown: 1 }[e.key];
+    if (!grow) return;
+    e.preventDefault();
+    if (d.kind === 'split') call('split:ratio', d.value + grow * NUDGE);
+    else call('devtools:share', d.value - grow * NUDGE);
+  });
+  $('content').append(el);
+  dividerEls.set(key, el);
+  return el;
+}
+
+function renderDividers() {
+  const all = state.dividers || [];
+  const bars = all.filter((d) => d.kind === 'screen');
+  for (const [id, el] of screenBars) if (!bars.some((d) => d.id === id)) { el.remove(); screenBars.delete(id); }
+  for (const d of bars) renderScreenBar(d);
+  const list = all.filter((d) => d.kind !== 'screen');
+  const keep = new Set(list.map((d) => `${d.kind}:${d.id}`));
+  for (const [key, el] of dividerEls) if (!keep.has(key)) { el.remove(); dividerEls.delete(key); }
+  for (const d of list) {
+    const el = dividerEl(`${d.kind}:${d.id}`);
+    el.dataset.axis = d.axis;
+    el.dataset.kind = d.kind;
+    el.dataset.id = String(d.id);
+    el.setAttribute('aria-orientation', d.axis === 'x' ? 'vertical' : 'horizontal');
+    el.setAttribute('aria-label', d.kind === 'split' ? 'Resize split view' : 'Resize developer tools');
+    Object.assign(el.style, { left: `${d.x}px`, top: `${d.y}px`, width: `${d.width}px`, height: `${d.height}px` });
+  }
+}
+
+// The screen bar above a page while its DevTools are open: device, size, rotate, colour scheme, network, dock.
+const screenBars = new Map();
+/** Each tab's last device, so switching device mode back on restores it. @type {Map<number, string>} */
+const lastDevice = new Map();
+function renderScreenBar(d) {
+  const t = state.tabs.find((x) => x.id === d.id);
+  if (!t?.screen) return;
+  let el = screenBars.get(d.id);
+  if (!el) {
+    el = h('div', { class: 'screenbar', role: 'toolbar', 'aria-label': 'Screen' });
+    $('content').append(el);
+    screenBars.set(d.id, el);
+  }
+  Object.assign(el.style, { left: `${d.x}px`, top: `${d.y}px`, width: `${d.width}px`, height: `${d.height}px` });
+  const key = JSON.stringify(t.screen);
+  if (el.dataset.key === key || el.contains(document.activeElement)) return;
+  el.dataset.key = key;
+  const s = t.screen;
+  const size = screenSize(s);
+  const set = (changes) => call('screen:set', t.id, changes);
+  const pick = (value, options, label, icon, onPick) => h('label', { class: 'sb-field', title: label }, h('span', { class: 'glyph', icon }),
+    h('select', { 'aria-label': label, onchange: (e) => onPick(e.target.value) }, ...options.map(([v, name]) => h('option', { value: v, selected: v === value }, name))));
+  const dim = (value, label, changes) => h('input', { type: 'number', class: 'sb-num', min: 200, max: 4096, value: value || '', placeholder: 'auto', 'aria-label': label,
+    onchange: (e) => Number(e.target.value) && set(changes(Number(e.target.value))) });
+  // Device mode on: pick a device or size. Off: the page fills the space, and the last device comes back when it's on again.
+  const sized = s.device !== 'responsive';
+  if (sized) lastDevice.set(t.id, s.device);
+  const toggle = h('button', { class: `icon sb-toggle${sized ? ' on' : ''}`, title: sized ? 'Device mode off' : 'Device mode', 'aria-label': 'Device mode', 'aria-pressed': String(sized), icon: 'phone',
+    onclick: () => set({ device: sized ? 'responsive' : lastDevice.get(t.id) ?? 'iphone-15' }) });
+  const close = h('button', { class: 'icon', title: 'Close DevTools', 'aria-label': 'Close DevTools', icon: 'x', onclick: () => call('devtools:close', t.id) });
+  el.replaceChildren(
+    toggle,
+    ...(sized ? [pick(s.device, DEVICES.filter((x) => x.id !== 'responsive').map((x) => [x.id, x.name]), 'Device', 'monitor', (device) => set({ device })),
+    h('div', { class: 'sb-size' },
+      dim(size?.width, 'Width', (width) => ({ width, height: size?.height ?? 800, rotate: false })),
+      h('span', { class: 'times' }, '×'),
+      dim(size?.height, 'Height', (height) => ({ width: size?.width ?? 400, height, rotate: false }))),
+    h('button', { class: 'icon', title: 'Rotate', 'aria-label': 'Rotate', disabled: !size, icon: 'rotate', onclick: () => set({ rotate: !s.rotate }) })] : []),
+    h('span', { class: 'sb-fill' }),
+    pick(s.scheme, [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], 'Colour scheme', 'contrast', (scheme) => set({ scheme })),
+    pick(s.throttle, Object.entries(THROTTLE).map(([id, x]) => [id, x.name]), 'Network', 'wifi', (throttle) => set({ throttle })),
+    pick(s.dock, [['auto', 'Auto'], ['right', 'Right'], ['bottom', 'Bottom'], ['left', 'Left']], 'Dock', 'layout', (dock) => set({ dock })),
+    close);
 }
 
 // The last user tab you looked at, for "back to your tab" after viewing an agent's tab.
@@ -190,15 +347,78 @@ function tabIcon(t) {
   if (t.favicon) return h('img', { class: 'fav', src: t.favicon, alt: '', onerror: (e) => (e.target.style.visibility = 'hidden') });
   if (t.private) return h('span', { class: 'kind', icon: 'mask' });
   if (t.owner === 'agent' || t.shared) return h('span', { class: 'dot' });
-  return h('span', { class: t.pinned ? 'letter' : 'letter auto' }, (t.title.trim()[0] ?? '•').toUpperCase());
+  return h('span', { class: 'kind', icon: pageIcon(t.url) });
+}
+
+/** The icon for a page with no favicon of its own: Keiroid's pages get theirs, the web a globe. */
+const PAGE_ICONS = { newtab: 'search', history: 'history', bookmarks: 'bookmark', downloads: 'download', settings: 'settings', reader: 'book' };
+function pageIcon(url) {
+  const page = /^keiroid:\/\/([a-z]+)/.exec(url ?? '')?.[1];
+  return (page && PAGE_ICONS[page]) || 'globe';
 }
 
 // Agent tabs stay out of the strip (they live in the Agents panel); while you view one, a chip leads back.
+/** User tab ids in the order the strip shows them, for working out where a dragged tab lands. */
+let shownOrder = [];
+const TAB_DRAG = 'application/x-keiroid-tab';
+const LINK_TYPES = ['text/uri-list', 'text/plain'];
+
+/** Drag and drop on a tab: move it, and take links dropped on it. @param {HTMLElement} el @param {{ id: number }} t */
+function dragTab(el, t) {
+  const after = (e) => (state.settings.tabLayout === 'side' ? e.offsetY > el.offsetHeight / 2 : e.offsetX > el.offsetWidth / 2);
+  const clear = () => document.querySelectorAll('.drop-before, .drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+  el.draggable = true;
+  el.addEventListener('dragstart', (e) => {
+    e.dataTransfer.setData(TAB_DRAG, String(t.id));
+    e.dataTransfer.effectAllowed = 'move';
+    requestAnimationFrame(() => el.classList.add('dragging'));
+  });
+  el.addEventListener('dragend', () => { el.classList.remove('dragging'); clear(); });
+  el.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes(TAB_DRAG)) return;
+    e.preventDefault();
+    clear();
+    el.classList.add(after(e) ? 'drop-after' : 'drop-before');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-before', 'drop-after'));
+  el.addEventListener('drop', (e) => {
+    const id = Number(e.dataTransfer.getData(TAB_DRAG));
+    if (!id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const later = after(e);
+    clear();
+    const at = shownOrder.indexOf(t.id);
+    const before = later ? (shownOrder[at + 1] ?? null) : t.id;
+    if (id !== before) call('tab:move', id, before);
+  });
+}
+
+/** Links and text dropped on the strip or the sidebar open in a new tab; a dragged tab dropped past the last one goes last. */
+for (const zone of [$('strip'), $('sidebar')]) {
+  zone.addEventListener('dragover', (e) => {
+    const types = [...e.dataTransfer.types];
+    if (!types.includes(TAB_DRAG) && !LINK_TYPES.some((x) => types.includes(x))) return;
+    e.preventDefault();
+    zone.classList.add('drop-link');
+  });
+  zone.addEventListener('dragleave', (e) => { if (e.target === zone) zone.classList.remove('drop-link'); });
+  zone.addEventListener('drop', (e) => {
+    zone.classList.remove('drop-link');
+    const tab = Number(e.dataTransfer.getData(TAB_DRAG));
+    if (tab) return call('tab:move', tab, null);
+    const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+    if (text) { e.preventDefault(); call('tab:drop', text); }
+  });
+}
+
 function renderTabs() {
   const user = state.tabs.filter((t) => t.owner === 'user');
   const active = activeTab();
   if (active?.owner === 'user') lastUserTab = active.id;
-  const pinnedFirst = [...user.filter((t) => t.pinned), ...user.filter((t) => !t.pinned)];
+  const ordered = stripOrder(user);
+  shownOrder = ordered.map((t) => t.id);
+  const groups = new Map((state.groups ?? []).map((g) => [g.id, g]));
   const fresh = (t) => seenTabs !== null && !seenTabs.has(t.id);
   seenTabs = new Set(user.map((t) => t.id));
   const viewing = active?.owner === 'agent'
@@ -207,10 +427,60 @@ function renderTabs() {
         h('span', { class: 'title' }, active.title),
         h('button', { class: 'back', title: 'Back to your tab', onmousedown: (e) => e.stopPropagation(), onclick: () => backToYourTab() }, 'Back'))
     : null;
-  $('tabs').replaceChildren(
-    ...pinnedFirst.map((t) =>
-      h('div', {
-        class: `tab${fresh(t) ? ' new' : ''}${t.id === state.activeId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${t.pinned ? ' pinned' : ''}${t.private ? ' private' : ''}`,
+  const items = [];
+  let lastGroup = null;
+  for (const t of ordered) {
+    const g = t.group ? groups.get(t.group) : null;
+    if (g && g.id !== lastGroup) items.push(groupChip(g, ordered.filter((x) => x.group === g.id)));
+    lastGroup = g ? g.id : null;
+    // A collapsed group hides its tabs, except the one you're on.
+    if (g?.collapsed && t.id !== state.activeId) continue;
+    items.push(tabEl(t, fresh, g));
+  }
+  $('tabs').replaceChildren(...items, ...(viewing ? [viewing] : []));
+  if (renamingGroup) $('tabs').querySelector('.group-chip input')?.focus();
+  $('tabs').querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// ---------- tab groups ----------
+let renamingGroup = null;
+
+function groupChip(g, members) {
+  const color = `var(--${g.color})`;
+  if (renamingGroup === g.id) {
+    const done = (save, value) => {
+      if (renamingGroup !== g.id) return;
+      renamingGroup = null;
+      if (save) call('group:set', g.id, { name: value });
+      else renderTabs();
+    };
+    return h('div', { class: 'group-chip editing', style: `--group: ${color}` },
+      h('input', { value: g.name, maxlength: 40, 'aria-label': 'Group name', spellcheck: 'false',
+        onkeydown: (e) => {
+          if (e.key === 'Enter') done(true, e.target.value);
+          if (e.key === 'Escape') done(false);
+        },
+        onblur: (e) => done(true, e.target.value) }));
+  }
+  return h('button', {
+    class: `group-chip${g.collapsed ? ' collapsed' : ''}${g.name ? '' : ' unnamed'}`, style: `--group: ${color}`,
+    title: `${g.name || 'Group'} (${members.length} tab${members.length === 1 ? '' : 's'})`,
+    'aria-expanded': String(!g.collapsed),
+    onclick: () => call('group:toggle', g.id),
+    ondblclick: () => { renamingGroup = g.id; renderTabs(); },
+    oncontextmenu: (e) => { e.preventDefault(); call('group:menu', g.id, { x: e.clientX, y: e.clientY }); },
+  }, g.name ? h('span', { class: 'name' }, g.name) : null, g.collapsed ? h('span', { class: 'n' }, String(members.length)) : null);
+}
+
+window.keiroid.on('group-rename', (id) => {
+  renamingGroup = id;
+  renderTabs();
+});
+
+function tabEl(t, fresh, g) {
+  const el = h('div', {
+        class: `tab${fresh(t) ? ' new' : ''}${t.id === state.activeId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${t.pinned ? ' pinned' : ''}${t.private ? ' private' : ''}${g ? ' grouped' : ''}${t.split ? ' split' : ''}${state.agents.pending.some((p) => p.kind === 'handoff' && p.tabId === t.id) ? ' waiting' : ''}`,
+        style: g ? `--group: var(--${g.color})` : undefined,
         title: t.private ? `${t.title} (private)` : t.title,
         onmousedown: (e) => { if (e.button === 0) call('tab:activate', t.id); },
         onauxclick: (e) => { if (e.button === 1) call('tab:close', t.id); },
@@ -219,11 +489,9 @@ function renderTabs() {
       tabIcon(t),
       t.pinned ? null : h('span', { class: 'title' }, t.title),
       t.audible || t.muted ? h('button', { class: `audio${t.muted ? ' off' : ''}`, icon: t.muted ? 'muted' : 'speaker', title: t.muted ? 'Unmute' : 'Mute', onmousedown: (e) => e.stopPropagation(), onclick: () => call('tab:mute', t.id) }) : null,
-      t.pinned ? null : h('button', { class: 'close', icon: 'x', title: 'Close (Ctrl+W)', onmousedown: (e) => e.stopPropagation(), onclick: () => call('tab:close', t.id) })),
-    ),
-    ...(viewing ? [viewing] : []),
-  );
-  $('tabs').querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      t.pinned ? null : h('button', { class: 'close', icon: 'x', title: 'Close (Ctrl+W)', onmousedown: (e) => e.stopPropagation(), onclick: () => call('tab:close', t.id) }));
+  dragTab(el, t);
+  return el;
 }
 
 function backToYourTab() {
@@ -260,7 +528,7 @@ function renderNav() {
   const statsBtn = $('stats-btn');
   statsBtn.hidden = !shown.has('stats') && state.panel !== 'stats';
   statsBtn.replaceChildren(h('span', { icon: 'activity' }), h('span', { class: 'count' }, st.memory ? `${formatMemory(st.memory)} · ${st.cpu}%` : '…'));
-  statsBtn.title = st.memory ? `Keiro is using ${formatMemory(st.memory)} of memory and ${st.cpu}% CPU (Shift+Esc)` : 'Task manager (Shift+Esc)';
+  statsBtn.title = st.memory ? `Keiroid is using ${formatMemory(st.memory)} of memory and ${st.cpu}% CPU (Shift+Esc)` : 'Task manager (Shift+Esc)';
   $('shields-btn').hidden = !shown.has('shields') && state.panel !== 'shields';
   $('ask-btn').hidden = !shown.has('ask') && state.panel !== 'ask';
 
@@ -273,13 +541,12 @@ function renderNav() {
   $('update-btn').hidden = !state.update;
   $('update-btn').title = state.update ? `Restart to update to ${state.update}` : '';
   const dev = $('dev-btn');
-  dev.hidden = !tab?.local;
-  if (tab?.local) {
-    const issues = tab.errors + tab.failed;
-    dev.replaceChildren(h('span', { icon: 'code' }), issues ? h('span', { class: 'count' }, String(issues)) : '');
-    dev.className = `pill${issues ? ' bad' : ''}`;
-    dev.title = issues ? `${tab.errors} errors, ${tab.failed} failed requests` : 'Dev';
-  }
+  // Developer: when chosen, on local dev servers, and while this tab's DevTools are open.
+  dev.hidden = !shown.has('dev') && !tab?.local && !tab?.devtools && state.panel !== 'dev';
+  const issues = tab ? tab.errors + tab.failed : 0;
+  dev.replaceChildren(h('span', { icon: 'code' }), issues ? h('span', { class: 'count' }, String(issues)) : '');
+  dev.className = `pill${issues ? ' bad' : ''}${tab?.devtools ? ' on-dev' : ''}`;
+  dev.title = issues ? `${tab.errors} errors, ${tab.failed} failed requests` : 'Developer (F12)';
 
   const a = state.agents;
   const agents = $('agents-btn');
@@ -313,20 +580,20 @@ function renderAgentBar() {
   const bar = $('agent-bar');
   const tab = activeTab();
   const request = state.agents.pending.find((p) => p.tabId === tab?.id) ?? state.agents.pending[0];
+  bar.classList.toggle('handoff', request?.kind === 'handoff');
   if (request?.kind === 'handoff') {
     bar.hidden = false;
-    bar.replaceChildren(
-      h('span', { class: 'what' }, h('span', { class: 'who' }, request.agent), ` needs you: ${request.action}`),
-      h('button', { class: 'btn primary', onclick: () => call('agents:answer', request.id, true) }, 'Done'),
-      h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false) }, 'Cancel'),
-    );
+    renderHandoff(bar, request, request.tabId === tab?.id);
     return;
   }
+  stopHandoffClock();
+  delete bar.dataset.id;
   if (request) {
     bar.hidden = false;
     bar.replaceChildren(
       h('span', { class: 'what' }, h('span', { class: 'who' }, request.agent), ` wants to ${request.action}`),
       h('button', { class: 'btn primary', onclick: () => call('agents:answer', request.id, true) }, 'Allow'),
+      request.site ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id) }, 'Always') : null,
       h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false) }, 'Deny'),
     );
     return;
@@ -334,25 +601,82 @@ function renderAgentBar() {
   bar.hidden = true;
 }
 
+/** Minutes and seconds left: "2:41". @param {number} ms */
+const timeLeft = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const HANDOFF_LOW_MS = 30_000;
+const HANDOFF_MAX_MS = 15 * 60_000;
+let handoffClock = 0;
+function stopHandoffClock() {
+  clearInterval(handoffClock);
+  handoffClock = 0;
+}
+
+/**
+ * The handoff bar: what the agent needs, time left, a note back to it, More time, Can't, Done.
+ * Built once per request, then only its parts change, so a note being typed survives updates.
+ */
+function renderHandoff(bar, request, here) {
+  if (bar.dataset.id !== request.id) {
+    stopHandoffClock();
+    bar.dataset.id = request.id;
+    const note = h('input', { class: 'note', maxlength: 500, spellcheck: false, placeholder: 'Note for the agent', 'aria-label': 'Note for the agent',
+      onkeydown: (e) => { if (e.key === 'Enter') call('agents:answer', request.id, true, note.value); } });
+    bar.replaceChildren(
+      h('span', { class: 'hand', icon: 'handWave' }),
+      h('span', { class: 'what' }, h('span', { class: 'who' }, request.agent), h('span', { class: 'task' }, request.action)),
+      h('span', { class: 'left', role: 'timer', title: 'Time left' }),
+      note,
+      h('button', { class: 'btn more', title: 'Three more minutes', onclick: () => call('agents:extend', request.id) }, 'More time'),
+      h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false, note.value) }, 'Can’t'),
+      h('button', { class: 'btn primary go' }),
+    );
+    if (here) note.focus({ preventScroll: true });
+  }
+  const go = bar.querySelector('.go');
+  go.textContent = here ? 'Done' : 'Show tab';
+  go.onclick = here ? () => call('agents:answer', request.id, true, bar.querySelector('.note').value) : () => call('tab:activate', request.tabId);
+  bar.querySelector('.more').disabled = !request.until || request.until - request.started >= HANDOFF_MAX_MS;
+  const tick = () => {
+    const left = bar.querySelector('.left');
+    if (!left || !request.until) return;
+    const ms = request.until - Date.now();
+    left.textContent = timeLeft(ms);
+    left.classList.toggle('low', ms < HANDOFF_LOW_MS);
+  };
+  tick();
+  stopHandoffClock();
+  handoffClock = setInterval(tick, 1000);
+}
+
 // ---------- side panel ----------
 let panelShown = '';
 function renderPanel() {
   const panel = $('panel');
+  document.documentElement.dataset.askWidth = state.settings.askWidth;
+  document.documentElement.dataset.askSide = state.settings.askSide;
   panel.hidden = !state.panel;
   if (!state.panel) {
     panelShown = '';
     return;
   }
-  // Ask keeps its chat between renders; the other panels are cheap to rebuild,
+  // Ask is its own sidebar, without the other panels' tabs. It draws itself; the others are cheap to rebuild,
   // but never while the user is typing in them.
-  if (state.panel === 'ask' && panelShown === 'ask') return;
+  panel.classList.toggle('ask', state.panel === 'ask');
+  if (state.panel === 'ask') {
+    if (panelShown !== 'ask') panel.replaceChildren(askPanel((body, kind) => toast(body, kind)));
+    panelShown = 'ask';
+    return;
+  }
   if (panelShown === state.panel && panel.contains(document.activeElement) && document.activeElement.matches('input, textarea, select')) return;
   panelShown = state.panel;
   const seg = h('div', { class: 'seg' },
-    ...[...(activeTab()?.local ? [['dev', 'Dev']] : []), ['ask', 'Ask'], ['shields', 'Shields'], ['agents', 'Agents'], ...(state.downloads.count || state.panel === 'downloads' ? [['downloads', 'Downloads']] : []), ['stats', 'Usage']].map(([id, label]) =>
+    ...[['shields', 'Shields'], ['agents', 'Agents'], ['dev', 'Dev'], ...(state.downloads.count || state.panel === 'downloads' ? [['downloads', 'Downloads']] : []), ['stats', 'Usage']].map(([id, label]) =>
       h('button', { class: id === state.panel ? 'on' : '', onclick: () => call('panel', id) }, label)),
   );
-  const body = { ask: askPanel, shields: shieldsPanel, agents: agentsPanel, dev: devPanel, stats: statsPanel, downloads: () => downloadsPanel(toast, state.settings.askWhereToSave) }[state.panel]();
+  const body = { shields: shieldsPanel, agents: agentsPanel, dev: devPanel, stats: statsPanel, downloads: () => downloadsPanel(toast, state.settings.askWhereToSave) }[state.panel]();
   panel.replaceChildren(seg, body);
 }
 
@@ -408,10 +732,67 @@ function agentsPanel() {
       : null,
     a.enabled ? h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Connect apps') : null,
     agentTabRows(),
-    a.log.length ? h('div', { class: 'section' }, h('h3', {}, 'Activity'),
-      h('div', { class: 'log' }, ...a.log.map((e) => h('div', { class: `entry ${e.result}` },
-        h('span', { class: 't' }, time(e.at)), h('span', {}, h('b', { class: 'tool' }, e.tool), ` ${e.detail}`))))) : null,
+    timeline(),
   );
+}
+
+// ---------- agent timeline ----------
+// Sessions (one agent, no long pause), newest first; each action with its time, site and a screenshot after it.
+const openSessions = new Set();
+const openShots = new Set();
+const shotCache = new Map();
+/** Steps already drawn once: only new ones animate in. */
+const seenSteps = new Set();
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+function timeline() {
+  const log = state.agents.log;
+  if (!log.length) return null;
+  const groups = sessions(log);
+  const more = h('button', { class: 'icon', icon: 'menu', title: 'Export or clear', 'aria-label': 'Export or clear',
+    onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('agents:export-menu', { x: r.right, y: r.bottom + 4 }); } });
+  return h('div', { class: 'section timeline' },
+    h('div', { class: 'head' }, h('h3', {}, 'Timeline'), more),
+    ...groups.map((g, i) => {
+      const key = `${g.agent}:${g.start}`;
+      const open = openSessions.has(key) || (i === 0 && !openSessions.has(`closed:${key}`));
+      return h('details', { class: 'session', open,
+        ontoggle: (e) => {
+          openSessions.delete(key); openSessions.delete(`closed:${key}`);
+          openSessions.add(e.currentTarget.open ? key : `closed:${key}`);
+        } },
+        h('summary', {},
+          h('span', { class: 'chev', icon: 'right' }),
+          h('span', { class: 'who' }, g.agent),
+          h('span', { class: 'meta' }, `${g.entries.length} · ${clock(g.start).slice(0, 5)}`),
+          g.denied + g.errors ? h('span', { class: 'bad' }, String(g.denied + g.errors)) : null),
+        h('ol', { class: 'steps' }, ...g.entries.slice().reverse().map(step)));
+    }));
+}
+
+function step(e) {
+  const img = h('img', { class: 'shot', alt: '', hidden: !openShots.has(e.id) });
+  const show = () => {
+    if (shotCache.has(e.id)) { img.src = shotCache.get(e.id); return; }
+    call('agents:shot', e.id).then((src) => { if (src) { shotCache.set(e.id, src); img.src = src; } else img.hidden = true; });
+  };
+  if (openShots.has(e.id)) show();
+  const toggle = () => {
+    if (openShots.has(e.id)) openShots.delete(e.id); else openShots.add(e.id);
+    img.hidden = !openShots.has(e.id);
+    if (!img.hidden) show();
+  };
+  const fresh = !seenSteps.has(e.id);
+  seenSteps.add(e.id);
+  return h('li', { class: `step ${e.result}${fresh ? ' new' : ''}` },
+    h('span', { class: 'dot' }),
+    h('div', { class: 'body' },
+      h('div', { class: 'line' },
+        h('b', { class: 'tool' }, e.tool),
+        h('span', { class: 'detail' }, e.detail),
+        e.shot ? h('button', { class: 'icon small', icon: 'image', title: 'Screenshot', 'aria-label': 'Screenshot', 'aria-pressed': String(openShots.has(e.id)), onclick: toggle }) : null),
+      h('div', { class: 'sub' }, [clock(e.at), e.site, e.ms !== undefined ? `${e.ms < 1000 ? `${e.ms} ms` : `${(e.ms / 1000).toFixed(1)} s`}` : '', e.result !== 'ok' ? (e.result === 'denied' ? 'refused' : 'failed') : ''].filter(Boolean).join(' · ')),
+      img));
 }
 
 /** The agents' own tabs: kept out of the strip, listed here. */
@@ -423,6 +804,7 @@ function agentTabRows() {
       tabIcon(t),
       h('div', { class: 'text' }, h('div', { class: 'name' }, t.title), h('div', { class: 'muted small' }, `${t.agent} · ${t.display}`)),
       h('button', { class: 'btn', onclick: () => (t.id === state.activeId ? backToYourTab() : call('tab:activate', t.id)) }, t.id === state.activeId ? 'Back' : 'View'),
+      lastUserTab !== null && !t.split ? h('button', { class: 'icon', icon: 'split', title: 'Beside your tab', 'aria-label': 'Show beside your tab', onclick: () => call('split:open', lastUserTab, t.id) }) : null,
       h('button', { class: 'icon', icon: 'x', title: 'Close', onclick: () => call('tab:close', t.id) })))));
 }
 
@@ -441,80 +823,44 @@ function statsPanel() {
   );
 }
 
-/** Errors and failed requests on a localhost page, ready to hand to a coding agent. */
+/** Which console messages the Dev panel shows. @type {'all' | 'error' | 'warning'} */
+let devLevel = 'all';
+
+/** One folded console row: the first line, and the whole message with its source when opened. @param {import('../shared/devlog.js').LogRow} row */
+const logRow = (row) => h('details', { class: `entry ${row.level}` },
+  h('summary', {}, h('b', { class: 'tool' }, row.level === 'error' ? 'error' : 'warn'), h('span', { class: 'msg' }, row.short), row.count > 1 ? h('span', { class: 'count' }, `×${row.count}`) : null),
+  h('pre', {}, row.full), row.source ? h('div', { class: 'muted src' }, row.source) : null);
+
+/** Errors and failed requests on the active page, ready to hand to a coding agent. */
 function devPanel() {
   const tab = activeTab();
   const list = h('div', { class: 'section' });
-  call('dev:report').then((r) => list.replaceChildren(
-    h('h3', {}, `Console (${r.console.length})`),
-    h('div', { class: 'log' }, ...r.console.slice().reverse().map((c) => h('div', { class: `entry ${c.level}` },
-      h('span', {}, h('b', { class: 'tool' }, c.level === 'error' ? 'error' : 'warn'), ` ${c.text}`, c.source ? h('div', { class: 'muted' }, c.source) : null)))),
-    h('h3', {}, `Failed requests (${r.network.length})`),
-    h('div', { class: 'log' }, ...r.network.slice().reverse().map((n) => h('div', { class: 'entry error' },
-      h('span', {}, h('b', { class: 'tool' }, String(n.error || n.status)), ` ${n.method} ${n.url}`)))),
-  ));
+  const draw = () => call('dev:report').then((r) => {
+    const rows = foldConsole(r.console).filter((row) => devLevel === 'all' || row.level === devLevel);
+    const errors = r.console.filter((c) => c.level === 'error').length;
+    const level = (/** @type {typeof devLevel} */ id, /** @type {string} */ label) => h('button', { class: devLevel === id ? 'on' : '', onclick: () => { devLevel = id; void draw(); } }, label);
+    list.replaceChildren(...[
+      h('div', { class: 'row' }, h('h3', {}, 'Console'),
+        h('button', { class: 'icon', icon: 'trash', title: 'Clear', onclick: () => call('dev:clear').then(draw) })),
+      h('div', { class: 'choice' }, level('all', `All ${r.console.length}`), level('error', `Errors ${errors}`), level('warning', `Warnings ${r.console.length - errors}`)),
+      rows.length ? h('div', { class: 'log' }, ...rows.map(logRow)) : h('div', { class: 'muted' }, 'Nothing logged'),
+      h('h3', {}, `Failed requests (${r.network.length})`),
+      h('div', { class: 'log' }, ...r.network.slice().reverse().map((n) => h('div', { class: 'entry error' },
+        h('span', {}, h('b', { class: 'tool' }, String(n.error || n.status)), ` ${n.method} ${n.url}`)))),
+      r.blocked ? h('div', { class: 'muted' }, `${r.blocked} blocked by Shields`) : null,
+    ].filter((el) => el !== null));
+  });
+  void draw();
   return h('div', { class: 'scroll' },
-    h('div', { class: 'row' }, h('span', { class: 'big' }, tab?.display ?? '')),
+    h('div', { class: 'row' }, h('span', { class: 'big' }, tab?.display ?? ''),
+      h('button', { class: 'btn', onclick: () => call('command', 'devtools') }, tab?.devtools ? 'Close DevTools' : 'Open DevTools')),
     h('div', { class: 'choice' },
       h('button', { onclick: () => call('dev:copy').then(() => toast('Copied with a screenshot')) }, 'Copy for agent'),
       h('button', { onclick: () => { toast('Click an element. Esc to cancel'); call('dev:pick').then((sel) => sel && toast(`Copied ${sel}`)); } }, 'Pick element')),
     list);
 }
 
-// ---------- ask ----------
-const chat = { turns: [], streaming: false, el: null };
-function askPanel() {
-  const list = h('div', { id: 'chat' });
-  chat.el = list;
-  for (const t of chat.turns) list.append(h('div', { class: `msg ${t.role}` }, t.content));
-  const input = h('textarea', { rows: 2, placeholder: 'Ask about this page' });
-  const send = async () => {
-    const question = input.value.trim();
-    if (!question || chat.streaming) return;
-    input.value = '';
-    chat.turns.push({ role: 'user', content: question });
-    list.append(h('div', { class: 'msg user' }, question));
-    const answer = h('div', { class: 'msg assistant' });
-    list.append(answer);
-    chat.streaming = true;
-    chat.live = answer;
-    try {
-      const full = await call('ai:ask', chat.turns);
-      answer.textContent = full || answer.textContent;
-      chat.turns.push({ role: 'assistant', content: answer.textContent });
-    } catch (error) {
-      chat.turns.pop();
-      answer.className = 'msg error';
-      answer.textContent = String(error.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-    } finally {
-      chat.streaming = false;
-      chat.live = null;
-    }
-  };
-  input.onkeydown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  };
-  const action = (label, fn) => h('button', { class: 'btn', onclick: fn }, label);
-  setTimeout(() => input.focus(), 0);
-  return h('div', { style: 'display:flex;flex-direction:column;flex:1;min-height:0' }, list,
-    h('div', { class: 'composer' }, input,
-      h('div', { class: 'row' },
-        action('Copy page', async () => { try { await call('context:copy', false); toast('Copied page as markdown'); } catch { toast('This page can’t be copied'); } }),
-        action('Copy all tabs', async () => { try { toast(`Copied ${await call('context:copy', true)} tabs`); } catch { toast('Could not copy tabs'); } }),
-        action('Save', async () => { try { toast(`Saved “${await call('lake:save')}” to KeiroLake`); } catch (error) { toast(String(error.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); } }),
-        h('span', { class: 'spacer' }),
-        action('New chat', () => { call('ai:stop'); chat.turns = []; list.replaceChildren(); }))));
-}
-window.keiro.on('ai:text', (piece) => {
-  if (!chat.live) return;
-  chat.live.textContent += piece;
-  chat.el.scrollTop = chat.el.scrollHeight;
-});
-
-window.keiro.on('state', (next) => {
+window.keiroid.on('state', (next) => {
   state = next;
   render();
 });

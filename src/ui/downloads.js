@@ -1,6 +1,6 @@
 // The Downloads panel: progress, open, show in folder, pause, cancel. Main re-sends state as downloads move,
 // and the panel redraws from the list main keeps.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 import { bytes, call, cleanError, h } from './dom.js';
 
 /** @param {(message: string) => void} toast @param {boolean} askWhereToSave */

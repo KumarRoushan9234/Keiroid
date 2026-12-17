@@ -17,7 +17,7 @@ const KEIRO_LINKS = [
   ['Docs', 'https://keirolabs.cloud/docs'],
   ['Dashboard', 'https://keirolabs.cloud/dashboard'],
   ['API keys', 'https://keirolabs.cloud/dashboard/keys'],
-  ['Keiro on GitHub', 'https://github.com/KumarRoushan9234/keirol-br'],
+  ['Keiroid on GitHub', 'https://github.com/KumarRoushan9234/keirol-br'],
 ];
 
 /**
@@ -127,12 +127,81 @@ export function registerFeatures(ctx) {
       ...(tab.owner === 'user' ? [{ label: tab.pinned ? 'Unpin' : 'Pin', icon: 'pin', click: () => tabs.togglePin(tab) }] : []),
       { label: tab.wc.isAudioMuted() ? 'Unmute site' : 'Mute site', icon: tab.wc.isAudioMuted() ? 'speaker' : 'muted', click: () => tabs.toggleMute(tab) },
       ...(tab.owner === 'user' && !tab.private && !tab.internal ? [{ label: tab.shared ? 'Stop sharing with agents' : 'Share with agents', icon: 'agent', click: () => { tab.shared = !tab.shared; push(); } }] : []),
+      ...splitItems(tab),
+      ...groupItems(tab),
       { type: 'separator' },
       { label: 'Close', icon: 'x', accelerator: 'CmdOrCtrl+W', click: () => tabs.close(tab.id) },
       { label: 'Close other tabs', enabled: others.length > 0, click: () => others.forEach((t) => tabs.close(t.id)) },
       { label: 'Reopen closed tab', icon: 'history', accelerator: 'CmdOrCtrl+Shift+T', click: ctx.reopenClosed },
     ];
     ctx.menu(items, at(point));
+  });
+
+  // ---------- split view ----------
+  /** Split the active tab with your most recent other tab (or a new tab); in split view, end it. */
+  const toggleSplit = () => {
+    const tab = tabs.active;
+    if (!tab) return;
+    if (tabs.splitShown()) return tabs.closeSplit();
+    const other = [...tabs.all.values()].filter((t) => t !== tab && t.owner === 'user' && !t.internal).sort((a, b) => b.lastUsed - a.lastUsed)[0];
+    tabs.openSplit(tab, other ?? tabs.create(NEW_TAB, { activate: false }));
+  };
+  /** Tab menu items for split view. @param {import('./tabs.js').Tab} tab @returns {import('../shared/menu.js').MenuItem[]} */
+  const splitItems = (tab) => {
+    const active = tabs.active;
+    if (tabs.inSplit(tab)) {
+      return [
+        { label: 'Swap sides', icon: 'split', click: () => tabs.swapSplit() },
+        { label: 'Close split view', icon: 'x', click: () => tabs.closeSplit() },
+      ];
+    }
+    if (!active || active === tab || tab.internal) return [];
+    return [{ label: 'Open in split view', icon: 'split', click: () => tabs.openSplit(active, tab) }];
+  };
+  handle('split:open', (leftId, rightId) => {
+    const left = tabs.get(num(leftId));
+    const right = tabs.get(num(rightId));
+    if (left && right) tabs.openSplit(left, right);
+  });
+  handle('split:close', () => tabs.closeSplit());
+  handle('split:ratio', (ratio) => tabs.setSplitRatio(Number(ratio)));
+
+  // ---------- tab groups ----------
+  const groupLabel = (/** @type {import('../shared/groups.js').Group} */ g) => g.name || 'Unnamed group';
+  const COLOR_NAMES = { accent: 'Accent', agent: 'Violet', good: 'Green', danger: 'Red', muted: 'Grey' };
+  /** Start a group with a tab, then let the user name it in the strip. @param {import('./tabs.js').Tab} tab */
+  const startGroup = (tab) => {
+    const id = tabs.newGroup(tab);
+    if (id) ui.webContents.send('group-rename', id);
+  };
+  /** Tab menu items for groups. @param {import('./tabs.js').Tab} tab @returns {import('../shared/menu.js').MenuItem[]} */
+  const groupItems = (tab) => {
+    if (tab.owner !== 'user' || tab.internal) return [];
+    const others = [...tabs.groups.values()].filter((g) => g.id !== tab.group);
+    return [
+      { type: 'separator' },
+      { label: 'Add to new group', icon: 'group', click: () => startGroup(tab) },
+      ...(others.length ? [{ label: 'Add to group', icon: 'tag', submenu: others.map((g) => ({ label: groupLabel(g), click: () => tabs.addToGroup(tab, g.id) })) }] : []),
+      ...(tab.group ? [{ label: 'Remove from group', click: () => tabs.ungroup(tab) }] : []),
+    ];
+  };
+  handle('group:toggle', (id) => {
+    const g = tabs.groups.get(String(id));
+    if (g) tabs.setGroup(g.id, { collapsed: !g.collapsed });
+  });
+  handle('group:set', (id, changes) => tabs.setGroup(String(id), changes && typeof changes === 'object' ? changes : {}));
+  handle('group:menu', (id, point) => {
+    const g = tabs.groups.get(String(id));
+    if (!g) return;
+    ctx.menu([
+      { label: 'Rename', icon: 'tag', click: () => ui.webContents.send('group-rename', g.id) },
+      { label: 'Colour', icon: 'palette', submenu: Object.entries(COLOR_NAMES).map(([color, label]) => ({ label, checked: g.color === color, click: () => tabs.setGroup(g.id, { color }) })) },
+      { label: g.collapsed ? 'Expand' : 'Collapse', icon: g.collapsed ? 'down' : 'up', click: () => tabs.setGroup(g.id, { collapsed: !g.collapsed }) },
+      { label: 'New tab in group', icon: 'plus', click: () => tabs.addToGroup(tabs.create(NEW_TAB), g.id) },
+      { type: 'separator' },
+      { label: 'Ungroup', icon: 'group', click: () => tabs.dissolveGroup(g.id) },
+      { label: 'Close group', icon: 'x', danger: true, click: () => tabs.closeGroup(g.id) },
+    ], at(point));
   });
 
   // ---------- reader mode ----------
@@ -147,7 +216,7 @@ export function registerFeatures(ctx) {
       const token = randomBytes(12).toString('hex');
       articles.set(token, { title: page.title, url: page.url, markdown: page.markdown.slice(0, 500_000) });
       while (articles.size > MAX_ARTICLES) articles.delete(/** @type {string} */ (articles.keys().next().value));
-      await tab.wc.loadURL(`keiro://reader?t=${token}`);
+      await tab.wc.loadURL(`keiroid://reader?t=${token}`);
     } catch {
       toast('This page can’t be shown in reader mode', 'error');
     }
@@ -163,22 +232,26 @@ export function registerFeatures(ctx) {
     }
     return null;
   };
-  handle('background:pick', async () => {
-    const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Background image', properties: ['openFile'], filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES).map((e) => e.slice(1)) }] });
-    const file = picked.filePaths[0];
-    if (picked.canceled || !file) return false;
+  /** Copy a picture in as the new tab background and switch to it. @param {string} file */
+  const setBackgroundImage = (file) => {
     const ext = path.extname(file).toLowerCase();
-    if (!IMAGE_TYPES[ext]) throw new Error('Pick a PNG, JPEG, WebP or GIF image');
+    if (!IMAGE_TYPES[ext]) throw new Error('Use a PNG, JPEG, WebP, GIF or SVG image');
     if (fs.statSync(file).size > MAX_IMAGE_BYTES) throw new Error('That image is over 15 MB');
     for (const old of Object.keys(IMAGE_TYPES)) fs.rmSync(path.join(userData, `background${old}`), { force: true });
     fs.copyFileSync(file, path.join(userData, `background${ext}`));
     store.update({ background: 'image' });
     reloadKeiroPages();
     push();
+  };
+  handle('background:pick', async () => {
+    const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Background image', properties: ['openFile'], filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES).map((e) => e.slice(1)) }] });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return false;
+    setBackgroundImage(file);
     return true;
   });
   const reloadKeiroPages = () => {
-    for (const tab of tabs.all.values()) if (tab.wc.getURL().startsWith('keiro://newtab')) tab.wc.reload();
+    for (const tab of tabs.all.values()) if (tab.wc.getURL().startsWith('keiroid://newtab')) tab.wc.reload();
   };
 
   // ---------- commands: shortcuts and the command palette ----------
@@ -186,6 +259,8 @@ export function registerFeatures(ctx) {
     const wc = tabs.active?.wc;
     if (wc) wc.setZoomLevel(step === 0 ? 0 : wc.getZoomLevel() + step);
   };
+  /** Tab layout changes are settings the UI draws from, so tell it. @param {Partial<import('../shared/settings.js').Settings>} changes */
+  const layout = (changes) => { store.update(changes); push(); };
   /** @type {Record<string, () => unknown>} */
   const commands = {
     'new-tab': () => { tabs.create(NEW_TAB); ctx.focusAddress(); },
@@ -196,8 +271,8 @@ export function registerFeatures(ctx) {
     'pin-tab': () => tabs.active && tabs.togglePin(tabs.active),
     'mute-tab': () => tabs.active && tabs.toggleMute(tabs.active),
     bookmark: () => toast(ctx.toggleBookmark() ? 'Bookmarked' : 'Bookmark removed'),
-    history: () => tabs.create('keiro://history'),
-    bookmarks: () => tabs.create('keiro://bookmarks'),
+    history: () => tabs.create('keiroid://history'),
+    bookmarks: () => tabs.create('keiroid://bookmarks'),
     downloads: () => ctx.togglePanel('downloads'),
     find: openFind,
     print: () => tabs.active?.wc.print(),
@@ -217,6 +292,10 @@ export function registerFeatures(ctx) {
     settings: () => ctx.openSettings(),
     'task-manager': () => ctx.togglePanel('stats'),
     palette: () => { ui.webContents.focus(); ui.webContents.send('palette'); },
+    'split-view': () => toggleSplit(),
+    // Vertical tabs: switch to the sidebar, or fold it to icons and back.
+    sidebar: () => layout(store.settings.tabLayout === 'side' ? { sidebarCollapsed: !store.settings.sidebarCollapsed } : { tabLayout: 'side', sidebarCollapsed: false }),
+    'tab-layout': () => layout({ tabLayout: store.settings.tabLayout === 'side' ? 'top' : 'side' }),
   };
   // The toolbar's one menu button: everything that used to be its own button, plus the common commands.
   handle('menu:main', (point) => {
@@ -245,6 +324,8 @@ export function registerFeatures(ctx) {
       { ...item('Print', 'print', 'print', 'CmdOrCtrl+P'), enabled: web },
       { label: 'Zoom', icon: 'zoomIn', submenu: [item('Zoom in', 'zoom-in', 'zoomIn', 'CmdOrCtrl+='), item('Zoom out', 'zoom-out', 'zoomOut', 'CmdOrCtrl+-'), item('Actual size', 'zoom-reset', 'search', 'CmdOrCtrl+0')] },
       item('Full screen', 'fullscreen', 'fullscreen', 'F11'),
+      { ...item(tabs.splitShown() ? 'Close split view' : 'Split view', 'split-view', 'split'), enabled: Boolean(tab) },
+      item(store.settings.tabLayout === 'side' ? 'Tabs on top' : 'Vertical tabs', 'tab-layout', 'layout'),
       { ...item('Developer tools', 'devtools', 'code', 'F12'), enabled: Boolean(tab) },
       item('Command palette', 'palette', 'keyboard', 'CmdOrCtrl+K'),
       { type: 'separator' },
@@ -262,9 +343,10 @@ export function registerFeatures(ctx) {
   return {
     downloads,
     commands,
-    /** keiro:// page hooks for the user's own sessions. */
-    pages: { article: (/** @type {string} */ token) => articles.get(token), background: () => store.settings.background, backgroundImage: backgroundFile },
+    /** keiroid:// page hooks for the user's own sessions. */
+    pages: { article: (/** @type {string} */ token) => articles.get(token), background: () => store.settings.background, backgroundTune: () => store.settings, backgroundImage: backgroundFile },
     reloadKeiroPages,
+    setBackgroundImage,
   };
 }
 

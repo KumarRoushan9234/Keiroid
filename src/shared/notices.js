@@ -57,3 +57,8 @@ export function wantsSystem(kind, setting, forced) {
   if (setting === 'all') return true;
   return forced || kind === 'attention' || kind === 'error';
 }
+
+/** Whether to send a system notification now. Someone being waited for hears about it even with the window in front. */
+export function sendSystem(/** @type {NoticeKind} */ kind, /** @type {'all' | 'important' | 'off'} */ setting, /** @type {{ inView: boolean, forced: boolean }} */ state) {
+  return (kind === 'attention' || !state.inView) && wantsSystem(kind, setting, state.forced);
+}

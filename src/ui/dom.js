@@ -1,12 +1,12 @@
 // Small DOM helpers and icons shared by the browser UI's modules.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 
 import { ICONS, VIEWBOX } from './icons.js';
 
 export { ICONS };
 
 export const $ = (id) => document.getElementById(id);
-export const call = (channel, ...args) => window.keiro.invoke(channel, ...args);
+export const call = (channel, ...args) => window.keiroid.invoke(channel, ...args);
 
 /** Build an element. Text always goes in as text, never as HTML. */
 export function h(tag, props = {}, ...children) {

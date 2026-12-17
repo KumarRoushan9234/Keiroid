@@ -1,6 +1,6 @@
 // Draws menus sent by main (src/main/menus.js) and sends back the picked item's id. Keyboard: arrows, Enter, Esc,
 // → and ← for submenus, and typing a letter jumps to the next item starting with it.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from ui-preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from ui-preload.cjs.
 import { fit } from '../shared/menu.js';
 import { $, call, h } from './dom.js';
 
@@ -97,11 +97,15 @@ function typeAhead(letter) {
   }
 }
 
+let appliedVars = new Set();
 function draw(menu, vars) {
+  for (const key of appliedVars) if (!(key in (vars ?? {}))) document.documentElement.style.removeProperty(`--${key}`);
   for (const [key, value] of Object.entries(vars ?? {})) document.documentElement.style.setProperty(`--${key}`, value);
+  appliedVars = new Set(Object.keys(vars ?? {}));
   clearTimeout(hoverTimer);
   root.replaceChildren();
   levels = [];
+  document.body.classList.toggle('full', Boolean(menu));
   if (!menu) return;
   levels.push(build(menu.model, 0, menu.at));
   levels[0].el.focus();
@@ -130,4 +134,4 @@ addEventListener('keydown', (e) => {
 const outside = (e) => !(e.target instanceof Element && e.target.closest('.menu'));
 addEventListener('mousedown', (e) => { if (outside(e)) close(); });
 addEventListener('contextmenu', (e) => { e.preventDefault(); if (outside(e)) close(); });
-window.keiro.on('menu', draw);
+window.keiroid.on('menu', draw);

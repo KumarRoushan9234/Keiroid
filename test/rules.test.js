@@ -4,7 +4,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { displayUrl, hostOf, isFile, isLocalDev, toUrl } from '../src/shared/address.js';
 import { agentName, formatRead, humanCheck, parseKey, requestAllowed } from '../src/shared/agent-rules.js';
-import { withPage } from '../src/main/ai.js';
 import { parseResults } from '../src/main/keiro.js';
 import { escapeHtml } from '../src/main/pages.js';
 import { DEFAULTS, cleanSettings, ruleLines } from '../src/shared/settings.js';
@@ -18,20 +17,20 @@ test('address bar: URLs, local dev servers, searches, deep search', () => {
   assert.equal(toUrl('localhost:3000'), 'http://localhost:3000');
   assert.equal(toUrl('127.0.0.1:8765/v1'), 'http://127.0.0.1:8765/v1');
   assert.equal(toUrl('myapp.localhost'), 'http://myapp.localhost');
-  assert.equal(toUrl('best pizza in delhi'), 'keiro://search?q=best+pizza+in+delhi');
-  assert.equal(toUrl('?why is the sky blue'), 'keiro://search?q=why+is+the+sky+blue&deep=1');
-  assert.equal(toUrl('javascript:alert(1)'), 'keiro://search?q=javascript%3Aalert%281%29');
-  assert.equal(toUrl('   '), 'keiro://newtab');
-  assert.equal(toUrl('react'), 'keiro://search?q=react');
+  assert.equal(toUrl('best pizza in delhi'), 'keiroid://search?q=best+pizza+in+delhi');
+  assert.equal(toUrl('?why is the sky blue'), 'keiroid://search?q=why+is+the+sky+blue&deep=1');
+  assert.equal(toUrl('javascript:alert(1)'), 'keiroid://search?q=javascript%3Aalert%281%29');
+  assert.equal(toUrl('   '), 'keiroid://newtab');
+  assert.equal(toUrl('react'), 'keiroid://search?q=react');
 });
 
 test('address bar shows the query for search pages and nothing for new tab', () => {
-  assert.equal(displayUrl('keiro://search?q=cats'), 'cats');
-  assert.equal(displayUrl('keiro://search?q=cats&deep=1'), '?cats');
-  assert.equal(displayUrl('keiro://newtab'), '');
-  assert.equal(displayUrl('keiro://newtab/'), '');
+  assert.equal(displayUrl('keiroid://search?q=cats'), 'cats');
+  assert.equal(displayUrl('keiroid://search?q=cats&deep=1'), '?cats');
+  assert.equal(displayUrl('keiroid://newtab'), '');
+  assert.equal(displayUrl('keiroid://newtab/'), '');
   assert.equal(hostOf('https://www.Example.com/x'), 'example.com');
-  assert.equal(hostOf('keiro://newtab'), '');
+  assert.equal(hostOf('keiroid://newtab'), '');
   assert.ok(isLocalDev('http://localhost:5173/'));
   assert.ok(!isLocalDev('https://example.com'));
 });
@@ -103,20 +102,14 @@ test('custom rules drop comments and duplicates', () => {
   assert.deepEqual(ruleLines('! comment\n||ads.test^\n\n||ads.test^\nexample.com##.ad'), ['||ads.test^', 'example.com##.ad']);
 });
 
-test('the page goes only into the first question', () => {
-  const turns = withPage('PAGE', [{ role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1' }, { role: 'user', content: 'q2' }]);
-  assert.match(turns[0].content, /^<page>\nPAGE\n<\/page>\n\nq1$/);
-  assert.equal(turns[2].content, 'q2');
-});
-
 test('themes resolve, follow the OS for system, and keep accents readable', () => {
-  const base = { theme: 'system', accent: '', transparency: /** @type {const} */ ('off') };
-  assert.equal(resolveTheme(base, true).id, 'keiro-dark');
-  assert.equal(resolveTheme(base, false).id, 'keiro-light');
-  assert.equal(resolveTheme({ ...base, theme: 'nope' }, true).id, 'keiro-dark');
-  assert.equal(resolveTheme({ ...base, theme: 'paper', accent: '#ff8a4c' }, true).vars.accent, '#ff8a4c');
-  assert.equal(resolveTheme({ ...base, theme: 'paper', accent: '#123456' }, true).vars.accent, THEMES.paper.accent);
-  assert.equal(resolveTheme({ ...base, theme: 'contrast', accent: '#ff8a4c' }, true).vars.accent, THEMES.contrast.accent);
+  const base = { theme: 'system', accent: '' };
+  assert.equal(resolveTheme(base, true).id, 'dark');
+  assert.equal(resolveTheme(base, false).id, 'light');
+  assert.equal(resolveTheme({ ...base, theme: 'nope' }, true).id, 'dark');
+  assert.equal(resolveTheme({ ...base, theme: 'light' }, true).id, 'light');
+  assert.equal(resolveTheme({ ...base, accent: '#ff8a4c' }, true).vars.accent, '#ff8a4c');
+  assert.equal(resolveTheme({ ...base, accent: 'red' }, true).vars.accent, THEMES.dark.accent);
   assert.equal(textOn('#ffd400'), '#000000');
   assert.equal(textOn('#2748ec'), '#ffffff');
   for (const [id, t] of Object.entries(THEMES)) {
@@ -125,17 +118,26 @@ test('themes resolve, follow the OS for system, and keep accents readable', () =
   assert.ok(!/[<>{}]/.test(cssVars(resolveTheme(base, true)).slice(6, -1)), 'no way out of the :root block');
 });
 
-test('appearance settings keep only known values', () => {
-  const s = cleanSettings({ theme: 'night', accent: '#a855f7', transparency: 'full' });
-  assert.deepEqual([s.theme, s.accent, s.transparency], ['night', '#a855f7', 'full']);
-  const bad = cleanSettings({ theme: '</style>', accent: 'red', transparency: 'max' });
-  assert.deepEqual([bad.theme, bad.accent, bad.transparency], [DEFAULTS.theme, DEFAULTS.accent, DEFAULTS.transparency]);
+test('look settings become theme variables, and a font name cannot escape its quotes', () => {
+  const t = resolveTheme({ theme: 'dark', textSize: 'large', corners: 'round', fontCustom: 'Fira Sans' }, true);
+  assert.equal(t.vars.fs, '13px');
+  assert.ok(t.vars['r-lg'] && t.vars['r-xl']);
+  assert.equal(t.vars.sans, '"Fira Sans", system-ui, sans-serif');
+  assert.equal(resolveTheme({ theme: 'dark' }, true).vars.fs, undefined);
+  assert.equal(cleanSettings({ fontCustom: 'My"; } body {Font' }).fontCustom, '');
 });
 
-test('search engines: default, keywords, custom engines, Keiro stays on keiro://', () => {
+test('appearance settings keep only known values', () => {
+  const s = cleanSettings({ theme: 'dark', accent: '#a855f7', textSize: 'large', corners: 'round' });
+  assert.deepEqual([s.theme, s.accent, s.textSize, s.corners], ['dark', '#a855f7', 'large', 'round']);
+  const bad = cleanSettings({ theme: '</style>', accent: 'red', textSize: 'huge', corners: 'blob' });
+  assert.deepEqual([bad.theme, bad.accent, bad.textSize, bad.corners], [DEFAULTS.theme, DEFAULTS.accent, DEFAULTS.textSize, DEFAULTS.corners]);
+});
+
+test('search engines: default, keywords, custom engines, Keiro stays on keiroid://', () => {
   assert.equal(toUrl('rust borrow checker', { engine: 'google' }), 'https://www.google.com/search?q=rust%20borrow%20checker');
   assert.equal(toUrl('gh electron', { engine: 'keiro' }), 'https://github.com/search?q=electron');
-  assert.equal(toUrl('kd why is the sky blue'), 'keiro://search?deep=1&q=why+is+the+sky+blue');
+  assert.equal(toUrl('kd why is the sky blue'), 'keiroid://search?deep=1&q=why+is+the+sky+blue');
   assert.equal(toUrl('react', { engine: 'duckduckgo' }), 'https://duckduckgo.com/?q=react');
   assert.equal(toUrl('example.com', { engine: 'google' }), 'https://example.com');
   const custom = cleanCustomEngines([
@@ -147,7 +149,7 @@ test('search engines: default, keywords, custom engines, Keiro stays on keiro://
   ]);
   assert.deepEqual(custom.map((e) => e.keyword), ['g']);
   assert.equal(toUrl('g hello', { custom }), 'https://docs.example.com/?q=hello');
-  assert.equal(engineUrl(ENGINES[2], 'a&b=c'), 'https://www.google.com/search?q=a%26b%3Dc');
+  assert.equal(engineUrl(/** @type {any} */ (ENGINES.find((e) => e.id === 'google')), 'a&b=c'), 'https://www.google.com/search?q=a%26b%3Dc');
   const s = cleanSettings({ customEngines: custom, searchEngine: 'custom:g' });
   assert.equal(s.searchEngine, 'custom:g');
   assert.equal(cleanSettings({ searchEngine: 'custom:nope' }).searchEngine, 'keiro');
@@ -157,7 +159,7 @@ test('search engines: default, keywords, custom engines, Keiro stays on keiro://
 test('shields: tracking parameters, https upgrade, third parties, referrers', () => {
   assert.equal(stripTracking('https://shop.example.com/p?id=7&utm_source=x&UTM_Medium=y&fbclid=abc'), 'https://shop.example.com/p?id=7');
   assert.equal(stripTracking('https://example.com/?q=utm'), null);
-  assert.equal(stripTracking('keiro://search?q=1&utm_source=x'), null);
+  assert.equal(stripTracking('keiroid://search?q=1&utm_source=x'), null);
   const allowed = new Set(['legacy.example.org']);
   assert.equal(httpsUpgrade('http://example.com/a?b=1', allowed), 'https://example.com/a?b=1');
   assert.equal(httpsUpgrade('http://example.com:80/', allowed), 'https://example.com/');
@@ -166,7 +168,7 @@ test('shields: tracking parameters, https upgrade, third parties, referrers', ()
   }
   assert.ok(isThirdParty('https://news.example.co.uk/a', 'https://ads.tracker.com/p.js'));
   assert.ok(!isThirdParty('https://news.example.co.uk/a', 'https://cdn.example.co.uk/x.js'));
-  assert.ok(!isThirdParty('keiro://newtab', 'https://example.com/'));
+  assert.ok(!isThirdParty('keiroid://newtab', 'https://example.com/'));
   assert.equal(originOnly('https://example.com/private/path?token=1'), 'https://example.com/');
   const s = cleanSettings({ stripParams: false, httpsUpgrade: 'yes', blockFingerprinting: true });
   assert.deepEqual([s.stripParams, s.httpsUpgrade, s.blockFingerprinting], [false, true, true]);
@@ -182,10 +184,10 @@ test('search engines: big list, unique ids and keywords, no common words as keyw
   for (const e of engines) {
     assert.match(e.keyword, /^[a-z0-9]{1,12}$/);
     assert.ok(e.group, `${e.id} has a group`);
-    assert.ok(e.url.startsWith('https://') || e.url.startsWith('keiro://'), e.id);
+    assert.ok(e.url.startsWith('https://') || e.url.startsWith('keiroid://'), e.id);
     assert.equal((e.url.match(/%s/g) ?? []).length, 1, e.id);
   }
-  assert.equal(toUrl('gpt explain closures'), 'https://chatgpt.com/?q=explain%20closures');
+  assert.equal(toUrl('gh explain closures'), 'https://github.com/search?q=explain%20closures');
   assert.equal(toUrl('a good movie', { engine: 'duckduckgo' }), 'https://duckduckgo.com/?q=a%20good%20movie');
 });
 

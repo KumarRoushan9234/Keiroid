@@ -28,7 +28,7 @@
 
   /** Mark everything a person can't see. Returns warnings for hidden text that reads like instructions to an AI. */
   function markHidden() {
-    document.querySelectorAll('[data-keiro-hidden]').forEach((el) => el.removeAttribute('data-keiro-hidden'));
+    document.querySelectorAll('[data-keiroid-hidden]').forEach((el) => el.removeAttribute('data-keiroid-hidden'));
     const warnings = [];
     let hiddenCount = 0;
     let walked = 0;
@@ -41,7 +41,7 @@
         continue;
       }
       if (isHidden(el, getComputedStyle(el))) {
-        el.setAttribute('data-keiro-hidden', '');
+        el.setAttribute('data-keiroid-hidden', '');
         const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (text) {
           hiddenCount++;
@@ -108,17 +108,17 @@
   }
 
   function listElements() {
-    document.querySelectorAll('[data-keiro-ref]').forEach((el) => el.removeAttribute('data-keiro-ref'));
+    document.querySelectorAll('[data-keiroid-ref]').forEach((el) => el.removeAttribute('data-keiroid-ref'));
     const lines = [];
     let total = 0;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
-      if (el.closest('[data-keiro-hidden]')) continue;
+      if (el.closest('[data-keiroid-hidden]')) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       total++;
       if (lines.length >= MAX_ELEMENTS) continue;
       const ref = `e${lines.length + 1}`;
-      el.setAttribute('data-keiro-ref', ref);
+      el.setAttribute('data-keiroid-ref', ref);
       lines.push(describe(el, ref));
     }
     if (total > lines.length) lines.push(`(${total - lines.length} more controls not listed)`);
@@ -127,26 +127,27 @@
 
   function toMarkdown(mode) {
     const clone = /** @type {Document} */ (document.cloneNode(true));
-    clone.querySelectorAll('[data-keiro-hidden], script, style, noscript, template, iframe, svg, canvas').forEach((el) => el.remove());
-    const fullHtml = clone.body ? clone.body.innerHTML : '';
-    let html = fullHtml;
+    clone.querySelectorAll('[data-keiroid-hidden], script, style, noscript, template, iframe, svg, canvas').forEach((el) => el.remove());
+    // Elements all the way, never HTML strings: pages that enforce Trusted Types (YouTube) refuse to parse those.
+    const full = clone.body ?? clone.createElement('body');
+    let content = full;
     if (mode !== 'full') {
       try {
-        const article = new Readability(clone.cloneNode(true), { charThreshold: 200 }).parse();
+        const article = new Readability(clone.cloneNode(true), { charThreshold: 200, serializer: (el) => el }).parse();
         const visibleChars = (document.body?.innerText || '').length;
-        if (article && article.textContent && (mode === 'article' || article.textContent.length > visibleChars * 0.3)) html = article.content;
+        if (article && article.textContent && (mode === 'article' || article.textContent.length > visibleChars * 0.3)) content = article.content;
       } catch (error) {
         // Readability can't handle every page; the full page is the fallback.
       }
     }
     const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
     turndown.remove(['button', 'input', 'select', 'textarea', 'form']);
-    return turndown.turndown(html).replace(/\n{3,}/g, '\n\n').trim();
+    return turndown.turndown(content).replace(/\n{3,}/g, '\n\n').trim();
   }
 
   /** @param {string} ref */
   function find(ref) {
-    return /^e\d+$/.test(ref) ? document.querySelector(`[data-keiro-ref="${ref}"]`) : null;
+    return /^e\d+$/.test(ref) ? document.querySelector(`[data-keiroid-ref="${ref}"]`) : null;
   }
 
   window.__keiro = {
@@ -196,6 +197,33 @@
     scroll(dy) {
       scrollBy({ top: Number(dy) || 0, behavior: 'instant' });
       return { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight };
+    },
+    /** A file input's label, for upload. */
+    fileInput(ref) {
+      const el = find(ref);
+      if (!el) return null;
+      const ok = el instanceof HTMLInputElement && el.type === 'file';
+      if (ok) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      return { ok, label: labelOf(el), multiple: ok && el.multiple };
+    },
+    /** Wait until text (visible on the page) or a CSS selector shows up, or is gone. Resolves true, or false on timeout. */
+    waitFor(text, selector, gone, timeoutMs) {
+      const needle = String(text || '').toLowerCase();
+      const present = () => {
+        let found = true;
+        if (selector) {
+          try { found = !!document.querySelector(selector); } catch (error) { found = false; }
+        }
+        if (found && needle) found = (document.body?.innerText || '').toLowerCase().includes(needle);
+        return gone ? !found : found;
+      };
+      if (present()) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        const observer = new MutationObserver(() => { if (present()) finish(true); });
+        const timer = setTimeout(() => finish(present()), Math.max(0, Number(timeoutMs) || 0));
+        const finish = (result) => { observer.disconnect(); clearTimeout(timer); resolve(result); };
+        observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+      });
     },
     activeIsProtected() {
       return document.activeElement ? isProtected(document.activeElement) : false;

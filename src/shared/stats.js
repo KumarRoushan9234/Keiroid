@@ -15,7 +15,7 @@
 
 // Plain names for Chromium's own processes. A page process that serves no tab is a spare Chromium keeps ready, or a worker.
 const PLAIN = /** @type {Record<string, string>} */ ({
-  Browser: 'Keiro', GPU: 'Graphics', 'Network Service': 'Network', 'Audio Service': 'Audio', 'Video Capture': 'Camera',
+  Browser: 'Keiroid', GPU: 'Graphics', 'Network Service': 'Network', 'Audio Service': 'Audio', 'Video Capture': 'Camera',
   'Storage Service': 'Storage', 'Data Decoder Service': 'Decoder', 'Shape Detection Service': 'Shape detection', Tab: 'Spare page process',
 });
 const KIND = /** @type {Record<string, string>} */ ({ Browser: 'Main', GPU: 'Main', Tab: 'Page', Utility: 'Service', Zygote: 'Main', 'Pepper Plugin': 'Plugin' });
@@ -23,7 +23,7 @@ const KIND = /** @type {Record<string, string>} */ ({ Browser: 'Main', GPU: 'Mai
 /**
  * @param {{ pid: number, type: string, name?: string, serviceName?: string, cpu?: { percentCPUUsage: number }, memory?: { workingSetSize: number, privateBytes?: number } }[]} metrics
  * @param {{ id: number, title: string, pid: number }[]} tabs  Awake tabs and their page process.
- * @param {Record<number, string>} [own]  Keiro's own page processes by pid (toolbar, Settings).
+ * @param {Record<number, string>} [own]  Keiroid's own page processes by pid (toolbar, Settings).
  * @returns {Stats}
  */
 export function summarize(metrics, tabs, own = {}) {

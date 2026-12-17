@@ -34,6 +34,8 @@ export class Store {
     this.secretsFile = path.join(dir, 'secrets.json');
     /** @type {Settings} */
     this.settings = cleanSettings(readJson(this.settingsFile), DEFAULTS);
+    /** Decrypted secrets, read from disk once: the UI asks which are set on every state update. @type {Map<string, string> | null} */
+    this.secretCache = null;
   }
 
   /** @param {Partial<Record<keyof Settings, unknown>>} changes */
@@ -47,14 +49,26 @@ export class Store {
   secret(name) {
     const env = { keiroKey: 'KEIRO_API_KEY', anthropicKey: 'ANTHROPIC_API_KEY', openaiKey: 'OPENAI_API_KEY', lakeKey: 'KEIROLAKE_API_KEY' }[name];
     if (process.env[env]) return /** @type {string} */ (process.env[env]);
-    const stored = readJson(this.secretsFile)[name];
-    if (typeof stored !== 'string' || !safeStorage.isEncryptionAvailable()) return '';
-    try {
-      return safeStorage.decryptString(Buffer.from(stored, 'base64'));
-    } catch (error) {
-      console.error(`Could not decrypt the saved ${name}:`, error);
-      return '';
+    return this.decrypted().get(name) ?? '';
+  }
+
+  /** Every saved secret, decrypted on first use and kept in memory (main process only). */
+  decrypted() {
+    if (this.secretCache) return this.secretCache;
+    /** @type {Map<string, string>} */
+    const cache = new Map();
+    if (safeStorage.isEncryptionAvailable()) {
+      for (const [name, stored] of Object.entries(readJson(this.secretsFile))) {
+        if (typeof stored !== 'string') continue;
+        try {
+          cache.set(name, safeStorage.decryptString(Buffer.from(stored, 'base64')));
+        } catch (error) {
+          console.error(`Could not decrypt the saved ${name}:`, error);
+        }
+      }
     }
+    this.secretCache = cache;
+    return cache;
   }
 
   /** @param {string} name @param {string} value Empty clears it. */
@@ -62,9 +76,12 @@ export class Store {
     if (!SECRET_NAMES.includes(/** @type {SecretName} */ (name))) throw new Error('Unknown secret');
     if (!safeStorage.isEncryptionAvailable()) throw new Error('This system has no secure storage for keys');
     const all = readJson(this.secretsFile);
-    if (value.trim()) all[name] = safeStorage.encryptString(value.trim()).toString('base64');
+    const clean = value.trim();
+    if (clean) all[name] = safeStorage.encryptString(clean).toString('base64');
     else delete all[name];
     writeJson(this.secretsFile, all);
+    if (clean) this.decrypted().set(name, clean);
+    else this.decrypted().delete(name);
   }
 
   /** Which secrets are set, never their values. */

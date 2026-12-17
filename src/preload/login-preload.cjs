@@ -35,12 +35,12 @@ function capture(scope) {
     const key = `${username}\n${pw.value}`;
     if (key === lastSent) return;
     lastSent = key;
-    ipcRenderer.send('keiro:login-sent', { username, password: pw.value });
+    ipcRenderer.send('keiroid:login-sent', { username, password: pw.value });
     return;
   }
   // Two-step logins (email first, password on the next page): remember the name for the next step.
   const name = usernameField(null);
-  if (name?.value.trim()) ipcRenderer.send('keiro:login-name', name.value.trim());
+  if (name?.value.trim()) ipcRenderer.send('keiroid:login-name', name.value.trim());
 }
 
 if (window.top === window) {
@@ -62,7 +62,7 @@ if (window.top === window) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  ipcRenderer.on('keiro:fill', (_e, /** @type {{ origin: string, username: string, password: string }} */ login) => {
+  ipcRenderer.on('keiroid:fill', (_e, /** @type {{ origin: string, username: string, password: string }} */ login) => {
     if (location.origin !== login.origin && location.origin.replace('://www.', '://') !== login.origin.replace('://www.', '://')) return;
     const password = Array.from(document.querySelectorAll('input[type=password]')).find((i) => isInput(i) && visible(i));
     const user = usernameField(isInput(password ?? null) ? /** @type {HTMLInputElement} */ (password) : null);

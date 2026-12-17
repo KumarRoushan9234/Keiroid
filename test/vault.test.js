@@ -36,7 +36,7 @@ test('vault: passwords stay with their site; www counts as the same site', () =>
   v.save('https://www.bank.dev/', 'ana', 'pw');
   assert.equal(v.forPage('https://bank.dev/login').length, 1);
   assert.equal(v.forPage('https://www.bank.dev/login').length, 1);
-  for (const other of ['http://bank.dev/', 'https://evil-bank.dev/', 'https://bank.dev.evil.dev/', 'https://login.bank.dev/', 'https://bank.dev:8443/', 'file:///C:/x', 'keiro://newtab']) {
+  for (const other of ['http://bank.dev/', 'https://evil-bank.dev/', 'https://bank.dev.evil.dev/', 'https://login.bank.dev/', 'https://bank.dev:8443/', 'file:///C:/x', 'keiroid://newtab']) {
     assert.equal(v.forPage(other).length, 0, other);
   }
 });

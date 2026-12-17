@@ -29,7 +29,7 @@ test('connect: each app gets the entry shape it expects', () => {
 
 test('connect: Codex TOML replaces only its own table', () => {
   const added = mergeToml('model = "o3"\n', bridge);
-  assert.match(added, /^model = "o3"\n\n\[mcp_servers\.keiro\]\n/);
+  assert.match(added, /^model = "o3"\n\n\[mcp_servers\.keiroid\]\n/);
   assert.ok(added.includes(`command = ${JSON.stringify(bridge.command)}`), "backslashes escaped");
   assert.ok(added.includes('env = { ELECTRON_RUN_AS_NODE = "1" }'));
   const existing = '[mcp_servers.keiro-browser]\ncommand = "old"\nargs = []\n\n[mcp_servers.wayline]\ncommand = "older"\n\n[mcp_servers.other]\ncommand = "y"\n';
@@ -37,16 +37,16 @@ test('connect: Codex TOML replaces only its own table', () => {
   assert.ok(!replaced.includes('"old"'));
   assert.ok(replaced.includes('[mcp_servers.other]\ncommand = "y"'));
   assert.ok(!replaced.includes('"older"'));
-  assert.equal(replaced.match(/\[mcp_servers\.keiro\]/g)?.length, 1);
+  assert.equal(replaced.match(/\[mcp_servers\.keiroid\]/g)?.length, 1);
   assert.ok(!replaced.includes('keiro-browser') && !replaced.includes('wayline'), 'the old names are dropped');
   const again = mergeToml(replaced, { command: 'newer', args: [], env: {} });
-  assert.equal(again.match(/mcp_servers\.keiro\]/g)?.length, 1);
+  assert.equal(again.match(/mcp_servers\.keiroid\]/g)?.length, 1);
 });
 
 test('identity: an old Wayline or Keiro Browser folder moves to Keiro once, and stays put if it cannot move', async () => {
   const { profilesRoot } = await import('../src/main/identity.js');
   const path = await import('node:path');
-  const keiro = path.join('A', 'Keiro');
+  const keiro = path.join('A', 'Keiroid');
   for (const old of ['Wayline', 'Keiro Browser']) {
     const have = new Set([path.join('A', old)]);
     /** @type {string[][]} */
@@ -68,11 +68,11 @@ test('connect: connected means our key exists, not that the name appears somewhe
   const { hasServer } = await import('../src/main/connect.js');
   const json = /** @type {any} */ ({ kind: 'json', key: 'mcpServers' });
   assert.equal(hasServer(json, JSON.stringify({ mcpServers: { 'keiro-browser': { command: 'C:/keiro-browser/x' } } })), false);
-  assert.equal(hasServer(json, JSON.stringify({ mcpServers: { keiro: { command: 'x' } } })), true);
+  assert.equal(hasServer(json, JSON.stringify({ mcpServers: { keiroid: { command: 'x' } } })), true);
   assert.equal(hasServer(json, '{ broken'), false);
   const toml = /** @type {any} */ ({ kind: 'toml' });
   assert.equal(hasServer(toml, '[mcp_servers.keiro-browser]\ncommand = "x"'), false);
-  assert.equal(hasServer(toml, '[mcp_servers.keiro]\ncommand = "x"'), true);
+  assert.equal(hasServer(toml, '[mcp_servers.keiroid]\ncommand = "x"'), true);
 });
 
 test('connect: Claude Code command passes env and the bridge as separate arguments', () => {

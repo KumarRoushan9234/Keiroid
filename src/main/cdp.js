@@ -15,21 +15,116 @@ export async function send(wc, method, params = {}) {
 
 const frame = () => new Promise((resolve) => setTimeout(resolve, 50));
 
+/**
+ * Send an input event that may open an alert/confirm/prompt. Chromium answers such an event only once the dialog
+ * closes, so this returns as soon as one opens instead (watchDialogs then reports it to the agent).
+ * @param {Electron.WebContents} wc @param {string} method @param {Record<string, unknown>} params
+ */
+async function input(wc, method, params) {
+  /** @type {(value?: unknown) => void} */
+  let opened = () => {};
+  const dialog = new Promise((resolve) => { opened = resolve; });
+  const listen = (/** @type {unknown} */ _e, /** @type {string} */ name) => { if (name === 'Page.javascriptDialogOpening') opened(); };
+  wc.debugger.on('message', listen);
+  try {
+    await Promise.race([send(wc, method, params), dialog]);
+  } finally {
+    wc.debugger.off('message', listen);
+  }
+}
+
 /** A real left click at viewport coordinates (CSS pixels). @param {Electron.WebContents} wc @param {number} x @param {number} y */
 export async function click(wc, x, y) {
   const zoom = wc.getZoomFactor();
   const at = { x: x * zoom, y: y * zoom };
   await send(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
   await frame();
-  await send(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 });
-  await send(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
+  await input(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 });
+  await input(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
+}
+
+/** Move the mouse over a point, for menus and tooltips that open on hover. @param {Electron.WebContents} wc @param {number} x @param {number} y */
+export async function hover(wc, x, y) {
+  const zoom = wc.getZoomFactor();
+  await send(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: x * zoom, y: y * zoom });
+  await frame();
+}
+
+const DRAG_STEPS = 12;
+
+/**
+ * Drag with the left button from one point to another. Works for pointer-based dragging (sliders, sortable lists) and,
+ * through Chromium's drag interception, for HTML5 drag and drop.
+ * @param {Electron.WebContents} wc @param {{ x: number, y: number }} from @param {{ x: number, y: number }} to
+ */
+export async function drag(wc, from, to) {
+  const zoom = wc.getZoomFactor();
+  const at = (/** @type {{ x: number, y: number }} */ p) => ({ x: p.x * zoom, y: p.y * zoom });
+  /** @type {any} */
+  let intercepted = null;
+  const listen = (/** @type {unknown} */ _e, /** @type {string} */ method, /** @type {any} */ params) => { if (method === 'Input.dragIntercepted') intercepted = params.data; };
+  await send(wc, 'Input.setInterceptDrags', { enabled: true });
+  wc.debugger.on('message', listen);
+  try {
+    await send(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(from) });
+    await send(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at(from), button: 'left', buttons: 1, clickCount: 1 });
+    for (let i = 1; i <= DRAG_STEPS; i++) {
+      const p = { x: from.x + ((to.x - from.x) * i) / DRAG_STEPS, y: from.y + ((to.y - from.y) * i) / DRAG_STEPS };
+      await send(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...at(p), button: 'left', buttons: 1 });
+      await frame();
+      if (intercepted) break;
+    }
+    if (intercepted) {
+      for (const type of ['dragEnter', 'dragOver', 'drop']) await input(wc, 'Input.dispatchDragEvent', { type, ...at(to), data: intercepted });
+    }
+    await input(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at(to), button: 'left', buttons: 0, clickCount: 1 });
+    return intercepted ? 'html5' : 'pointer';
+  } finally {
+    wc.debugger.off('message', listen);
+    await send(wc, 'Input.setInterceptDrags', { enabled: false }).catch(() => {});
+  }
+}
+
+/** Put files on a file input found by its agent ref. @param {Electron.WebContents} wc @param {string} ref @param {string[]} files */
+export async function setFiles(wc, ref, files) {
+  const { root } = /** @type {{ root: { nodeId: number } }} */ (await send(wc, 'DOM.getDocument', { depth: 0 }));
+  const { nodeId } = /** @type {{ nodeId: number }} */ (await send(wc, 'DOM.querySelector', { nodeId: root.nodeId, selector: `[data-keiroid-ref="${ref}"]` }));
+  if (!nodeId) throw new Error(`No control ${ref} on this page. Call read again.`);
+  await send(wc, 'DOM.setFileInputFiles', { nodeId, files });
+}
+
+/** @typedef {{ type: string, message: string, defaultPrompt: string }} OpenDialog */
+/** @type {WeakMap<Electron.WebContents, OpenDialog | null>} */
+const dialogs = new WeakMap();
+
+/**
+ * Track alert/confirm/prompt dialogs in a tab. A page waiting on one can't run scripts, so agents answer it first.
+ * @param {Electron.WebContents} wc
+ */
+export async function watchDialogs(wc) {
+  if (dialogs.has(wc)) return;
+  dialogs.set(wc, null);
+  wc.debugger.on('message', (_e, method, params) => {
+    if (method === 'Page.javascriptDialogOpening') dialogs.set(wc, { type: params.type, message: String(params.message ?? '').slice(0, 2000), defaultPrompt: String(params.defaultPrompt ?? '') });
+    else if (method === 'Page.javascriptDialogClosed') dialogs.set(wc, null);
+  });
+  await send(wc, 'Page.enable');
+}
+
+/** @param {Electron.WebContents} wc */
+export const openDialog = (wc) => dialogs.get(wc) ?? null;
+
+/** @param {Electron.WebContents} wc @param {boolean} accept @param {string} [promptText] */
+export async function answerDialog(wc, accept, promptText) {
+  await send(wc, 'Page.handleJavaScriptDialog', { accept, ...(promptText === undefined ? {} : { promptText }) });
+  dialogs.set(wc, null);
 }
 
 /** @param {Electron.WebContents} wc @param {import('../shared/agent-rules.js').KeyPress} press */
 export async function key(wc, press) {
   const base = { key: press.key, windowsVirtualKeyCode: press.keyCode, modifiers: press.modifiers };
-  await send(wc, 'Input.dispatchKeyEvent', { type: press.text ? 'keyDown' : 'rawKeyDown', ...base, text: press.text || undefined });
-  await send(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+  await input(wc, 'Input.dispatchKeyEvent', { type: press.text ? 'keyDown' : 'rawKeyDown', ...base, text: press.text || undefined });
+  await input(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
 /** @param {Electron.WebContents} wc @param {string} text */
@@ -39,8 +134,13 @@ export function insertText(wc, text) {
 
 /** JPEG of the visible viewport, base64. @param {Electron.WebContents} wc */
 export async function screenshot(wc) {
-  const shot = send(wc, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
-  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('The tab did not paint in time. Try again.')), SCREENSHOT_TIMEOUT_MS));
-  const { data } = /** @type {{ data: string }} */ (await Promise.race([shot, timeout]));
+  const attempt = () => {
+    const shot = send(wc, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+    // The capture waits for the next frame; a minimized window or a tab just drawn again only makes one when asked.
+    setTimeout(() => { if (!wc.isDestroyed()) wc.invalidate(); }, 50);
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('The tab did not paint in time. Try again.')), SCREENSHOT_TIMEOUT_MS));
+    return /** @type {Promise<{ data: string }>} */ (Promise.race([shot, timeout]));
+  };
+  const { data } = await attempt().catch(attempt);
   return data;
 }

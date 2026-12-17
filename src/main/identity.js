@@ -1,14 +1,14 @@
-// Where the product's data lives. The browser was called Keiro Browser, then Wayline; the old data folder moves over once.
+// Where the product's data lives. The browser was called Keiro Browser, Wayline, then Keiro; the old data folder moves over once.
 import fs from 'node:fs';
 import path from 'node:path';
 import { NAME, SERVER } from '../shared/brand.js';
 
 export const APP_NAME = NAME;
 /** Old folder names, newest first. */
-export const LEGACY_NAMES = ['Wayline', 'Keiro Browser'];
+export const LEGACY_NAMES = ['Keiro', 'Wayline', 'Keiro Browser'];
 /** MCP server name apps see. The old names are removed from configs when connecting again. */
 export const SERVER_NAME = SERVER;
-export const LEGACY_SERVER_NAMES = ['wayline', 'keiro-browser'];
+export const LEGACY_SERVER_NAMES = ['keiro', 'wayline', 'keiro-browser'];
 
 /**
  * The profiles folder under appData. Moves the newest old folder to the current name the first time;

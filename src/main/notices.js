@@ -1,10 +1,8 @@
 // Notifications: one stack in the bottom-right corner of the window, above every tab, plus the system's own
 // notifications when the window isn't in view. Everything that tells the user something goes through `show()`.
-import { Notification, WebContentsView } from 'electron';
-import { addNotice, wantsSystem } from '../shared/notices.js';
-
-const WIDTH = 380;
-const MARGIN = 12;
+// The stack is drawn in the shared overlay view (overlay.js).
+import { Notification } from 'electron';
+import { addNotice, sendSystem } from '../shared/notices.js';
 
 /**
  * @typedef {object} NoticeOptions
@@ -20,33 +18,26 @@ const MARGIN = 12;
 export class Notices {
   /**
    * @param {Electron.BaseWindow} win
-   * @param {{ page: string, preload: string, appName: string, icon: string, inView: () => boolean,
+   * @param {import('./overlay.js').Overlay} overlay
+   * @param {{ appName: string, icon: string, inView: () => boolean,
    *   setting: () => 'all' | 'important' | 'off', bringBack: () => void, theme: () => Record<string, string> }} options
    */
-  constructor(win, options) {
+  constructor(win, overlay, options) {
     this.win = win;
+    this.overlay = overlay;
     this.options = options;
     /** @type {import('../shared/notices.js').Notice[]} */
     this.list = [];
     /** @type {Map<number, (() => void)[]>} */
     this.runs = new Map();
     this.nextId = 1;
-    this.height = 0;
-    this.view = new WebContentsView({
-      webPreferences: { preload: options.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
-    });
-    this.view.setBackgroundColor('#00000000');
-    this.view.setVisible(false);
-    this.view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    this.view.webContents.on('will-navigate', (e) => e.preventDefault());
-    this.view.webContents.on('did-finish-load', () => this.send());
-    void this.view.webContents.loadFile(options.page);
-    win.contentView.addChildView(this.view);
-    win.on('resize', () => this.place());
+    /** System notifications on screen, held so their click still works (and they aren't collected early). */
+    this.systems = new Map();
+    overlay.onLoad.push(() => this.send());
   }
 
   get wc() {
-    return this.view.webContents;
+    return this.overlay.wc;
   }
 
   /** Show a notice. Returns its id. @param {NoticeOptions} input */
@@ -58,15 +49,29 @@ export class Notices {
     this.list = list;
     if (input.actions?.length) this.runs.set(id, input.actions.map((a) => a.run));
     this.send();
-    if (!this.options.inView() && Notification.isSupported() && wantsSystem(notice.kind, this.options.setting(), Boolean(input.system))) {
-      const system = new Notification({ title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon, silent: notice.kind === 'info' || notice.kind === 'success' });
+    if (Notification.isSupported() && sendSystem(notice.kind, this.options.setting(), { inView: this.options.inView(), forced: Boolean(input.system) })) {
+      const urgent = notice.kind === 'attention';
+      const system = new Notification({
+        title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon,
+        silent: notice.kind === 'info' || notice.kind === 'success', timeoutType: urgent ? 'never' : 'default',
+      });
+      this.systems.set(input.key ?? id, system);
       system.on('click', () => {
         this.options.bringBack();
         this.runs.get(id)?.[0]?.();
       });
+      system.on('failed', (_e, error) => console.error('System notification failed:', error));
       system.show();
     }
     return id;
+  }
+
+  /** Take down the notice with this key, and its system notification: the thing it asked for is done. @param {string} key */
+  closeKey(key) {
+    this.systems.get(key)?.close();
+    this.systems.delete(key);
+    const found = this.list.find((n) => n.key === key);
+    if (found) this.close(found.id);
   }
 
   /** @param {number} id */
@@ -86,24 +91,8 @@ export class Notices {
 
   /** The stack measured itself. @param {number} height */
   resize(height) {
-    this.height = Math.max(0, Math.min(Math.round(height), 2000));
-    this.place();
-  }
-
-  /** Keep the stack above tabs, which move to the top when shown. */
-  raise() {
-    if (this.height && !this.win.isDestroyed()) this.win.contentView.addChildView(this.view);
-  }
-
-  /** @private */
-  place() {
-    if (this.win.isDestroyed()) return;
-    const { width, height } = this.win.getContentBounds();
-    const w = Math.min(WIDTH, width - MARGIN * 2);
-    const h = Math.min(this.height, height - MARGIN * 2);
-    this.view.setBounds({ x: width - w - MARGIN, y: height - h - MARGIN, width: w, height: h });
-    this.view.setVisible(h > 0);
-    this.raise();
+    this.overlay.stackHeight = Math.max(0, Math.min(Math.round(height), 2000));
+    this.overlay.layout();
   }
 
   /** Send the list and colours to the stack. */

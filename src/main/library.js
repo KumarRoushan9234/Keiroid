@@ -2,10 +2,13 @@
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_HISTORY = 100_000;
+/** Agent visits kept: newest first, the rest dropped. */
+export const MAX_AGENT_VISITS = 5000;
 const DAY_MS = 86_400_000;
 
 /** @typedef {{ url: string, title: string, visits: number, lastAt: number }} HistoryEntry */
 /** @typedef {{ id: number, url: string, title: string, folder: string, addedAt: number }} Bookmark */
+/** @typedef {{ id: number, url: string, title: string, agent: string, at: number }} AgentVisit */
 /** @typedef {{ url: string, title: string, kind: 'bookmark' | 'history' }} Suggestion */
 
 /** Only real web pages are worth remembering. @param {string} url */
@@ -13,6 +16,29 @@ export const rememberable = (url) => /^https?:\/\//i.test(url) && url.length <= 
 
 /** Escape LIKE wildcards so a typed % or _ matches itself. @param {string} s */
 const like = (s) => `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** The host part of history.url, in SQL (scheme://host[:port]/...). */
+const AFTER = "substr(url, instr(url, '://') + 3)";
+const HOST = `CASE WHEN instr(${AFTER}, '/') > 0 THEN substr(${AFTER}, 1, instr(${AFTER}, '/') - 1) ELSE ${AFTER} END`;
+
+/** @typedef {{ q?: string, from?: number, to?: number, host?: string }} HistoryFilter */
+
+/** WHERE clause and parameters for a history filter; empty when it matches everything. @param {HistoryFilter} f */
+function historyWhere(f) {
+  /** @type {string[]} */
+  const parts = [];
+  /** @type {(string | number)[]} */
+  const params = [];
+  const q = (f.q ?? '').trim();
+  if (q) {
+    parts.push(`(url LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\')`);
+    params.push(like(q), like(q));
+  }
+  if (f.from) { parts.push('last_at >= ?'); params.push(f.from); }
+  if (f.to && Number.isFinite(f.to)) { parts.push('last_at < ?'); params.push(f.to); }
+  if (f.host) { parts.push(`${HOST} = ?`); params.push(f.host.toLowerCase()); }
+  return { where: parts.length ? `WHERE ${parts.join(' AND ')}` : '', params };
+}
 
 export class Library {
   /** @param {string} file  Path to the database, or ':memory:' for tests. */
@@ -23,6 +49,9 @@ export class Library {
       CREATE TABLE IF NOT EXISTS history (url TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', visits INTEGER NOT NULL DEFAULT 1, last_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS history_last ON history(last_at);
       CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', added_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS icons (host TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS agent_visits (id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS agent_visits_at ON agent_visits(at);
     `);
     this.visitStmt = this.db.prepare(`INSERT INTO history (url, title, visits, last_at) VALUES (?, ?, 1, ?)
       ON CONFLICT(url) DO UPDATE SET visits = visits + 1, last_at = excluded.last_at, title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END`);
@@ -32,6 +61,36 @@ export class Library {
   visit(url, title, at = Date.now()) {
     if (!rememberable(url)) return;
     this.visitStmt.run(url, title.slice(0, 500), at);
+  }
+
+  /**
+   * A page an agent's tab went to. Kept apart from the user's history: it never feeds suggestions, the new tab or
+   * the agents' own `history` tool, and every visit is its own row (when, and which agent).
+   * @param {string} url @param {string} title @param {string} agent @param {number} [at]
+   */
+  agentVisit(url, title, agent, at = Date.now()) {
+    if (!rememberable(url)) return;
+    this.db.prepare('INSERT INTO agent_visits (url, title, agent, at) VALUES (?, ?, ?, ?)').run(url, title.slice(0, 500), agent.slice(0, 80), at);
+    this.db.prepare('DELETE FROM agent_visits WHERE id IN (SELECT id FROM agent_visits ORDER BY at DESC LIMIT -1 OFFSET ?)').run(MAX_AGENT_VISITS);
+  }
+
+  /** The newest visit to this page by an agent gets the title the page settled on. @param {string} url @param {string} title */
+  setAgentTitle(url, title) {
+    if (title) this.db.prepare('UPDATE agent_visits SET title = ? WHERE id = (SELECT id FROM agent_visits WHERE url = ? ORDER BY at DESC LIMIT 1)').run(title.slice(0, 500), url);
+  }
+
+  /** Agent visits, newest first. @param {string} [query] @param {number} [limit] @returns {AgentVisit[]} */
+  agentVisits(query = '', limit = 300) {
+    const q = query.trim();
+    const rows = q
+      ? this.db.prepare(`SELECT id, url, title, agent, at FROM agent_visits WHERE url LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR agent LIKE ? ESCAPE '\\' ORDER BY at DESC LIMIT ?`).all(like(q), like(q), like(q), limit)
+      : this.db.prepare('SELECT id, url, title, agent, at FROM agent_visits ORDER BY at DESC LIMIT ?').all(limit);
+    return rows.map((r) => ({ id: Number(r.id), url: String(r.url), title: String(r.title), agent: String(r.agent), at: Number(r.at) }));
+  }
+
+  /** @returns {number} how many went */
+  clearAgentVisits() {
+    return Number(this.db.prepare('DELETE FROM agent_visits').run().changes);
   }
 
   /** Pages change their title after loading. @param {string} url @param {string} title */
@@ -52,6 +111,45 @@ export class Library {
   top(limit = 8) {
     return this.db.prepare(`SELECT url, title FROM history WHERE last_at > ? ORDER BY visits DESC, last_at DESC LIMIT ?`)
       .all(Date.now() - 90 * DAY_MS, limit).map((r) => ({ url: String(r.url), title: String(r.title) }));
+  }
+
+  /**
+   * Most visited sites for the new tab: one per host, linking to the page visited most there, with the site's saved icon.
+   * @param {number} [limit] @returns {{ url: string, title: string, host: string, icon: string }[]}
+   */
+  sites(limit = 8) {
+    return this.db.prepare(`SELECT h.host, h.url, h.title, h.visits, i.data AS icon FROM (
+        SELECT ${HOST} AS host, url, title, SUM(visits) OVER (PARTITION BY ${HOST}) AS visits, last_at,
+          ROW_NUMBER() OVER (PARTITION BY ${HOST} ORDER BY visits DESC, last_at DESC) AS rank
+        FROM history WHERE last_at > ?) h
+      LEFT JOIN icons i ON i.host = h.host
+      WHERE h.rank = 1 AND h.host != '' ORDER BY h.visits DESC, h.last_at DESC LIMIT ?`)
+      .all(Date.now() - 90 * DAY_MS, limit)
+      .map((r) => ({ url: String(r.url), title: String(r.title), host: String(r.host), icon: r.icon ? String(r.icon) : '' }));
+  }
+
+  /** Whether a host's icon is missing or a day old. @param {string} host */
+  iconStale(host) {
+    const row = this.db.prepare('SELECT updated_at FROM icons WHERE host = ?').get(host);
+    return !row || Number(row.updated_at) < Date.now() - DAY_MS;
+  }
+
+  /** A site's saved icon (image data: URL), or ''. @param {string} host */
+  icon(host) {
+    const row = this.db.prepare('SELECT data FROM icons WHERE host = ?').get(host);
+    return row ? String(row.data) : '';
+  }
+
+  /** Save a site's icon (an image data: URL), only for a site in history. @param {string} host @param {string} data */
+  setIcon(host, data) {
+    if (!/^data:image\/(png|x-icon|vnd\.microsoft\.icon|jpeg|webp|gif|svg\+xml);base64,[a-z0-9+/=]+$/i.test(data) || data.length > 64_000) return;
+    this.db.prepare(`INSERT INTO icons (host, data, updated_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM history WHERE ${HOST} = ?)
+      ON CONFLICT(host) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`).run(host, data, Date.now(), host);
+  }
+
+  /** Icons go with the last of a site's history. */
+  pruneIcons() {
+    this.db.prepare(`DELETE FROM icons WHERE host NOT IN (SELECT DISTINCT ${HOST} FROM history)`).run();
   }
 
   /**
@@ -79,14 +177,54 @@ export class Library {
     return out.slice(0, limit);
   }
 
+  /**
+   * One page of history for keiroid://history, newest first, with the number of matches.
+   * @param {HistoryFilter} filter @param {number} [offset] @param {number} [limit]
+   * @returns {{ entries: HistoryEntry[], total: number }}
+   */
+  browse(filter, offset = 0, limit = 100) {
+    const { where, params } = historyWhere(filter);
+    const total = Number(this.db.prepare(`SELECT COUNT(*) AS n FROM history ${where}`).get(...params)?.n ?? 0);
+    const rows = this.db.prepare(`SELECT url, title, visits, last_at FROM history ${where} ORDER BY last_at DESC LIMIT ? OFFSET ?`)
+      .all(...params, Math.min(500, Math.max(1, limit)), Math.max(0, offset));
+    return { entries: rows.map((r) => ({ url: String(r.url), title: String(r.title), visits: Number(r.visits), lastAt: Number(r.last_at) })), total };
+  }
+
+  /** Most visited sites in the filter, for the history page rail. @param {HistoryFilter} filter @param {number} [limit] */
+  hosts(filter, limit = 12) {
+    const { where, params } = historyWhere({ ...filter, host: '' });
+    return this.db.prepare(`SELECT ${HOST} AS host, SUM(visits) AS visits FROM history ${where} GROUP BY host ORDER BY visits DESC LIMIT ?`)
+      .all(...params, limit).map((r) => ({ host: String(r.host), visits: Number(r.visits) })).filter((r) => r.host);
+  }
+
+  /** Delete the entries matching a filter (a site, a time range, a search). Returns how many went. @param {HistoryFilter} filter */
+  deleteWhere(filter) {
+    const { where, params } = historyWhere(filter);
+    if (!where) return 0;
+    const n = Number(this.db.prepare(`DELETE FROM history ${where}`).run(...params).changes);
+    this.pruneIcons();
+    return n;
+  }
+
+  /** @param {string[]} urls @returns {number} */
+  deleteUrls(urls) {
+    const stmt = this.db.prepare('DELETE FROM history WHERE url = ?');
+    let n = 0;
+    for (const url of urls.slice(0, 500)) n += Number(stmt.run(url).changes);
+    this.pruneIcons();
+    return n;
+  }
+
   /** @param {number} [since] Forget visits after this time (0 = all). */
   clearHistory(since = 0) {
     this.db.prepare('DELETE FROM history WHERE last_at >= ?').run(since);
+    this.pruneIcons();
   }
 
   /** @param {string} url */
   forget(url) {
     this.db.prepare('DELETE FROM history WHERE url = ?').run(url);
+    this.pruneIcons();
   }
 
   /** Keep the newest entries only. */
@@ -116,6 +254,20 @@ export class Library {
   /** @param {string} url */
   removeBookmark(url) {
     this.db.prepare('DELETE FROM bookmarks WHERE url = ?').run(url);
+  }
+
+  /** Rename a bookmark or move it to another folder ('' is the top level). @param {number} id @param {{ title: string, folder: string }} change */
+  editBookmark(id, { title, folder }) {
+    const clean = folder.split('/').map((part) => part.trim()).filter(Boolean).join('/').slice(0, 200);
+    return Number(this.db.prepare('UPDATE bookmarks SET title = ?, folder = ? WHERE id = ?').run(title.trim().slice(0, 500), clean, id).changes) > 0;
+  }
+
+  /** @param {number[]} ids */
+  deleteBookmarks(ids) {
+    const del = this.db.prepare('DELETE FROM bookmarks WHERE id = ?');
+    let removed = 0;
+    for (const id of ids) removed += Number(del.run(id).changes);
+    return removed;
   }
 
   /**

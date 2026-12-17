@@ -1,11 +1,16 @@
 // HTTP-first page reading for agents: a plain fetch is ~10x faster and far lighter than a browser tab.
 // Returns null when the page needs a browser (JavaScript apps, thin pages), so the caller can open a tab instead.
 import { createRequire } from 'node:module';
-import TurndownService from 'turndown';
 
-// The package ships types for a module named 'domino', so load it untyped and describe the one call we use.
-/** @type {{ createDocument(html: string): Document }} */
-const domino = createRequire(import.meta.url)('@mixmark-io/domino');
+const require = createRequire(import.meta.url);
+// Loaded on the first crawl, not at startup: most runs never crawl, and domino is the heaviest module we load.
+/** @type {{ domino: { createDocument(html: string): Document }, Turndown: typeof import('turndown') } | null} */
+let parsers = null;
+function loadParsers() {
+  // domino ships types for a module named 'domino', so load it untyped and describe the one call we use.
+  parsers ??= { domino: require('@mixmark-io/domino'), Turndown: require('turndown') };
+  return parsers;
+}
 
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_BYTES = 5_000_000;
@@ -27,11 +32,12 @@ async function get(url, signal) {
 
 /** Page HTML to markdown, from <main>/<article> when there is one. @param {string} html */
 export function htmlToMarkdown(html) {
+  const { domino, Turndown } = loadParsers();
   const doc = domino.createDocument(html);
   const title = (doc.title || '').trim();
   for (const el of Array.from(doc.querySelectorAll(DROP))) el.remove();
   const root = doc.querySelector('main') ?? doc.querySelector('article') ?? doc.body;
-  const markdown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' }).turndown(root?.innerHTML ?? '').replace(/\n{3,}/g, '\n\n').trim();
+  const markdown = new Turndown({ headingStyle: 'atx', codeBlockStyle: 'fenced' }).turndown(root?.innerHTML ?? '').replace(/\n{3,}/g, '\n\n').trim();
   return { title, markdown };
 }
 

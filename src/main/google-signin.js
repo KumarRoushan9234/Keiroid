@@ -1,6 +1,6 @@
-// Sign in to Google through the user's installed Chrome, Edge or Brave, then bring the Google cookies into Keiro.
-// Google trusts those browsers. They run on a fresh, throwaway profile that is deleted afterwards, and Keiro talks to
-// them over a private pipe (no network port). The password is typed into Google's own page; Keiro never sees it.
+// Sign in to Google through the user's installed Chrome, Edge or Brave, then bring the Google cookies into Keiroid.
+// Google trusts those browsers. They run on a fresh, throwaway profile that is deleted afterwards, and Keiroid talks to
+// them over a private pipe (no network port). The password is typed into Google's own page; Keiroid never sees it.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

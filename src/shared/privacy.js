@@ -105,7 +105,7 @@ export function isGoogleAccounts(url) {
 
 /**
  * The Sec-CH-UA brands Google Chrome sends. Google refuses sign-in from Chromium apps it doesn't recognise; on its
- * account pages Keiro sends Chrome's brands (the engine really is Chromium, so nothing else disagrees).
+ * account pages Keiroid sends Chrome's brands (the engine really is Chromium, so nothing else disagrees).
  * A Firefox user agent used to work but Google now checks the JavaScript engine too, and V8 isn't Firefox.
  * @param {string} major
  */
@@ -115,7 +115,7 @@ export function chromeBrands(major) {
 
 /** Electron's user agent without the app and Electron tokens, so sites see the Chromium it is. @param {string} ua */
 export function chromiumUserAgent(ua) {
-  return ua.replace(/ (Electron|keiro-browser|keiro|wayline|Keiro ?Browser)\/\S+/gi, '');
+  return ua.replace(/ (Electron|keiroid|keiro-browser|keiro|wayline|Keiro ?Browser)\/\S+/gi, '');
 }
 
 // Human-check providers (Cloudflare Turnstile, hCaptcha, reCAPTCHA, DataDome, Arkose, HUMAN). Their checks read the

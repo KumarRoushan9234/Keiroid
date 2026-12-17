@@ -39,11 +39,19 @@ export function targets() {
     { id: 'vscode', name: 'VS Code', kind: 'json', file: path.join(appData, 'Code', 'User', 'mcp.json'), key: 'servers' },
     { id: 'windsurf', name: 'Windsurf', kind: 'json', file: path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), key: 'mcpServers' },
     { id: 'codex', name: 'Codex', kind: 'toml', file: path.join(home, '.codex', 'config.toml') },
+    { id: 'opencode', name: 'OpenCode', kind: 'json', file: openCodeFile(path.join(home, '.config', 'opencode')), key: 'mcp' },
   ];
+}
+
+/** OpenCode reads opencode.jsonc or opencode.json: the one that's there. @param {string} dir */
+function openCodeFile(dir) {
+  const jsonc = path.join(dir, 'opencode.jsonc');
+  return fs.existsSync(jsonc) ? jsonc : path.join(dir, 'opencode.json');
 }
 
 /** The server entry an app expects. @param {Target} target @param {Bridge} bridge */
 export function entryFor(target, bridge) {
+  if (target.id === 'opencode') return { type: 'local', command: [bridge.command, ...bridge.args], environment: bridge.env, enabled: true };
   const env = Object.keys(bridge.env).length ? { env: bridge.env } : {};
   return target.id === 'vscode' ? { type: 'stdio', command: bridge.command, args: bridge.args, ...env } : { command: bridge.command, args: bridge.args, ...env };
 }
@@ -135,24 +143,39 @@ function read(file) {
   }
 }
 
-/** Whether a config already has our server (by its key, not by any text that happens to contain the name). @param {Target} t @param {string} text */
-export function hasServer(t, text) {
-  if (t.kind === 'toml') return text.split(/\r?\n/).some((l) => l.trim() === `[mcp_servers.${SERVER_NAME}]`);
+/**
+ * Whether a config already has our server (by its key, not by any text that happens to contain the name). With a
+ * bridge, the entry must also run it: one left pointing at a moved or old install is not connected.
+ * @param {Target} t @param {string} text @param {Bridge} [bridge]
+ */
+export function hasServer(t, text, bridge) {
+  if (t.kind === 'toml') {
+    const lines = text.split(/\r?\n/).map((l) => l.trim());
+    const start = lines.indexOf(`[mcp_servers.${SERVER_NAME}]`);
+    if (start === -1) return false;
+    if (!bridge) return true;
+    const end = lines.findIndex((l, i) => i > start && l.startsWith('['));
+    const table = lines.slice(start, end === -1 ? lines.length : end);
+    return table.includes(`command = ${tomlString(bridge.command)}`) && table.includes(`args = [${bridge.args.map(tomlString).join(', ')}]`);
+  }
   try {
-    return Boolean(JSON.parse(text)?.[t.key ?? 'mcpServers']?.[SERVER_NAME]);
+    const entry = JSON.parse(text)?.[t.key ?? 'mcpServers']?.[SERVER_NAME];
+    if (!entry || !bridge) return Boolean(entry);
+    return JSON.stringify([entry.command, entry.args ?? []].flat()) === JSON.stringify([bridge.command, ...bridge.args]);
   } catch {
     return false;
   }
 }
 
-/** Which apps are on this computer and which already have Keiro. @param {Bridge} bridge */
+/** Which apps are on this computer and which already have Keiroid. @param {Bridge} bridge */
 export async function status(bridge) {
   const hasClaude = Boolean(await findClaude());
   return targets().map((t) => {
-    if (t.kind === 'cli') return { id: t.id, name: t.name, installed: Boolean(hasClaude), connected: false, file: '', preview: `claude ${claudeArgs(bridge).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}` };
+    // Claude Code keeps its user-wide servers in ~/.claude.json; `claude mcp add` writes them there.
+    if (t.kind === 'cli') return { id: t.id, name: t.name, installed: Boolean(hasClaude), connected: hasServer({ ...t, kind: 'json' }, read(path.join(homes().home, '.claude.json')), bridge), file: '', preview: `claude ${claudeArgs(bridge).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}` };
     const text = read(t.file);
     const installed = fs.existsSync(path.dirname(t.file));
-    return { id: t.id, name: t.name, installed, connected: hasServer(t, text), file: t.file, preview: preview(t, bridge) };
+    return { id: t.id, name: t.name, installed, connected: hasServer(t, text, bridge), file: t.file, preview: preview(t, bridge) };
   });
 }
 
@@ -162,6 +185,46 @@ function preview(t, bridge) {
   return JSON.stringify({ [t.key ?? 'mcpServers']: { [SERVER_NAME]: entryFor(t, bridge) } }, null, 2);
 }
 
+/** The bridge scripts this product has shipped under its old names: an entry that runs one is ours. */
+const OLD_BRIDGE = /(keiro|wayline)-mcp/;
+
+/** Whether an app still has our server under an old name. @param {Target} t @param {string} text */
+export function hasOldServer(t, text) {
+  if (t.kind === 'toml') {
+    const lines = text.split(/\r?\n/).map((l) => l.trim());
+    return LEGACY_SERVER_NAMES.some((name) => {
+      const start = lines.indexOf(`[mcp_servers.${name}]`);
+      if (start === -1) return false;
+      const end = lines.findIndex((l, i) => i > start && l.startsWith('['));
+      return OLD_BRIDGE.test(lines.slice(start, end === -1 ? lines.length : end).join('\n'));
+    });
+  }
+  try {
+    const servers = JSON.parse(text)?.[t.key ?? 'mcpServers'] ?? {};
+    return LEGACY_SERVER_NAMES.some((name) => OLD_BRIDGE.test(JSON.stringify(servers[name] ?? '')));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * After a rename, the apps that already had us still run the old program under the old name. Move just those to the
+ * new one; apps that never had us are left alone.
+ * @param {Bridge} bridge @returns {Promise<string[]>} the apps updated
+ */
+export async function upgradeRenamed(bridge) {
+  /** @type {string[]} */
+  const done = [];
+  for (const t of targets()) {
+    const old = t.kind === 'cli'
+      ? hasOldServer({ ...t, kind: 'json' }, read(path.join(homes().home, '.claude.json')))
+      : hasOldServer(t, read(t.file));
+    if (!old) continue;
+    await connect(t.id, bridge).then(() => done.push(t.name)).catch((error) => console.error(`Could not update ${t.name}:`, error.message));
+  }
+  return done;
+}
+
 /** Write the change (keeping a .bak of the old file), or run `claude mcp add`. @param {string} id @param {Bridge} bridge */
 export async function connect(id, bridge) {
   const t = targets().find((x) => x.id === id);
@@ -169,8 +232,8 @@ export async function connect(id, bridge) {
   if (t.kind === 'cli') {
     const exe = await findClaude();
     if (!exe) throw new Error('Claude Code is not installed.');
-    // Drop entries from before the renames; it's fine if there are none.
-    for (const old of LEGACY_SERVER_NAMES) await runClaude(exe, ['mcp', 'remove', '--scope', 'user', old]).catch(() => {});
+    // Drop entries from before the renames, and our own (`add` refuses to replace it); it's fine if there are none.
+    for (const old of [...LEGACY_SERVER_NAMES, SERVER_NAME]) await runClaude(exe, ['mcp', 'remove', '--scope', 'user', old]).catch(() => {});
     await runClaude(exe, claudeArgs(bridge));
     return 'Added to Claude Code';
   }

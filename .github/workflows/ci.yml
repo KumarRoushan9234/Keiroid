@@ -1,16 +1,40 @@
+# Every pull request: run all checks.
+# Every push to main: run all checks, then release automatically:
+#   1. pick the next version from the commit messages since the last tag
+#      (feat: or a breaking change -> minor, anything else -> patch; package.json's version for the first release)
+#   2. create a draft GitHub Release with generated notes
+#   3. build the installers for Windows, macOS and Linux into it
+#   4. add SHA256SUMS.txt and publish it
+# Pushes that only change docs, the site or templates skip the release. To release anyway:
+# Actions -> CI -> Run workflow -> tick "force".
+#
+# Signing (optional; builds are unsigned until these secrets exist):
+#   WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD   Windows code-signing certificate (.pfx as base64) and its password
+#   MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD   Apple Developer ID certificate (.p12 as base64) and its password
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Release the current commit even if only docs or the site changed since the last release"
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,3 +43,129 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/site.mjs
+      - name: Every local link and image exists
+        run: |
+          fail=0
+          for page in out/site/index.html out/site/docs.html out/site/changelog.html; do
+            for ref in $(grep -oE '(src|href)="[^"#:]+"' "$page" | sed -E 's/^(src|href)="//; s/"$//'); do
+              [ -e "out/site/$ref" ] || [ -e "out/site/${ref%%\?*}" ] || { echo "::error::$page points at missing $ref"; fail=1; }
+            done
+          done
+          exit $fail
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm audit --omit=dev --audit-level=high
+
+  version:
+    needs: [check, site]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: next
+        env:
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+          if [ -z "$last" ]; then
+            echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # "Re-run all jobs" replays the same commit, so it finds nothing new and skips the release.
+          if [ "$FORCE" != "true" ] && [ -z "$(git diff --name-only "$last" HEAD | grep -vE '^(docs/|site/|\.github/(ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE|dependabot|CODEOWNERS))|\.md$' || true)" ]; then
+            echo "Only docs, the site or templates changed since $last (or nothing changed); no release. Use Run workflow with force to release anyway."; exit 0
+          fi
+          log=$(git log --format='%s%n%b' "$last..HEAD")
+          ver=${last#v}; major=${ver%%.*}; rest=${ver#*.}; minor=${rest%%.*}; patch=${rest#*.}
+          if echo "$log" | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE|^feat(\(.+\))?:'; then
+            minor=$((minor + 1)); patch=0
+          else
+            patch=$((patch + 1))
+          fi
+          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+      - name: Draft release
+        if: steps.next.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          gh release view "v$VERSION" >/dev/null 2>&1 \
+            || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Keiroid $VERSION" --generate-notes
+
+  build:
+    needs: version
+    if: needs.version.outputs.version != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: --win
+          - os: macos-latest
+            platform: --mac
+          - os: ubuntu-latest
+            platform: --linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The version lives in the tag and the release; package.json is not committed back.
+      - run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - name: Build and upload
+        shell: bash
+        run: npx electron-builder ${{ matrix.platform }} --publish always
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_KEY_PASSWORD || matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK != '' }}
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - name: Checksums
+        run: |
+          mkdir files && cd files
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'Keiroid-*'
+          sha256sum Keiroid-* | grep -v '\.blockmap$' > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Publish
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

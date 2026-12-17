@@ -4,13 +4,17 @@
 export const CACHE_BYTES = 128 * 1024 * 1024;
 
 /**
- * @param {{ memorySaver: boolean, cdpPort: number }} settings
+ * @param {{ memorySaver: boolean, cdpPort: number, agentsEnabled: boolean }} settings
  * @returns {[string, string][]}
  */
-export function chromiumSwitches({ memorySaver, cdpPort }) {
-  // Keep painting when other windows cover Keiro (or it runs hidden): agents read, click and screenshot pages
-  // even while you work in another app. Chromium would otherwise stop drawing an occluded window.
-  const disabled = ['CalculateNativeWinOcclusion'];
+export function chromiumSwitches({ memorySaver, cdpPort, agentsEnabled }) {
+  /** @type {string[]} */
+  const disabled = [];
+  // Thin overlay scrollbars that fade out when the page is idle, on every page and in Keiroid's own screens.
+  const enabled = ['OverlayScrollbar', 'FluentOverlayScrollbar'];
+  // With agents on, keep painting when other windows cover Keiroid (or it runs hidden): agents read, click and screenshot
+  // pages while you work in another app. Without them, a covered window stops drawing, as in Chrome.
+  if (agentsEnabled) disabled.push('CalculateNativeWinOcclusion');
   /** @type {[string, string][]} */
   const switches = [['disk-cache-size', String(CACHE_BYTES)]];
   if (memorySaver) {
@@ -19,7 +23,8 @@ export function chromiumSwitches({ memorySaver, cdpPort }) {
     // Tabs on the same site share one page process instead of one each.
     switches.push(['process-per-site', '']);
   }
-  switches.push(['disable-features', disabled.join(',')]);
+  switches.push(['enable-features', enabled.join(',')]);
+  if (disabled.length) switches.push(['disable-features', disabled.join(',')]);
   if (cdpPort) switches.push(['remote-debugging-port', String(cdpPort)]);
   return switches;
 }

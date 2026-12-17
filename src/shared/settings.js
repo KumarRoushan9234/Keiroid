@@ -1,7 +1,10 @@
 // Settings shape, defaults and validation. Pure: no Electron, so tests can import it.
-import { cleanCustomEngines, engineById } from './engines.js';
-import { ACCENTS, THEME_IDS, TRANSPARENCY } from './themes.js';
-import { BACKGROUND_IDS } from './backgrounds.js';
+import { RENAMED_ENGINES, cleanCustomEngines, engineById } from './engines.js';
+import { DEFAULT_WIDGETS, MAX_HIDDEN, cleanShortcuts, cleanWidgets } from './home.js';
+import { themeId } from './themes.js';
+import { BACKGROUND_IDS, PALETTE_IDS, RENAMED_BACKGROUNDS } from './backgrounds.js';
+import { CLAUDE_MODELS, RUNNER_IDS } from './runners.js';
+import { EFFECT_IDS } from '../page/bg/engine.js';
 
 /** @typedef {'standard' | 'strict'} ShieldsLevel */
 /** @typedef {'anthropic' | 'openai'} AiProvider */
@@ -16,12 +19,18 @@ import { BACKGROUND_IDS } from './backgrounds.js';
  * @property {boolean} askBeforeActing  Agents must ask before acting on tabs you shared.
  * @property {number} cdpPort           0 = off. Takes effect after restart.
  * @property {string} background  New tab background, one of BACKGROUND_IDS.
+ * @property {string} bgEffect   Canvas background effect, '' for the preset's own.
+ * @property {string} bgPalette  Canvas background palette (PALETTES id or 'theme'), '' for the preset's own.
+ * @property {number} bgCell     Cell size in px, 0 for the preset's own.
+ * @property {number} bgSpeed    0 (still) to 2.
+ * @property {boolean} bgMouse   Canvas scenes follow the pointer.
+ * @property {boolean} bgHud     Corner readouts on canvas scenes.
+ * @property {'top' | 'side'} tabLayout  Tabs in the title bar, or a vertical sidebar.
+ * @property {boolean} sidebarCollapsed  The sidebar shows icons only.
  * @property {boolean} askWhereToSave  Ask where to save each download instead of using the Downloads folder.
  * @property {'restore' | 'newtab'} startup  Reopen the last session's tabs, or start with a new tab.
  * @property {number} sleepAfterMin     Background tabs sleep after this many idle minutes. 0 = never.
- * @property {string} theme             One of THEME_IDS.
- * @property {string} accent            One of ACCENTS ('' = the theme's).
- * @property {'off' | 'subtle' | 'full'} transparency  Window material behind the browser chrome.
+ * @property {string} theme             One of THEME_IDS: system, dark or light.
  * @property {boolean} stripParams       Remove click-tracking parameters (utm_*, fbclid, …) from pages you open.
  * @property {boolean} httpsUpgrade      Open http:// pages over https:// first.
  * @property {boolean} blockThirdPartyCookies
@@ -32,6 +41,24 @@ import { BACKGROUND_IDS } from './backgrounds.js';
  * @property {boolean} autoUpdate  Download new versions from GitHub Releases; they install on restart.
  * @property {string} searchEngine      Engine id from engines.js, or `custom:<keyword>`.
  * @property {import('./engines.js').Engine[]} customEngines
+ * @property {boolean} agentLiberal  No Allow/Deny asking for agents, uploads included. Passwords, the block list and agents' own permissions still hold.
+ * @property {string[]} bgColors  The Custom background's colours (2 or 3 #rrggbb).
+ * @property {number} bgAngle  The Custom background's direction in degrees.
+ * @property {boolean} keiroZdr  Ask KeiroLabs for zero data retention on every search. On by default, also once a key is set.
+ * @property {'search' | 'lite'} keiroSearch  With a key, plain Keiro search runs on /v2/search (better quality) or /v2/search/lite (cheaper).
+ * @property {import('./home.js').Shortcut[]} shortcuts  Tiles you pinned on the new tab.
+ * @property {string[]} hiddenSites  Most-visited sites you removed from the new tab.
+ * @property {boolean} topSites  Fill the new tab's tiles with your most visited sites.
+ * @property {boolean} showShortcuts
+ * @property {boolean} showSearch
+ * @property {number} shortcutCount  Most tiles on the new tab.
+ * @property {import('./home.js').Widget['size']} shortcutSize
+ * @property {import('./home.js').Widget[]} widgets  The new tab's widgets.
+ * @property {'small' | 'default' | 'large' | 'larger' | 'largest'} textSize  Text in the browser and in Keiroid's own pages.
+ * @property {'system' | 'sans' | 'serif' | 'mono'} fontStyle
+ * @property {string} fontCustom  An installed font's name; wins over fontStyle when set.
+ * @property {string} accent  A #rrggbb colour for buttons and highlights, or '' for the theme's own.
+ * @property {'sharp' | 'normal' | 'round'} corners
  * @property {AiProvider} aiProvider
  * @property {string} aiModel
  * @property {string} aiBaseUrl         OpenAI-compatible endpoint (Ollama, OpenRouter, KeiroLake gateway).
@@ -41,17 +68,23 @@ import { BACKGROUND_IDS } from './backgrounds.js';
  * @property {AgentControl} agentControl  ask: agents use their own tabs and ask before touching yours. full: agents may drive
  *   every tab, the window and settings without asking (passwords stay off-limits). auto: full control, and the browser keeps
  *   running in the tray when the window closes, so agents work on their own.
+ * @property {import('./runners.js').RunnerId} agentRunner  The agent the Ask panel commands.
+ * @property {string} claudeModel  Claude Code's model in the Ask panel, from CLAUDE_MODELS.
+ * @property {'normal' | 'wide' | 'large'} askWidth
+ * @property {'right' | 'left'} askSide
+ * @property {'show' | 'tray'} agentLaunch  When an agent's app starts Keiroid: show the window, or stay in the tray.
  * @property {string[]} toolbar     Optional toolbar items shown, from TOOLBAR_ITEMS.
- * @property {'comfortable' | 'compact'} density
+ * @property {boolean} closeAgentTabs  Close an agent's tabs once it disconnects, and any agent tab left unused.
  * @property {boolean} keepRunning  Keep running in the tray when the window closes, so agents can still use the browser.
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
+ * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
  */
 
 /** @typedef {'ask' | 'full' | 'auto'} AgentControl */
 
 /** Optional toolbar items, in toolbar order. */
-export const TOOLBAR_ITEMS = /** @type {const} */ (['stats', 'shields', 'agents', 'ask']);
+export const TOOLBAR_ITEMS = /** @type {const} */ (['stats', 'shields', 'agents', 'dev', 'ask']);
 
 /** @type {Settings} */
 export const DEFAULTS = Object.freeze({
@@ -64,11 +97,17 @@ export const DEFAULTS = Object.freeze({
   cdpPort: 0,
   startup: 'restore',
   background: 'silk',
+  bgEffect: '',
+  bgPalette: '',
+  bgCell: 0,
+  bgSpeed: 1,
+  bgMouse: true,
+  bgHud: false,
+  tabLayout: 'top',
+  sidebarCollapsed: false,
   askWhereToSave: false,
   sleepAfterMin: 5,
-  theme: 'keiro-dark',
-  accent: '',
-  transparency: 'off',
+  theme: 'system',
   stripParams: true,
   httpsUpgrade: true,
   blockThirdPartyCookies: true,
@@ -79,6 +118,24 @@ export const DEFAULTS = Object.freeze({
   savePasswords: true,
   searchEngine: 'keiro',
   customEngines: [],
+  keiroZdr: true,
+  agentLiberal: true,
+  bgColors: ['#1f2a44', '#3b1f4a'],
+  bgAngle: 135,
+  keiroSearch: 'search',
+  shortcuts: [],
+  hiddenSites: [],
+  topSites: true,
+  showShortcuts: true,
+  showSearch: true,
+  shortcutCount: 8,
+  shortcutSize: 'medium',
+  widgets: DEFAULT_WIDGETS,
+  textSize: 'default',
+  fontStyle: 'system',
+  fontCustom: '',
+  accent: '',
+  corners: 'normal',
   aiProvider: 'anthropic',
   aiModel: 'claude-opus-5-5',
   aiBaseUrl: 'http://127.0.0.1:11434/v1',
@@ -86,11 +143,17 @@ export const DEFAULTS = Object.freeze({
   lakeKb: '',
   setupDone: false,
   agentControl: 'ask',
-  toolbar: ['stats', 'shields', 'agents'],
-  density: 'comfortable',
+  agentLaunch: 'show',
+  agentRunner: 'model',
+  claudeModel: '',
+  askWidth: 'normal',
+  askSide: 'right',
+  toolbar: ['shields', 'agents', 'dev'],
   keepRunning: false,
+  closeAgentTabs: true,
   systemNotifications: 'important',
   memorySaver: true,
+  siteRules: {},
 });
 
 /** Secrets live encrypted, apart from settings, and never go back to the UI. */
@@ -99,6 +162,7 @@ export const SECRET_NAMES = /** @type {const} */ (['keiroKey', 'anthropicKey', '
 
 const MAX_RULES_CHARS = 200_000;
 const MAX_HOSTS = 5_000;
+const MAX_SITE_RULES = 1_000;
 
 /** @param {unknown} value @param {number} fallback */
 function port(value, fallback, allowZero = false) {
@@ -140,7 +204,16 @@ export function cleanSettings(input, current = DEFAULTS) {
   const s = { ...current };
   if (input.shieldsLevel === 'standard' || input.shieldsLevel === 'strict') s.shieldsLevel = input.shieldsLevel;
   if (input.startup === 'restore' || input.startup === 'newtab') s.startup = input.startup;
-  if (typeof input.background === 'string' && BACKGROUND_IDS.includes(input.background)) s.background = input.background;
+  const background = typeof input.background === 'string' ? (RENAMED_BACKGROUNDS[input.background] ?? input.background) : '';
+  if (BACKGROUND_IDS.includes(background)) s.background = background;
+  if (input.bgEffect === '' || (typeof input.bgEffect === 'string' && EFFECT_IDS.includes(input.bgEffect))) s.bgEffect = input.bgEffect;
+  if (input.bgPalette === '' || input.bgPalette === 'theme' || (typeof input.bgPalette === 'string' && PALETTE_IDS.includes(input.bgPalette))) s.bgPalette = input.bgPalette;
+  if (typeof input.bgCell === 'number' && Number.isFinite(input.bgCell)) s.bgCell = input.bgCell === 0 ? 0 : Math.min(32, Math.max(4, Math.round(input.bgCell)));
+  if (typeof input.bgSpeed === 'number' && Number.isFinite(input.bgSpeed)) s.bgSpeed = Math.min(2, Math.max(0, input.bgSpeed));
+  if (typeof input.bgMouse === 'boolean') s.bgMouse = input.bgMouse;
+  if (typeof input.bgHud === 'boolean') s.bgHud = input.bgHud;
+  if (input.tabLayout === 'top' || input.tabLayout === 'side') s.tabLayout = input.tabLayout;
+  if (typeof input.sidebarCollapsed === 'boolean') s.sidebarCollapsed = input.sidebarCollapsed;
   if (Array.isArray(input.shieldsOff)) {
     s.shieldsOff = [...new Set(input.shieldsOff.map(cleanHost).filter(Boolean))].slice(0, MAX_HOSTS);
   }
@@ -153,23 +226,58 @@ export function cleanSettings(input, current = DEFAULTS) {
     const n = Number(input.sleepAfterMin);
     if (Number.isInteger(n) && n >= 0 && n <= 240) s.sleepAfterMin = n;
   }
-  if (typeof input.theme === 'string' && THEME_IDS.includes(input.theme)) s.theme = input.theme;
-  if (typeof input.accent === 'string' && ACCENTS.includes(input.accent)) s.accent = input.accent;
-  if (TRANSPARENCY.includes(/** @type {any} */ (input.transparency))) s.transparency = /** @type {Settings['transparency']} */ (input.transparency);
-  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver'])) {
+  // Themes from before the redesign (Night, Paper…) become the mode they were closest to.
+  if (typeof input.theme === 'string') s.theme = themeId(input.theme);
+  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'topSites', 'showShortcuts', 'showSearch'])) {
     if (typeof input[key] === 'boolean') s[key] = input[key];
   }
   if (input.customEngines !== undefined) s.customEngines = cleanCustomEngines(input.customEngines);
-  if (typeof input.searchEngine === 'string' && engineById(input.searchEngine, s.customEngines)) s.searchEngine = input.searchEngine;
+  s.searchEngine = RENAMED_ENGINES[s.searchEngine] ?? s.searchEngine;
+  if (typeof input.searchEngine === 'string') {
+    const wanted = RENAMED_ENGINES[input.searchEngine] ?? input.searchEngine;
+    if (engineById(wanted, s.customEngines)) s.searchEngine = wanted;
+  }
   if (!engineById(s.searchEngine, s.customEngines)) s.searchEngine = DEFAULTS.searchEngine;
+  if (Array.isArray(input.bgColors)) {
+    const colors = input.bgColors.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).map((c) => c.toLowerCase()).slice(0, 3);
+    if (colors.length >= 2) s.bgColors = colors;
+  }
+  if (typeof input.bgAngle === 'number' && Number.isFinite(input.bgAngle)) s.bgAngle = Math.round(Math.min(360, Math.max(0, input.bgAngle)));
+  if (input.keiroSearch === 'search' || input.keiroSearch === 'lite') s.keiroSearch = input.keiroSearch;
+  if (input.shortcuts !== undefined) s.shortcuts = cleanShortcuts(input.shortcuts);
+  if (Array.isArray(input.hiddenSites)) s.hiddenSites = [...new Set(input.hiddenSites.map(cleanHost).filter(Boolean))].slice(0, MAX_HIDDEN);
+  if (input.widgets !== undefined) s.widgets = cleanWidgets(input.widgets);
+  if (input.shortcutCount !== undefined) {
+    const n = Number(input.shortcutCount);
+    if (Number.isInteger(n) && n >= 0 && n <= 24) s.shortcutCount = n;
+  }
+  if (input.shortcutSize === 'small' || input.shortcutSize === 'medium' || input.shortcutSize === 'large') s.shortcutSize = input.shortcutSize;
+  if (['small', 'default', 'large', 'larger', 'largest'].includes(/** @type {string} */ (input.textSize))) s.textSize = /** @type {any} */ (input.textSize);
+  if (['system', 'sans', 'serif', 'mono'].includes(/** @type {string} */ (input.fontStyle))) s.fontStyle = /** @type {any} */ (input.fontStyle);
+  if (typeof input.fontCustom === 'string') s.fontCustom = /^[\p{L}\p{N} _-]{1,40}$/u.test(input.fontCustom.trim()) ? input.fontCustom.trim() : '';
+  if (typeof input.accent === 'string') s.accent = /^#[0-9a-f]{6}$/i.test(input.accent.trim()) ? input.accent.trim().toLowerCase() : '';
+  if (input.corners === 'sharp' || input.corners === 'normal' || input.corners === 'round') s.corners = input.corners;
   if (input.aiProvider === 'anthropic' || input.aiProvider === 'openai') s.aiProvider = input.aiProvider;
   if (typeof input.aiModel === 'string' && /^[\w.:/@-]{1,120}$/.test(input.aiModel.trim())) s.aiModel = input.aiModel.trim();
   if (input.aiBaseUrl !== undefined) s.aiBaseUrl = httpUrl(input.aiBaseUrl, s.aiBaseUrl);
   if (input.lakeUrl !== undefined) s.lakeUrl = httpUrl(input.lakeUrl, s.lakeUrl);
   if (typeof input.lakeKb === 'string' && /^[\w-]{0,80}$/.test(input.lakeKb)) s.lakeKb = input.lakeKb;
   if (input.agentControl === 'ask' || input.agentControl === 'full' || input.agentControl === 'auto') s.agentControl = input.agentControl;
+  if (input.agentLaunch === 'show' || input.agentLaunch === 'tray') s.agentLaunch = input.agentLaunch;
+  if (CLAUDE_MODELS.includes(/** @type {any} */ (input.claudeModel))) s.claudeModel = /** @type {any} */ (input.claudeModel);
+  if (input.askWidth === 'normal' || input.askWidth === 'wide' || input.askWidth === 'large') s.askWidth = input.askWidth;
+  if (input.askSide === 'right' || input.askSide === 'left') s.askSide = input.askSide;
+  if (RUNNER_IDS.includes(/** @type {any} */ (input.agentRunner))) s.agentRunner = /** @type {any} */ (input.agentRunner);
   if (input.systemNotifications === 'all' || input.systemNotifications === 'important' || input.systemNotifications === 'off') s.systemNotifications = input.systemNotifications;
-  if (input.density === 'comfortable' || input.density === 'compact') s.density = input.density;
+  if (input.siteRules && typeof input.siteRules === 'object' && !Array.isArray(input.siteRules)) {
+    /** @type {Record<string, 'allow' | 'ask' | 'block'>} */
+    const rules = {};
+    for (const [key, value] of Object.entries(input.siteRules).slice(0, MAX_SITE_RULES)) {
+      const host = cleanHost(key);
+      if (host && (value === 'allow' || value === 'ask' || value === 'block')) rules[host] = value;
+    }
+    s.siteRules = rules;
+  }
   if (Array.isArray(input.toolbar)) {
     const wanted = /** @type {unknown[]} */ (input.toolbar);
     s.toolbar = TOOLBAR_ITEMS.filter((item) => wanted.includes(item));

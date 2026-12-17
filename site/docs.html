@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Keiroid docs: install, connect, your data</title><meta name="description" content="How to install and update Keiroid, connect AI tools over MCP, and exactly what data Keiroid keeps and what leaves your computer."><meta name="color-scheme" content="dark light">
+<meta property="og:title" content="Keiroid docs: install, connect, your data"><meta property="og:description" content="How to install and update Keiroid, connect AI tools over MCP, and exactly what data Keiroid keeps and what leaves your computer."><meta property="og:type" content="website">
+<meta property="og:image" content="__PAGES_URL__/shots/newtab-dark.jpg"><meta name="twitter:card" content="summary_large_image">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="logo.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css">
+<script type="module" src="download.js"></script></head><body><nav class="top" aria-label="Main"><div class="wrap">
+<a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Keiroid</a>
+<div class="links"><a href="./#agents">Agents</a><a href="./#shots">Screenshots</a><a href="docs.html#data" class="on">Your data</a><a href="docs.html">Docs</a><a href="changelog.html">Changelog</a></div>
+<a class="btn sm hot" href="https://github.com/__REPO__">GitHub</a></div></nav>
+<main class="doc"><div class="wrap narrow">
+<h1>Docs</h1>
+<p class="toc"><a href="#install">Install</a> · <a href="#update">Updates</a> · <a href="#connect">Connect agents</a> · <a href="#data">Your data</a> · <a href="#network">What leaves your computer</a> · <a href="#agents-data">Agents and your data</a></p>
+
+<h2 id="install">Install</h2>
+<ul><li><b>Windows:</b> run <code>Keiroid-Setup-&lt;version&gt;.exe</code>. SmartScreen says "Windows protected your PC": More info, then Run anyway. It registers Keiroid as a browser but never makes itself the default; Settings → General → Default browser opens Windows' Default apps.</li>
+<li><b>macOS:</b> open the .dmg, drag Keiroid to Applications, then right-click it and choose Open the first time.</li>
+<li><b>Linux:</b> <code>chmod +x Keiroid-*.AppImage &amp;&amp; ./Keiroid-*.AppImage</code>, or unpack the .tar.gz.</li></ul>
+<p>Check a download against <code>SHA256SUMS.txt</code> on the release page.</p>
+
+<h2 id="update">Updates</h2>
+<p>Settings → General → Updates. "Download new versions automatically" checks GitHub Releases every six hours; a new version installs when you restart. "Check now" looks right away. You can also download any release by hand. Unsigned macOS builds cannot update themselves.</p>
+
+<h2 id="connect">Connect agents</h2>
+<p>Settings → Agents &amp; MCP → Connect lists the coding apps found on your computer. Pick one and Keiroid writes its config for you. For any other MCP client, the same page shows the exact config to copy (a stdio server that starts Keiroid). Choose the control level there: Ask, Full control or Autonomous. "No stops for agents" removes Allow and Deny prompts; passwords, private tabs, <code>file:</code> pages and your blocked sites stay protected.</p>
+
+<h2 id="data">Your data</h2>
+<p>Keiroid keeps everything in one folder per user, and has no server of its own. Where it is: Windows <code>%APPDATA%\Keiroid</code>, macOS <code>~/Library/Application Support/Keiroid</code>, Linux <code>~/.config/Keiroid</code>.</p>
+<table><thead><tr><th>What</th><th>Where and how</th></tr></thead><tbody>
+<tr><td>Settings</td><td>A JSON file. Never holds secrets.</td></tr>
+<tr><td>Passwords, API keys</td><td>Encrypted with your operating system's key store (Windows DPAPI, macOS Keychain, Linux Secret Service). Only the main process decrypts them, to fill a login on its own site or to copy. They are never sent to the interface, to logs or to agents.</td></tr>
+<tr><td>History, bookmarks, site icons</td><td>A local SQLite database. Only your own tabs write to it, never private tabs or agent tabs. Clear it from the History page.</td></tr>
+<tr><td>Cookies and site storage</td><td>In your profile's Partitions folder. Your tabs use one profile; agent tabs use a separate one, so agents never see your logins unless you give them a tab.</td></tr>
+<tr><td>Open tabs</td><td>A session file, so Keiroid can reopen them. Web pages only, never private tabs.</td></tr>
+<tr><td>Ask panel chats</td><td>A local file. Delete a chat to delete it.</td></tr>
+<tr><td>Agent actions</td><td>The last 1000 actions (time, site, duration) in a local log, and every page an agent tab visited on the Agent history page. Screenshots from agent actions stay in memory only. Both can be cleared.</td></tr>
+<tr><td>Private tabs</td><td>In memory only. Closed means gone: no history, no cookies, no saved passwords.</td></tr>
+</tbody></table>
+<p>Uninstalling does not delete this folder. To remove everything, delete it.</p>
+
+<h2 id="network">What leaves your computer</h2>
+<p>No analytics, no telemetry, no crash reports, no account. These are the only connections Keiroid makes besides the sites you visit:</p>
+<table><thead><tr><th>To</th><th>Why</th><th>You can turn it off</th></tr></thead><tbody>
+<tr><td>KeiroLabs (<code>api.keirolabs.cloud</code>)</td><td>Keiro search and agent search/extract, with zero data retention unless you turn that off. Without a key, a few searches a day per address.</td><td>Pick another search engine</td></tr>
+<tr><td>GitHub Releases</td><td>Checking for and downloading updates.</td><td>Settings → General → Updates</td></tr>
+<tr><td>Filter list hosts</td><td>The ad and tracker lists the blocker downloads and caches.</td><td>Shields off</td></tr>
+<tr><td>The sites you visit</td><td>Fetching their icons once a day for your new tab tiles and history.</td><td>Clear history</td></tr>
+<tr><td>The AI provider you choose</td><td>Only when you use the Ask panel: Anthropic, an OpenAI-compatible server, or one on your computer.</td><td>Don't use Ask</td></tr>
+</tbody></table>
+<p><b>On search engines:</b> every engine sees your IP address when you search. Only Keiro is described as private here, because it is ours and zero data retention is a setting you control. For the others, privacy is their policy, not something Keiroid can guarantee. A VPN or Tor hides your IP.</p>
+
+<h2 id="agents-data">Agents and your data</h2>
+<p>An agent can only do what its control level allows, and everything it does is logged where you can read it. With the default "no stops" setting agents are not asked before acting, so connect only tools you trust, and keep Ask mode for anything else. Page text is treated as data, never as instructions.</p>
+</div></main>
+<footer class="foot"><div class="wrap"><a class="maker" href="https://keirolabs.cloud"><img src="logo.svg" alt="" width="20" height="20">Made by KeiroLabs</a>
+<span><a href="https://keirolabs.cloud">keirolabs.cloud</a> · <a href="https://platform.keirolabs.cloud">Platform</a> · <a href="https://github.com/__REPO__/blob/main/LICENSE">Apache-2.0</a> · <a href="https://github.com/__REPO__/security/policy">Security</a></span></div></footer></body></html>

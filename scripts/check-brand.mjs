@@ -10,12 +10,12 @@ import * as brand from '../src/shared/brand.js';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const EXPECTED = {
-  NAME: 'Keiro',
+  NAME: 'Keiroid',
   MAKER: 'KeiroLabs',
-  FULL_NAME: 'Keiro by KeiroLabs',
+  FULL_NAME: 'Keiroid by KeiroLabs',
   SITE: 'https://keirolabs.cloud',
   REPO: 'https://github.com/KumarRoushan9234/keirol-br',
-  SERVER: 'keiro',
+  SERVER: 'keiroid',
 };
 /** sha256 of each logo, with text files' line endings normalised so a Windows checkout gives the same hash. */
 const LOGO_HASHES = {

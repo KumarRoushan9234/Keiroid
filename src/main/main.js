@@ -1,20 +1,26 @@
-// Keiro: the window, the UI's IPC, keyboard shortcuts. Everything else lives in its own module.
-import { spawn } from 'node:child_process';
+// Keiroid: the window, the UI's IPC, keyboard shortcuts. Everything else lives in its own module.
+import { execFile, spawn } from 'node:child_process';
 import { BaseWindow, Menu, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NEW_TAB, hostOf, isFile } from '../shared/address.js';
+import { plainHost } from '../shared/home.js';
+import { NEW_TAB, hostOf, isFile, launchTarget } from '../shared/address.js';
 import { Agents } from './agents.js';
 import { registerFeatures } from './features.js';
-import * as ai from './ai.js';
+import { Chats } from './chats.js';
+import { Runners } from './runners.js';
+import { CLAUDE_MODELS } from '../shared/runners.js';
 import * as lake from './lake.js';
 import * as pages from './pages.js';
 import * as connect from './connect.js';
 import { readSource, sources as importSources } from './import.js';
 import { Library } from './library.js';
 import { Menus } from './menus.js';
+import { Overlay } from './overlay.js';
+import { FULL_NAME } from '../shared/brand.js';
+import { timelineMarkdown } from '../shared/timeline.js';
 import { Notices } from './notices.js';
 import { installedBrowsers, signInWith, toElectronCookie } from './google-signin.js';
 import { APP_NAME, profilesRoot } from './identity.js';
@@ -27,8 +33,8 @@ import { Store } from './store.js';
 import { Tabs, isFailed } from './tabs.js';
 import { Updater } from './updater.js';
 import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
-import { FALLBACK_ID } from '../shared/engines.js';
-import { resolveTheme } from '../shared/themes.js';
+import { FALLBACK_ID, engineById } from '../shared/engines.js';
+import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
 import { summarize } from '../shared/stats.js';
 import { chromiumSwitches } from '../shared/switches.js';
 
@@ -36,22 +42,49 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(here, '..');
 const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
 const STATE_THROTTLE_MS = 50;
+/** Settings that change how the new tab looks: its pages reload. */
+const HOME_KEYS = /** @type {const} */ (['bgColors', 'bgAngle', 'widgets', 'shortcuts', 'hiddenSites', 'topSites', 'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize']);
+/** Settings that change colours, fonts or corners everywhere. */
+const LOOK_KEYS = /** @type {const} */ (['theme', 'accent', 'textSize', 'fontStyle', 'fontCustom', 'corners']);
 const SESSION_SAVE_MS = 1000;
-// Mica and Acrylic need Windows 11 22H2 (build 22621); macOS has vibrancy; Linux stays solid.
-const CAN_GLASS = process.platform === 'darwin' || (process.platform === 'win32' && Number(os.release().split('.')[2]) >= 22621);
+const USER_SWITCH_WINS_MS = 2000;
+/** The tab strip's height (`--strip` in ui.css); the window buttons drawn by the OS match it. */
+const TITLE_BAR_HEIGHT = 36;
 
 app.setName(APP_NAME);
+// The id the installer gives the Start menu shortcut: without it Windows names notifications and the taskbar after Electron.
+if (app.isPackaged && process.platform === 'win32') app.setAppUserModelId('cloud.keirolabs.browser');
 // Profiles are separate folders, each run by its own browser process. KEIRO_DATA_DIR picks one folder directly;
 // KEIRO_PROFILES_ROOT moves all of them (tests use both, so they never touch real profiles).
 const BASE_DIR = process.env.KEIRO_PROFILES_ROOT || profilesRoot(app.getPath('appData'));
 const PROFILES_DIR = path.join(BASE_DIR, 'Profiles');
 const PROFILE_NAME = /^[\w -]{1,32}$/;
+/** Below this share of free memory, idle tabs sleep after LOW_MEMORY_IDLE_MS. */
+const LOW_MEMORY_SHARE = 0.15;
+const LOW_MEMORY_IDLE_MS = 60_000;
 const profileArg = process.argv.find((a) => a.startsWith('--profile='))?.slice('--profile='.length) ?? '';
 const PROFILE = PROFILE_NAME.test(profileArg) ? profileArg : 'Default';
 app.setPath('userData', process.env.KEIRO_DATA_DIR || (PROFILE === 'Default' ? BASE_DIR : path.join(PROFILES_DIR, PROFILE)));
-protocol.registerSchemesAsPrivileged([{ scheme: 'keiro', privileges: { standard: true, secure: true } }]);
+protocol.registerSchemesAsPrivileged([{ scheme: 'keiroid', privileges: { standard: true, secure: true } }]);
 
-if (!app.requestSingleInstanceLock()) app.quit();
+/** False in a second launch: it hands its arguments to the running Keiroid (second-instance) and quits without starting. */
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+
+// Links and files the OS hands over: on macOS through events (they can come before the window exists), elsewhere as
+// launch arguments. Kept until the tabs are ready.
+/** @type {string[]} */
+const osOpened = [];
+let openFromOs = (/** @type {string} */ url) => void osOpened.push(url);
+app.on('open-url', (e, url) => {
+  e.preventDefault();
+  if (/^https?:\/\//i.test(url)) openFromOs(url);
+});
+app.on('open-file', (e, file) => {
+  e.preventDefault();
+  const target = launchTarget([file], fs.existsSync);
+  if (target) openFromOs(target);
+});
 
 const store = new Store(app.getPath('userData'));
 for (const [name, value] of chromiumSwitches(store.settings)) app.commandLine.appendSwitch(name, value);
@@ -66,7 +99,7 @@ const OFFER_TTL_MS = 10 * 60_000;
 const CLIPBOARD_CLEAR_MS = 30_000;
 app.on('will-quit', () => library.close());
 // How MCP apps start the stdio bridge. Installed builds have no Node, so the browser exe runs it as Node.
-const bridgeScript = path.join(SRC, '..', 'bin', 'keiro-mcp.js');
+const bridgeScript = path.join(SRC, '..', 'bin', 'keiroid-mcp.js');
 /** @type {import('./connect.js').Bridge} */
 const bridge = app.isPackaged
   ? { command: process.execPath, args: [bridgeScript], env: { ELECTRON_RUN_AS_NODE: '1' } }
@@ -76,7 +109,7 @@ if (process.env.KEIRO_DATA_DIR) bridge.env.KEIRO_DATA_DIR = process.env.KEIRO_DA
 
 /**
  * @param {Electron.Session} s
- * @param {'user' | 'private' | 'agent'} kind  Only the user's session sees history and bookmarks on keiro:// pages; agents never see reader articles.
+ * @param {'user' | 'private' | 'agent'} kind  Only the user's session sees history and bookmarks on keiroid:// pages; agents never see reader articles.
  */
 function prepareSession(s, kind) {
   const own = kind === 'user';
@@ -84,28 +117,31 @@ function prepareSession(s, kind) {
   s.setUserAgent(chromiumUserAgent(s.getUserAgent()));
   s.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
   s.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
-  s.protocol.handle('keiro', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundImage: featurePages.backgroundImage, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { library } : {}) }));
+  s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, backgroundImage: featurePages.backgroundImage, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { library, home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
+    // Chromium clears cookies and cache for all time only; the history page labels them that way.
+    if (what.cookies) await s.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'filesystem', 'shadercache'] });
+    if (what.cache) await s.clearCache();
+  } } : {}) }));
   return s;
 }
 
-/** Default engine for typed searches. Keiro needs a KeiroLabs key, so without one searches go to the fallback. */
+/** Default engine for typed searches. Keiroid needs a KeiroLabs key, so without one searches go to the fallback. */
 function searchOptions() {
   const { searchEngine, customEngines } = store.settings;
-  const needsKey = searchEngine === 'keiro' || searchEngine === 'keiro-deep';
+  const needsKey = Boolean(engineById(searchEngine, customEngines)?.needsKey);
   return { engine: needsKey && !store.secret('keiroKey') ? FALLBACK_ID : searchEngine, custom: customEngines };
 }
 
 /** Set once shields exist; the new tab page shows it. */
 let blockedTotal = () => 0;
-/** Shields hooks for keiro:// pages (today's counts, the https fallback page); set once shields exist. @type {Partial<import('./pages.js').PageContext>} */
+/** Shields hooks for keiroid:// pages (today's counts, the https fallback page); set once shields exist. @type {Partial<import('./pages.js').PageContext>} */
 const shieldPages = {};
-/** Feature hooks for keiro:// pages (reader articles, the new tab background); set once features exist. @type {Partial<import('./pages.js').PageContext>} */
+/** Feature hooks for keiroid:// pages (reader articles, the new tab background); set once features exist. @type {Partial<import('./pages.js').PageContext>} */
 const featurePages = {};
 
-/** The theme in effect, with transparency dropped where the OS can't do it. */
+/** The theme in effect: dark or light, `system` following the OS. */
 function currentTheme() {
-  const theme = resolveTheme(store.settings, nativeTheme.shouldUseDarkColors);
-  return { ...theme, glass: CAN_GLASS ? theme.transparency : /** @type {const} */ ('off') };
+  return resolveTheme(store.settings, nativeTheme.shouldUseDarkColors);
 }
 
 async function start() {
@@ -124,7 +160,7 @@ async function start() {
     title: PROFILE === 'Default' ? APP_NAME : `${APP_NAME} - ${PROFILE}`,
     backgroundColor: currentTheme().vars.bg,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: currentTheme().vars.bg, symbolColor: currentTheme().vars.fg, height: 40 },
+    titleBarOverlay: { color: currentTheme().vars.bg, symbolColor: currentTheme().vars.fg, height: TITLE_BAR_HEIGHT },
     icon: path.join(SRC, 'ui', 'assets', 'icon.png'),
   });
   const ui = new WebContentsView({
@@ -145,13 +181,8 @@ async function start() {
     // Pages follow the browser theme; `system` leaves it to the OS.
     const source = store.settings.theme === 'system' ? 'system' : theme.scheme;
     if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
-    const clear = theme.glass !== 'off';
-    win.setBackgroundColor(clear ? '#00000000' : theme.vars.bg);
-    if (process.platform === 'win32') {
-      win.setBackgroundMaterial(theme.glass === 'subtle' ? 'mica' : theme.glass === 'full' ? 'acrylic' : 'none');
-    }
-    if (process.platform === 'darwin') win.setVibrancy(clear ? 'under-window' : null);
-    else win.setTitleBarOverlay({ color: clear ? '#00000000' : theme.vars.bg, symbolColor: theme.vars.fg, height: 40 });
+    win.setBackgroundColor(theme.vars.bg);
+    if (process.platform !== 'darwin') win.setTitleBarOverlay({ color: theme.vars.bg, symbolColor: theme.vars.fg, height: TITLE_BAR_HEIGHT });
   };
   applyTheme();
   nativeTheme.on('updated', () => {
@@ -163,19 +194,22 @@ async function start() {
 
   const tabs = new Tabs(win, { user: userSession, agent: agentSession, private: privateSession });
   tabs.searchOptions = searchOptions;
+  tabs.popupBackground = () => currentTheme().vars.bg;
+  // Notices and menus share one transparent view above the tabs (one renderer process for both).
+  const overlay = new Overlay(win, { page: path.join(SRC, 'ui', 'overlay.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs') });
+  win.on('resize', () => overlay.layout());
   // Every message to the user goes through here: a corner stack above the tabs, and a system notification when
   // the window isn't in view (hidden for agents, minimised, or another app in front).
-  const notices = new Notices(win, {
-    page: path.join(SRC, 'ui', 'notices.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs'), appName: APP_NAME,
+  const notices = new Notices(win, overlay, {
+    appName: APP_NAME,
     icon: path.join(SRC, 'ui', 'assets', 'icon.png'),
     inView: () => !background && win.isVisible() && !win.isMinimized() && win.isFocused(),
     setting: () => store.settings.systemNotifications,
     bringBack: () => showWindow(),
     theme: () => currentTheme().vars,
   });
-  // Menus are drawn by Keiro too, in a view above the tabs and notices (the tray menu stays native).
-  const menus = new Menus(win, {
-    page: path.join(SRC, 'ui', 'menu.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs'),
+  // Menus are drawn by Keiroid too (the tray menu stays native).
+  const menus = new Menus(win, overlay, {
     theme: () => currentTheme().vars,
     focusUi: () => { if (!ui.webContents.isDestroyed()) ui.webContents.focus(); },
   });
@@ -185,14 +219,11 @@ async function start() {
     if (tab.internal && app.isPackaged) return notices.show({ body: 'Settings can’t be inspected' });
     tabs.openDevTools(tab, at);
   };
-  tabs.on('change', () => {
-    notices.raise();
-    menus.raise();
-  });
+  tabs.on('change', () => overlay.raise());
   /** @param {string} message @param {import('../shared/notices.js').NoticeKind} [kind] */
   const toast = (message, kind = 'info') => notices.show({ body: message, kind });
   reportCrash = (message) => notices.show({ body: message, kind: 'error', key: 'crash' });
-  // Settings open as a tab (keiro://settings): a local page with the UI bridge, never a web page.
+  // Settings open as a tab (keiroid://settings): a local page with the UI bridge, never a web page.
   tabs.internalPage = { file: path.join(SRC, 'ui', 'settings.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs') };
   const settingsTab = () => [...tabs.all.values()].find((t) => t.internal);
   /** @param {unknown} section */
@@ -216,11 +247,11 @@ async function start() {
   app.on('web-contents-created', (_e, wc) => {
     wc.on('did-fail-load', (_ev, code, _desc, url, isMainFrame) => {
       if (!isMainFrame || code === -3 || !shields.upgraded.delete(url)) return;
-      void wc.loadURL(`keiro://insecure?url=${encodeURIComponent(url.replace(/^https:/, 'http:'))}`).catch(() => {});
+      void wc.loadURL(`keiroid://insecure?url=${encodeURIComponent(url.replace(/^https:/, 'http:'))}`).catch(() => {});
     });
     wc.on('did-navigate', (_ev, url) => shields.upgraded.delete(url));
   });
-  ipcMain.on('keiro:google-compat', (event) => {
+  ipcMain.on('keiroid:google-compat', (event) => {
     event.returnValue = store.settings.googleSignIn && isGoogleAccounts(event.sender.getURL() || '');
   });
   // ---------- running without a window (background mode) ----------
@@ -234,7 +265,7 @@ async function start() {
     const want = background || keepsRunning();
     if (want && !tray) {
       tray = new Tray(path.join(SRC, 'ui', 'assets', 'icon.png'));
-      tray.setToolTip('Keiro');
+      tray.setToolTip('Keiroid');
       tray.on('click', () => setBackground(false, 'tray click'));
     }
     if (!want && tray) {
@@ -242,7 +273,7 @@ async function start() {
       tray = null;
     }
     tray?.setContextMenu(Menu.buildFromTemplate([
-      { label: background ? 'Show Keiro' : 'Hide Keiro', click: () => setBackground(!background, 'tray menu') },
+      { label: background ? 'Show Keiroid' : 'Hide Keiroid', click: () => setBackground(!background, 'tray menu') },
       { label: agents.paused ? 'Resume agents' : 'Pause agents', click: () => agents.setPaused(!agents.paused) },
       { type: 'separator' },
       { label: 'Quit', click: () => { quitting = true; app.quit(); } },
@@ -284,58 +315,72 @@ async function start() {
     setBackground(true, 'window closed');
     if (!toldHidden) {
       toldHidden = true;
-      notices.show({ title: 'Still running', body: 'Agents can keep using Keiro. Quit from the tray icon.', system: true });
+      notices.show({ title: 'Still running', body: 'Agents can keep using Keiroid. Quit from the tray icon.', system: true });
     }
   });
 
   const agents = new Agents({
     tabs, store, shields, dir: app.getPath('userData'),
+    downloadsDir: () => process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'), privateDirs: [BASE_DIR],
     control: {
       status: () => ({
-        app: 'Keiro', version: app.getVersion(), profile: PROFILE, window: background ? 'hidden' : win.isMinimized() ? 'minimized' : 'shown',
+        app: 'Keiroid', version: app.getVersion(), profile: PROFILE, window: background ? 'hidden' : win.isMinimized() ? 'minimized' : 'shown',
         control: store.settings.agentControl, activeTab: tabs.activeId,
         tabs: { user: [...tabs.all.values()].filter((t) => t.owner === 'user').length, agent: [...tabs.all.values()].filter((t) => t.owner === 'agent').length },
         memoryMB: stats.memory, cpu: stats.cpu,
       }),
       setVisible: (visible) => setBackground(!visible, 'agent browser tool'),
-      attention: (tabId, message) => {
+      resolved: (id) => {
+        notices.closeKey(`attention:${id}`);
+        win.flashFrame(false);
+      },
+      attention: (tabId, message, id) => {
         // A person is needed: show the window on that tab, and say why if they're looking elsewhere.
         const away = background || win.isMinimized() || !win.isFocused();
         tabs.activate(tabId);
-        if (away) {
-          // Say so first (the system notification only shows while the window is out of view), then bring it back.
-          notices.show({ kind: 'attention', title: 'An agent needs you', body: message, key: `attention:${tabId}`, sticky: true,
-            actions: [{ label: 'Show', run: () => { showWindow(); tabs.activate(tabId); } }] });
-          if (background) setBackground(false, 'attention: Show');
-          if (win.isMinimized()) win.restore();
-          win.flashFrame(true);
-          win.once('focus', () => win.flashFrame(false));
-        }
+        // Say so first (in the window and as a system notification), then bring the window back.
+        notices.show({ kind: 'attention', title: 'An agent needs you', body: message, key: `attention:${id}`, sticky: true,
+          actions: [{ label: 'Show', run: () => {
+            showWindow();
+            // Windows can report a toast click as the user switches tabs; a switch just made wins.
+            if (Date.now() - tabs.switchedAt > USER_SWITCH_WINS_MS) tabs.activate(tabId);
+          } }] });
+        if (!away) return;
+        if (background) setBackground(false, 'attention: Show');
+        if (win.isMinimized()) win.restore();
+        win.flashFrame(true);
+        win.once('focus', () => win.flashFrame(false));
       },
       setSettings: (changes) => {
         void applySettings(changes);
         return store.settings;
       },
+      setBackgroundImage: (file) => features.setBackgroundImage(file),
       stats: () => {
-        const awake = [...tabs.all.values()].filter((t) => !t.sleeping && !t.wc.isDestroyed());
         stats = measure();
         return stats;
       },
       history: (query) => library.suggest(query, 30).map((r) => ({ title: r.title, url: r.url })),
+      deleteHistory: (/** @type {{ urls?: string[], host?: string, range?: string }} */ del) => {
+        if (del.urls?.length) return library.deleteUrls(del.urls);
+        if (del.host) return library.deleteWhere({ host: del.host.trim().toLowerCase() });
+        if (del.range) return library.deleteWhere({ from: del.range === 'all' ? 1 : pages.rangeBounds(del.range).from });
+        return 0;
+      },
       downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file })),
     },
   });
   const updater = new Updater();
   let panel = '';
-  // Memory and CPU, sampled every 2 s while the toolbar shows them or the task manager is open.
+  // Memory and CPU, sampled every 5 s while the toolbar shows them or the task manager is open.
   let stats = summarize([], []);
-  /** Every process, with tab titles for page processes and plain names for Keiro's own. */
+  /** Every process, with tab titles for page processes and plain names for Keiroid's own. */
   function measure() {
     const awake = [...tabs.all.values()].filter((t) => !t.sleeping && !t.wc.isDestroyed());
     return summarize(app.getAppMetrics(), awake.map((t) => ({ id: t.id, title: t.internal ? 'Settings' : t.wc.getTitle(), pid: t.wc.getOSProcessId() })),
       { [ui.webContents.getOSProcessId()]: 'Toolbar and tabs' });
   }
-  const STATS_MS = 2000;
+  const STATS_MS = 5000;
   const sampleStats = () => {
     if (!store.settings.toolbar.includes('stats') && panel !== 'stats') return;
     if (win.isMinimized() || !win.isVisible()) return;
@@ -346,6 +391,18 @@ async function start() {
   win.on('closed', () => clearInterval(statsTimer));
 
   // ---------- state to the UI ----------
+  // Sleeping tabs (restored, not loaded yet) have no favicon of their own: show the one saved for their site.
+  // Looked up once per host, not on every state update; a newly saved icon replaces it.
+  /** @type {Map<string, string>} */
+  const savedIcons = new Map();
+  const withSavedIcon = (/** @type {ReturnType<typeof tabs.snapshot>[number]} */ t) => {
+    if (t.favicon || t.owner !== 'user' || t.private || !/^https?:/.test(t.url)) return t;
+    let host = '';
+    try { host = new URL(t.url).host; } catch { return t; }
+    if (!savedIcons.has(host)) savedIcons.set(host, library.icon(host) || '');
+    const favicon = savedIcons.get(host);
+    return favicon ? { ...t, favicon } : t;
+  };
   let timer = /** @type {NodeJS.Timeout | null} */ (null);
   const push = () => {
     if (timer) return;
@@ -355,11 +412,14 @@ async function start() {
       if (notices.list.length) notices.send();
       const active = tabs.active;
       const snapshot = {
-        tabs: tabs.snapshot(),
+        tabs: tabs.snapshot().map(withSavedIcon),
+        groups: [...tabs.groups.values()],
+        split: tabs.split && tabs.splitShown() ? { ...tabs.split } : null,
+        dividers: tabs.dividers(),
         activeId: tabs.activeId,
         panel,
         shields: { ...shields.stateFor(active?.id ?? -1, active?.wc.getURL() ?? ''), level: store.settings.shieldsLevel },
-        agents: agents.state(),
+        agents: agents.state(panel === 'agents'),
         settings: store.settings,
         secrets: store.secretsSet(),
         platform: process.platform,
@@ -410,6 +470,17 @@ async function start() {
     closedTabs.push(clean);
     if (closedTabs.length > MAX_CLOSED) closedTabs.shift();
   });
+  const ICON_TYPES = ['image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
+  /** An icon URL as a small data: URL, or '' if it isn't a small image. @param {string} url */
+  const siteIcon = async (url) => {
+    if (url.startsWith('data:')) return url.length <= 64_000 ? url : '';
+    if (!url.startsWith('https://')) return '';
+    const res = await userSession.fetch(url, { credentials: 'omit', redirect: 'follow', signal: AbortSignal.timeout(8000) });
+    const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!res.ok || !ICON_TYPES.includes(type)) return '';
+    const bytes = Buffer.from(await res.arrayBuffer());
+    return bytes.length && bytes.length <= 46_000 ? `data:${type};base64,${bytes.toString('base64')}` : '';
+  };
   const reopenClosed = () => {
     const state = closedTabs.pop();
     if (state) tabs.create(undefined, { restore: state });
@@ -420,14 +491,25 @@ async function start() {
   });
   tabs.on('visited', (/** @type {import('./tabs.js').Tab} */ tab) => {
     if (tab.owner === 'user' && !tab.private) library.visit(tab.wc.getURL(), tab.wc.getTitle());
+    else if (tab.owner === 'agent') library.agentVisit(tab.wc.getURL(), tab.wc.getTitle(), tab.agent || 'Agent');
+  });
+  // Site icons for the new tab: saved per host for the user's own tabs only, fetched through their session (its cache).
+  tabs.on('favicon', (/** @type {import('./tabs.js').Tab} */ tab) => {
+    if (tab.owner !== 'user' || tab.private) return;
+    let host = '';
+    try { host = new URL(tab.wc.getURL()).host; } catch { return; }
+    if (!host || !library.iconStale(host)) return;
+    void siteIcon(tab.favicon).then((data) => { if (data) { library.setIcon(host, data); savedIcons.set(host, data); } }).catch(() => {});
   });
   tabs.on('titled', (/** @type {import('./tabs.js').Tab} */ tab) => {
     if (tab.owner === 'user' && !tab.private) library.setTitle(tab.wc.getURL(), tab.wc.getTitle());
+    else if (tab.owner === 'agent') library.setAgentTitle(tab.wc.getURL(), tab.wc.getTitle());
   });
   tabs.on('navigated', (/** @type {import('./tabs.js').Tab} */ tab) => {
     shields.resetCount(tab.id);
     push();
   });
+  tabs.on('removed', (/** @type {number} */ id) => shields.resetCount(id));
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
@@ -439,7 +521,7 @@ async function start() {
   /** @param {string} channel @param {(...args: any[]) => unknown} fn */
   const handle = (channel, fn) =>
     ipcMain.handle(channel, (event, ...args) => {
-      if (event.sender !== ui.webContents && event.sender !== notices.wc && event.sender !== menus.wc && !isSettings(event.sender)) throw new Error('Not allowed');
+      if (event.sender !== ui.webContents && event.sender !== overlay.wc && !isSettings(event.sender)) throw new Error('Not allowed');
       return fn(...args);
     });
 
@@ -459,6 +541,24 @@ async function start() {
 
   handle('tab:new', () => tabs.create(NEW_TAB).id);
   // Links from Settings (About, KeiroLabs): web pages only, in a new tab of the main window.
+  // Default browser. Windows only lets the user choose, in Settings → Default apps (the installer registers Keiroid there).
+  /** A registry value as `reg query` prints it, or '' if it isn't there. @param {string} key @param {string} value */
+  const registry = (key, value) => new Promise((resolve) =>
+    execFile('reg', ['query', key, '/v', value], { windowsHide: true }, (error, out) => resolve(error ? '' : String(out))));
+  // Windows keeps the user's choice under UserChoice; Electron's own check doesn't look there.
+  handle('notice:test', () => notices.show({ kind: 'attention', title: 'Keiroid test notification', body: 'This is how Keiroid tells you an agent needs you.', key: 'attention:test' }));
+  handle('browser:is-default', async () => (process.platform === 'win32'
+    ? /\sKeiroURL\s/.test(await registry('HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice', 'ProgId'))
+    : app.isDefaultProtocolClient('https')));
+  handle('browser:make-default', async () => {
+    if (process.platform === 'win32') {
+      // An install for all users registers for the machine, not the user: Windows needs the matching name to open Keiroid's page.
+      const forUser = await registry('HKCU\\Software\\RegisteredApplications', 'Keiroid');
+      await shell.openExternal(`ms-settings:defaultapps?registeredApp${forUser ? 'User' : 'Machine'}=Keiroid`);
+      return false;
+    }
+    return app.setAsDefaultProtocolClient('http') && app.setAsDefaultProtocolClient('https');
+  });
   handle('open-url', (url) => {
     if (typeof url !== 'string' || !/^https:\/\//.test(url) || url.length > 2000) throw new Error('Not a web address');
     tabs.create(url);
@@ -467,6 +567,13 @@ async function start() {
   handle('tab:reopen', reopenClosed);
   handle('tab:close', (id) => tabs.close(num(id)));
   handle('tab:activate', (id) => tabs.activate(num(id)));
+  // Dragging: a tab to a new place, and a link or text dropped on the strip opens in a new tab.
+  handle('tab:move', (id, before) => tabs.move(num(id), before === null ? null : num(before)));
+  handle('tab:drop', (text) => {
+    const first = str(text, 8000).split(/\r?\n/).find((l) => l.trim() && !l.startsWith('#'))?.trim() ?? '';
+    if (!first) return;
+    tabs.navigate(tabs.create().id, first);
+  });
   handle('tab:share', (id, shared) => {
     const tab = tabs.get(num(id));
     if (tab && tab.owner === 'user' && !tab.private && !tab.internal) tab.shared = Boolean(shared);
@@ -514,17 +621,28 @@ async function start() {
     push();
   });
 
+  // Keiroid's own pages and Settings are zoomed by the text size; the browser's chrome sizes its text with --fs instead,
+  // because its heights are fixed.
+  const applyTextZoom = (/** @type {Electron.WebContents} */ wc) => {
+    if (wc.isDestroyed() || !(wc.getURL().startsWith('keiroid:') || isSettings(wc))) return;
+    wc.setZoomFactor(TEXT_ZOOM[store.settings.textSize] ?? 1);
+  };
+  app.on('web-contents-created', (_e, wc) => wc.on('dom-ready', () => applyTextZoom(wc)));
   /** Apply a settings change from the UI or an agent with full control. @param {Record<string, unknown>} changes */
   const applySettings = async (changes) => {
     const before = store.settings;
     const after = store.update(changes ?? {});
     if (after.shieldsLevel !== before.shieldsLevel) await shields.build();
     if (after.customRules !== before.customRules) shields.applyCustomRules();
-    if (after.background !== before.background) features.reloadKeiroPages();
-    if (after.memorySaver !== before.memorySaver || after.cdpPort !== before.cdpPort) toast('Restart Keiro to apply this');
-    if (after.theme !== before.theme || after.accent !== before.accent || after.transparency !== before.transparency) {
+    if (after.blockFingerprinting !== before.blockFingerprinting) shields.applyFingerprinting();
+    if (after.background !== before.background || HOME_KEYS.some((k) => after[k] !== before[k])) features.reloadKeiroPages();
+    if (after.textSize !== before.textSize) for (const tab of tabs.all.values()) applyTextZoom(tab.wc);
+    // Switches are read at launch. Turning agents on needs it too: covered windows keep painting only from then.
+    const needsRestart = after.memorySaver !== before.memorySaver || after.cdpPort !== before.cdpPort || (after.agentsEnabled && !before.agentsEnabled);
+    if (needsRestart) toast('Restart Keiroid to apply this');
+    if (LOOK_KEYS.some((k) => after[k] !== before[k])) {
       applyTheme();
-      for (const tab of tabs.all.values()) if (tab.wc.getURL().startsWith('keiro:')) tab.wc.reload();
+      for (const tab of tabs.all.values()) if (tab.wc.getURL().startsWith('keiroid:')) tab.wc.reload();
     }
     if (after.agentsEnabled !== before.agentsEnabled || after.agentPort !== before.agentPort) {
       await agents.stop();
@@ -554,9 +672,16 @@ async function start() {
   handle('dev:report', () => {
     const tab = activeTab();
     return {
-      console: tab.console.filter((c) => c.level === 'error' || c.level === 'warning').slice(-50),
+      console: tab.console.filter((c) => c.level === 'error' || c.level === 'warning').slice(-200),
       network: tab.network.filter(isFailed).slice(-50),
+      blocked: tab.network.filter((n) => n.error === 'net::ERR_BLOCKED_BY_CLIENT').length,
     };
+  });
+  handle('dev:clear', () => {
+    const tab = activeTab();
+    tab.console = [];
+    tab.network = [];
+    tabs.changed();
   });
   handle('dev:copy', async () => {
     const tab = activeTab();
@@ -604,6 +729,7 @@ async function start() {
   handle('bookmark:toggle', toggleBookmark);
   handle('history:clear', () => {
     library.clearHistory();
+    savedIcons.clear();
     void userSession.clearCache();
   });
   handle('import:sources', () => importSources().map(({ id, name }) => ({ id, name })));
@@ -629,11 +755,11 @@ async function start() {
     if (!tab || tab.owner !== 'user' || event.sender.session !== userSession || event.senderFrame !== event.sender.mainFrame) return null;
     return tab;
   };
-  ipcMain.on('keiro:login-name', (event, name) => {
+  ipcMain.on('keiroid:login-name', (event, name) => {
     const tab = loginTab(event);
     if (tab && typeof name === 'string' && name.length <= 1000) names.set(tab.id, { origin: loginOrigin(event.senderFrame?.url ?? ''), name, at: Date.now() });
   });
-  ipcMain.on('keiro:login-sent', (event, data) => {
+  ipcMain.on('keiroid:login-sent', (event, data) => {
     const tab = loginTab(event);
     if (!tab || !store.settings.savePasswords || typeof data?.password !== 'string' || typeof data?.username !== 'string') return;
     if (data.password.length > 1000 || data.username.length > 1000) return;
@@ -660,7 +786,7 @@ async function start() {
     const login = vault.reveal(id);
     if (!vault.forPage(tab.wc.getURL()).some((l) => l.id === id)) return;
     tab.wc.focus();
-    tab.wc.send('keiro:fill', login);
+    tab.wc.send('keiroid:fill', login);
   };
   handle('logins:menu', (at) => {
     const tab = activeTab();
@@ -730,6 +856,7 @@ async function start() {
   });
   handle('accounts:google-sign-out', () => tabs.create('https://accounts.google.com/Logout').id);
   handle('update:install', () => updater.install());
+  handle('update:check', () => updater.check());
   handle('profiles:list', () => {
     const others = fs.existsSync(PROFILES_DIR) ? fs.readdirSync(PROFILES_DIR, { withFileTypes: true }).filter((d) => d.isDirectory() && PROFILE_NAME.test(d.name)).map((d) => d.name) : [];
     return { current: PROFILE, all: ['Default', ...others.filter((n) => n !== 'Default').sort()] };
@@ -751,7 +878,62 @@ async function start() {
   handle('connect:write', (id) => connect.connect(str(id, 40), bridge));
 
   handle('agents:pause', (paused) => agents.setPaused(Boolean(paused)));
-  handle('agents:answer', (id, allowed) => agents.answer(str(id, 100), Boolean(allowed)));
+  handle('agents:answer', (id, allowed, note) => agents.answer(str(id, 100), Boolean(allowed), typeof note === 'string' ? note.slice(0, 2000) : ''));
+  handle('agents:extend', (id) => agents.extend(str(id, 100)));
+  // The agent timeline: screenshots on demand (they stay in main), export, clear.
+  // Dragging a divider (split view, or a page's DevTools): the overlay covers the window so the drag keeps going
+  // over the pages, and main remembers which divider moves.
+  /** @type {{ kind: 'split' | 'devtools', id: number } | null} */
+  let dragging = null;
+  handle('divider:drag', (kind, id) => {
+    const found = kind ? tabs.dividers().find((d) => d.kind === kind && d.kind !== 'screen' && d.id === num(id)) : undefined;
+    dragging = found && found.kind !== 'screen' ? { kind: found.kind, id: found.id } : null;
+    overlay.dragging = Boolean(dragging);
+    overlay.layout();
+    if (!overlay.wc.isDestroyed()) overlay.wc.send('split-drag', found ? found.axis : false);
+  });
+  handle('divider:move', (x, y) => {
+    if (dragging && Number.isFinite(Number(x)) && Number.isFinite(Number(y))) tabs.moveDivider(dragging, Number(x), Number(y));
+  });
+  handle('devtools:share', (share) => tabs.setDevtoolsShare(Number(share)));
+  handle('devtools:close', (id) => {
+    const tab = tabs.get(num(id));
+    if (tab) tabs.closeDevTools(tab);
+  });
+  // Screen modes for a tab with DevTools open (the screen bar, the palette): device, size, scheme, throttling, dock.
+  handle('screen:set', (id, changes) => (changes && typeof changes === 'object' ? tabs.setScreen(num(id), /** @type {Record<string, unknown>} */ (changes)) : false));
+  handle('agents:shot', (id) => agents.shots.get(num(id)) ?? '');
+  handle('agents:clear-log', () => agents.clearLog());
+  /** @param {unknown} format */
+  const exportTimeline = async (format) => {
+    const asJson = format === 'json';
+    const stamp = new Date().toISOString().slice(0, 10);
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      defaultPath: path.join(app.getPath('downloads'), `keiro-agent-timeline-${stamp}.${asJson ? 'json' : 'md'}`),
+      filters: [asJson ? { name: 'JSON', extensions: ['json'] } : { name: 'Markdown', extensions: ['md'] }],
+    });
+    if (canceled || !filePath) return;
+    const body = asJson ? JSON.stringify(agents.log.map(({ shot, ...rest }) => rest), null, 2) : timelineMarkdown(agents.log, FULL_NAME);
+    await fs.promises.writeFile(filePath, body);
+    toast('Timeline saved', 'success');
+  };
+  handle('agents:export', exportTimeline);
+  handle('agents:export-menu', (at) => {
+    const p = /** @type {{ x?: unknown, y?: unknown }} */ (at ?? {});
+    menus.show([
+      { label: 'Export as Markdown', icon: 'download', click: () => void exportTimeline('md') },
+      { label: 'Export as JSON', icon: 'download', click: () => void exportTimeline('json') },
+      { type: 'separator' },
+      { label: 'Clear timeline', icon: 'trash', click: () => agents.clearLog() },
+    ], { x: num(p.x), y: num(p.y), align: 'right' });
+  });
+  // "Always allow on <site>": remember it, then allow this request.
+  handle('agents:always', async (id) => {
+    const request = agents.pending.get(str(id, 100));
+    if (!request?.site) return;
+    await applySettings({ siteRules: { ...store.settings.siteRules, [request.site]: 'allow' } });
+    agents.answer(request.id, true);
+  });
   handle('copy', (text) => clipboard.writeText(str(text, 10_000)));
 
   const pageContext = async () => asContext(await readPage(activeTab().wc));
@@ -763,35 +945,127 @@ async function start() {
   });
 
   handle('lake:collections', () => lake.collections(store.settings.lakeUrl, store.secret('lakeKey')));
-  handle('lake:save', async () => {
-    const tab = activeTab();
-    const page = await readPage(tab.wc, 'article');
+  /** Save the active page's article to KeiroLake; returns its title. */
+  const saveToLake = async () => {
+    const page = await readPage(activeTab().wc, 'article');
     await lake.save(store.settings.lakeUrl, store.secret('lakeKey'), store.settings.lakeKb, page.title, asContext(page));
     return page.title;
-  });
+  };
+  handle('lake:save', saveToLake);
 
-  /** @type {AbortController | null} */
-  let asking = null;
-  handle('ai:ask', async (turns) => {
-    asking?.abort();
-    const controller = new AbortController();
-    asking = controller;
-    const cleanTurns = (Array.isArray(turns) ? turns : []).slice(-40).map((t) => ({
-      role: t?.role === 'assistant' ? /** @type {const} */ ('assistant') : /** @type {const} */ ('user'),
-      content: str(t?.content ?? '', 100_000),
-    }));
-    const page = /^(https?|file):/.test(activeTab().wc.getURL()) ? await pageContext() : '';
-    const key = store.settings.aiProvider === 'anthropic' ? store.secret('anthropicKey') : store.secret('openaiKey');
-    try {
-      return await ai.ask({
-        settings: store.settings, key, page, turns: cleanTurns, signal: controller.signal,
-        onText: (piece) => !ui.webContents.isDestroyed() && ui.webContents.send('ai:text', piece),
-      });
-    } finally {
-      if (asking === controller) asking = null;
-    }
+  // The Ask panel: saved chats, each run by the model or an installed command-line agent; several can work at once.
+  const runners = new Runners({
+    store, agents, dir: path.join(app.getPath('userData'), 'runs'),
+    bridge: { ...bridge, env: { ...bridge.env, KEIRO_DATA_DIR: app.getPath('userData') } },
   });
-  handle('ai:stop', () => asking?.abort());
+  const chats = new Chats(path.join(app.getPath('userData'), 'chats.json'));
+  let chatId = chats.list[0]?.id ?? chats.create(store.settings.agentRunner).id;
+  app.on('will-quit', () => {
+    runners.stop();
+    chats.flush();
+  });
+  const toUi = (/** @type {string} */ channel, /** @type {unknown[]} */ ...args) => {
+    if (!ui.webContents.isDestroyed()) ui.webContents.send(channel, ...args);
+  };
+  const aiState = () => {
+    const chat = chats.get(chatId) ?? chats.create(store.settings.agentRunner);
+    chatId = chat.id;
+    const { agentRunner, claudeModel, aiModel } = store.settings;
+    return {
+      chat: { id: chat.id, items: chat.items, running: runners.running(chat.id) },
+      chats: chats.list.filter((c) => c.items.length).map((c) => ({ id: c.id, title: c.title, at: c.at, running: runners.running(c.id) })),
+      agent: agentRunner === 'claude-code' ? `Claude Code${claudeModel ? ` · ${claudeModel}` : ''}` : runners.list().find((r) => r.id === agentRunner)?.name ?? aiModel,
+      voice: process.platform === 'win32',
+    };
+  };
+  const changed = () => toUi('ai:changed', aiState());
+  /** Models the Model runner can use: Claude's, or what the OpenAI-compatible server lists. */
+  const listModels = async () => {
+    const { aiProvider, aiBaseUrl } = store.settings;
+    if (aiProvider === 'anthropic') return ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+    try {
+      const reply = await fetch(`${aiBaseUrl}/models`, { signal: AbortSignal.timeout(1500), headers: store.secret('openaiKey') ? { Authorization: `Bearer ${store.secret('openaiKey')}` } : {} });
+      const data = /** @type {any} */ (await reply.json()).data;
+      return Array.isArray(data) ? data.map((/** @type {any} */ m) => String(m.id)).filter((id) => !/embed/i.test(id)).slice(0, 30) : [];
+    } catch {
+      return [];
+    }
+  };
+  const choose = (/** @type {Record<string, unknown>} */ changes) => {
+    void applySettings(changes).then(changed);
+  };
+  handle('ai:state', aiState);
+  handle('ai:picker', async (at) => {
+    const { agentRunner, claudeModel, aiModel } = store.settings;
+    const models = await listModels();
+    menus.show([
+      ...runners.list().map((r) => ({ label: r.id === 'model' ? `Model: ${r.name}` : r.name, type: /** @type {const} */ ('checkbox'), checked: r.id === agentRunner, click: () => choose({ agentRunner: r.id }) })),
+      { type: /** @type {const} */ ('separator') },
+      { label: 'Claude Code model', submenu: CLAUDE_MODELS.map((m) => ({ label: m || 'Default', type: /** @type {const} */ ('checkbox'), checked: m === claudeModel, click: () => choose({ claudeModel: m, agentRunner: 'claude-code' }) })) },
+      { label: 'Model', enabled: models.length > 0, submenu: models.map((m) => ({ label: m, type: /** @type {const} */ ('checkbox'), checked: m === aiModel, click: () => choose({ aiModel: m, agentRunner: 'model' }) })) },
+      { label: 'AI settings', icon: 'settings', click: () => openSettings('ai') },
+    ], at);
+  });
+  handle('ai:layout', (at) => {
+    const { askWidth, askSide } = store.settings;
+    const option = (/** @type {string} */ label, /** @type {Record<string, string>} */ change, /** @type {boolean} */ on) => ({ label, type: /** @type {const} */ ('checkbox'), checked: on, click: () => choose(change) });
+    menus.show([
+      option('Normal width', { askWidth: 'normal' }, askWidth === 'normal'),
+      option('Wide', { askWidth: 'wide' }, askWidth === 'wide'),
+      option('Large', { askWidth: 'large' }, askWidth === 'large'),
+      { type: /** @type {const} */ ('separator') },
+      option('On the right', { askSide: 'right' }, askSide === 'right'),
+      option('On the left', { askSide: 'left' }, askSide === 'left'),
+    ], at);
+  });
+  handle('ai:new', () => {
+    chatId = chats.create(store.settings.agentRunner).id;
+    changed();
+  });
+  handle('ai:open', (id) => {
+    if (chats.get(str(id, 60))) chatId = str(id, 60);
+    changed();
+  });
+  handle('ai:delete', (id) => {
+    runners.forget(str(id, 60));
+    chats.remove(str(id, 60));
+    changed();
+  });
+  handle('ai:ask', async (task, withPage) => {
+    const prompt = str(task ?? '', 100_000).trim();
+    const chat = chats.get(chatId);
+    if (!prompt || !chat) return;
+    if (runners.running(chat.id)) throw new Error('This chat is still working.');
+    const emit = (/** @type {any} */ event) => {
+      if (event.type === 'session') {
+        chat.session = event.id;
+        return chats.save();
+      }
+      chats.apply(chat.id, event);
+      toUi('ai:event', chat.id, event);
+    };
+    const wc = activeTab().wc;
+    const page = withPage && /^(https?|file):/.test(wc.getURL()) ? { url: wc.getURL(), text: await pageContext() } : null;
+    const id = store.settings.agentRunner;
+    // A command-line agent can only continue a conversation it started itself.
+    if (chat.runner !== id) chat.session = undefined;
+    chat.runner = id;
+    emit({ type: 'user', text: prompt });
+    const done = runners.run({ chat: chat.id, id, task: prompt, session: chat.session, page, onEvent: emit });
+    changed();
+    await done;
+    changed();
+  });
+  handle('ai:stop', () => runners.stop(chatId));
+  // Voice typing is Windows' own (Win+H): it types into whatever has focus, here the question box.
+  handle('ai:voice', () => {
+    if (process.platform !== 'win32') return false;
+    ui.webContents.focus();
+    const keys = "Add-Type -Name K -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern void keybd_event(byte k, byte s, uint f, int e);'; [W.K]::keybd_event(0x5B,0,0,0); [W.K]::keybd_event(0x48,0,0,0); [W.K]::keybd_event(0x48,0,2,0); [W.K]::keybd_event(0x5B,0,2,0)";
+    // Encoded, so the quotes inside reach PowerShell as written.
+    execFile('powershell', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(keys, 'utf16le').toString('base64')], { windowsHide: true }, (error) => { if (error) console.error('Voice typing did not start:', error.message); });
+    return true;
+  });
 
   // ---------- keyboard shortcuts (they work while a page has focus) ----------
   const focusAddress = () => {
@@ -807,12 +1081,31 @@ async function start() {
     agentsRunning: () => !agents.paused && agents.connectedAgents().length > 0, stopAgents: () => agents.setPaused(true), togglePanel, focusAddress, reopenClosed, toggleBookmark, openSettings,
     sessions: { user: userSession, private: privateSession, agent: agentSession },
   });
+  tabs.popupAsTab = (tab) => tab.owner === 'user' && agents.full && agents.connectedAgents().length > 0;
   Object.assign(featurePages, features.pages);
+  // The × on a new tab tile: unpin a shortcut you added, or hide a most-visited site.
+  featurePages.system = () => {
+    const all = [...tabs.all.values()].filter((t) => !t.internal);
+    const metrics = app.getAppMetrics();
+    const memoryMB = metrics.reduce((sum, m) => sum + m.memory.workingSetSize, 0) / 1024;
+    const cpu = metrics.reduce((sum, m) => sum + m.cpu.percentCPUUsage, 0);
+    return { memoryMB, cpu, tabs: all.filter((t) => t.owner === 'user').length, asleep: all.filter((t) => t.sleeping).length };
+  };
+  featurePages.working = () => ({
+    agents: agents.connectedAgents(),
+    tabs: [...tabs.all.values()].filter((t) => t.owner === 'agent').length,
+    recent: agents.log.slice(-3).reverse().map((e) => ({ agent: e.agent, text: `${e.tool} ${e.detail}`.trim().slice(0, 60) })),
+  });
+  featurePages.removeTile = (url) => {
+    const s = store.settings;
+    if (s.shortcuts.some((x) => x.url === url)) void applySettings({ shortcuts: s.shortcuts.filter((x) => x.url !== url) });
+    else if (plainHost(hostOf(url))) void applySettings({ hiddenSites: [...s.hiddenSites, plainHost(hostOf(url))] });
+  };
   const run = features.commands;
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
-        label: 'Keiro',
+        label: 'Keiroid',
         submenu: [
           { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: run['new-tab'] },
           { label: 'New private tab', accelerator: 'CmdOrCtrl+Shift+N', click: run['private-tab'] },
@@ -828,6 +1121,7 @@ async function start() {
           { label: 'Bookmark this page', accelerator: 'CmdOrCtrl+D', click: run.bookmark },
           { label: 'History', accelerator: 'CmdOrCtrl+H', click: run.history },
           { label: 'Bookmarks', accelerator: 'CmdOrCtrl+Shift+O', click: run.bookmarks },
+          { label: 'Sidebar', accelerator: 'CmdOrCtrl+Shift+B', click: run.sidebar },
           { label: 'Next tab', accelerator: 'Ctrl+Tab', click: () => tabs.cycle(1) },
           { label: 'Previous tab', accelerator: 'Ctrl+Shift+Tab', click: () => tabs.cycle(-1) },
           { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.active?.wc.reload() },
@@ -851,9 +1145,7 @@ async function start() {
             label: 'Save to KeiroLake', accelerator: 'CmdOrCtrl+Shift+S',
             click: async () => {
               try {
-                const tab = activeTab();
-                const page = await readPage(tab.wc, 'article');
-                await lake.save(store.settings.lakeUrl, store.secret('lakeKey'), store.settings.lakeKb, page.title, asContext(page));
+                await saveToLake();
                 toast('Saved to KeiroLake');
               } catch (error) {
                 toast(error instanceof Error ? error.message : 'Could not save', 'error');
@@ -873,31 +1165,51 @@ async function start() {
   );
 
   await ui.webContents.loadFile(path.join(SRC, 'ui', 'index.html'));
-  const firstUrl = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => /^(https?|keiro):/.test(a));
+  const firstUrl = launchTarget(process.argv.slice(app.isPackaged ? 1 : 2), fs.existsSync) || osOpened.shift();
   const restoring = store.settings.startup === 'restore' ? lastSession.tabs : [];
+  if (restoring.length) tabs.restoreGroups(lastSession.groups);
   restoring.forEach((state, i) => tabs.create(undefined, { restore: state, activate: !firstUrl && i === lastSession.active }));
   if (firstUrl || !restoring.length) tabs.create(firstUrl ?? NEW_TAB);
+  openFromOs = (url) => {
+    tabs.create(url);
+    if (background) setBackground(false, 'opened a link');
+    win.focus();
+  };
+  for (const url of osOpened.splice(0)) tabs.create(url);
   if (!store.settings.setupDone) openSettings('setup');
 
   shields.start([userSession, agentSession, privateSession]).catch((error) => console.error('Shields failed to load filter lists:', error));
   const sleepTimer = setInterval(() => {
-    if (store.settings.sleepAfterMin) tabs.sleepIdle(store.settings.sleepAfterMin * 60_000);
+    // Short on memory: sleep idle tabs after a minute instead of waiting for the setting.
+    const low = os.freemem() / os.totalmem() < LOW_MEMORY_SHARE;
+    if (store.settings.sleepAfterMin || low) tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000);
+    if (store.settings.closeAgentTabs) agents.closeFinished();
+    tabs.layout(false);
   }, 30_000);
   win.on('closed', () => clearInterval(sleepTimer));
   updater.setEnabled(store.settings.autoUpdate);
   if (store.settings.agentsEnabled) agents.start().catch((error) => console.error('Agent server failed to start:', error));
+  // Coding apps connected under the old name now point at a program that isn't there. Test runs have their own data
+  // folder and must never reach real configs.
+  if (app.isPackaged && (!process.env.KEIRO_DATA_DIR || process.env.KEIRO_CONNECT_HOME)) {
+    void connect.upgradeRenamed(bridge).then((apps) => {
+      if (apps.length) notices.show({ title: `${APP_NAME} is connected again`, body: `Updated ${apps.join(', ')}. Restart them to use it.`, sticky: true });
+    });
+  }
 
   app.on('second-instance', (_e, argv) => {
-    const url = argv.find((a) => /^https?:/.test(a));
+    const url = launchTarget(argv.slice(1), fs.existsSync);
     if (url) tabs.create(url);
-    // A second "--background" launch (an MCP app starting Keiro again) leaves it as it is.
-    if (argv.includes('--background') && !url) return;
+    // A second "--background" or "--agent-launch" (an MCP app starting Keiroid again) leaves it as it is.
+    if ((argv.includes('--background') || argv.includes('--headless') || argv.includes('--agent-launch')) && !url) return;
     if (background) setBackground(false, 'opened again (second launch)');
     if (win.isMinimized()) win.restore();
     win.focus();
   });
-  // Started by an MCP app or with --background: run without showing a window.
-  if (process.argv.includes('--background')) setBackground(true, 'started with --background');
+  // --headless (or --background): run without a window; pages still render and agents work as usual. Started by an
+  // agent's app: the user's agentLaunch setting decides.
+  if (process.argv.includes('--headless') || process.argv.includes('--background')) setBackground(true, 'started headless');
+  else if (process.argv.includes('--agent-launch') && store.settings.agentLaunch === 'tray') setBackground(true, 'started by an agent (stay in tray)');
   syncTray();
   win.on('closed', () => {
     void agents.stop();
@@ -921,12 +1233,12 @@ app.on('web-contents-created', (_e, wc) => {
 let reportCrash = null;
 process.on('uncaughtException', (error) => {
   console.error('Uncaught error in the main process:', error);
-  reportCrash?.('Something went wrong. Keiro kept running.');
+  reportCrash?.('Something went wrong. Keiroid kept running.');
 });
 process.on('unhandledRejection', (error) => console.error('Unhandled rejection in the main process:', error));
 
-app.whenReady().then(start).catch((error) => {
-  console.error('Keiro failed to start:', error);
+if (firstInstance) app.whenReady().then(start).catch((error) => {
+  console.error('Keiroid failed to start:', error);
   app.quit();
 });
 app.on('window-all-closed', () => app.quit());

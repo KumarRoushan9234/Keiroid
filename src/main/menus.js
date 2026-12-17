@@ -1,43 +1,35 @@
-// Menus drawn by Keiro instead of the OS, so they match the rest of the UI. One transparent view covers the window
-// while a menu is open (a click outside closes it) and is hidden the rest of the time. The tray menu stays native.
-import { WebContentsView } from 'electron';
+// Menus drawn by Keiroid instead of the OS, so they match the rest of the UI. They are drawn in the shared overlay view
+// (overlay.js), which covers the window while a menu is open so a click outside closes it. The tray menu stays native.
 import { toModel } from '../shared/menu.js';
 
 export class Menus {
   /**
    * @param {Electron.BaseWindow} win
-   * @param {{ page: string, preload: string, theme: () => Record<string, string>, focusUi: () => void }} options
+   * @param {import('./overlay.js').Overlay} overlay
+   * @param {{ theme: () => Record<string, string>, focusUi: () => void }} options
    */
-  constructor(win, options) {
+  constructor(win, overlay, options) {
     this.win = win;
+    this.overlay = overlay;
     this.options = options;
     /** @type {Map<number, () => unknown>} */
     this.runs = new Map();
     this.open = false;
     /** @type {Electron.WebContents | null} */
     this.returnTo = null;
-    this.view = new WebContentsView({
-      webPreferences: { preload: options.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false },
-    });
-    this.view.setBackgroundColor('#00000000');
-    this.view.setVisible(false);
-    this.view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    this.view.webContents.on('will-navigate', (e) => e.preventDefault());
-    void this.view.webContents.loadFile(options.page);
-    win.contentView.addChildView(this.view);
     win.on('resize', () => this.close());
     win.on('blur', () => this.close());
     // Something inside the window took focus while a menu is open (a page finishing a load, say): keep the keyboard on
     // the menu. Clicks elsewhere already land on this view and close it; leaving the window closes it too.
-    this.view.webContents.on('blur', () => {
+    overlay.wc.on('blur', () => {
       setTimeout(() => {
-        if (this.open && !this.wc.isDestroyed() && this.win.isFocused()) this.wc.focus();
+        if (this.open && !this.wc.isDestroyed()) this.wc.focus();
       }, 0);
     });
   }
 
   get wc() {
-    return this.view.webContents;
+    return this.overlay.wc;
   }
 
   /**
@@ -52,11 +44,9 @@ export class Menus {
     if (!model.length) return;
     this.runs = runs;
     this.returnTo = options.returnTo ?? null;
-    const { width, height } = this.win.getContentBounds();
-    this.view.setBounds({ x: 0, y: 0, width, height });
-    this.view.setVisible(true);
-    this.win.contentView.addChildView(this.view);
     this.open = true;
+    this.overlay.menuOpen = true;
+    this.overlay.layout();
     const point = { x: Math.round(Number(at.x) || 0), y: Math.round(Number(at.y) || 0), align: at.align === 'right' ? 'right' : 'left' };
     this.wc.send('menu', { model, at: point }, this.options.theme());
     this.wc.focus();
@@ -73,16 +63,12 @@ export class Menus {
     if (!this.open) return;
     this.open = false;
     this.runs = new Map();
-    this.view.setVisible(false);
+    this.overlay.menuOpen = false;
+    this.overlay.layout();
     if (!this.wc.isDestroyed()) this.wc.send('menu', null);
     const back = this.returnTo;
     this.returnTo = null;
     if (back && !back.isDestroyed()) back.focus();
     else this.options.focusUi();
-  }
-
-  /** Keep an open menu above tabs, which move to the top when shown. */
-  raise() {
-    if (this.open && !this.win.isDestroyed()) this.win.contentView.addChildView(this.view);
   }
 }

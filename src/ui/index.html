@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; font-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'" />
-    <title>Keiro</title>
+    <title>Keiroid</title>
     <link rel="stylesheet" href="ui.css" />
   </head>
   <body>
@@ -18,11 +18,13 @@
         <button id="reload" class="icon" title="Reload (Ctrl+R)"></button>
         <form id="address-form"><span id="engine-chip" hidden></span><input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address" /><button id="reader-btn" type="button" class="icon" title="Reader mode (Alt+R)" hidden></button><button id="key" type="button" class="icon" title="Fill password" hidden></button><button id="star" type="button" class="icon" title="Bookmark (Ctrl+D)" hidden></button><div id="suggest" hidden></div></form>
         <button id="update-btn" class="pill update" title="Restart to update" hidden>Update</button>
-        <button id="downloads-btn" class="pill" data-panel="downloads" title="Downloads (Ctrl+Shift+J)" hidden></button>
-        <button id="dev-btn" class="pill" data-panel="dev" title="Dev" hidden></button>
-        <button id="stats-btn" class="pill usage" data-panel="stats" title="Task manager (Shift+Esc)" hidden></button>
-        <button id="shields-btn" class="pill" data-panel="shields" title="Shields" hidden></button>
-        <button id="agents-btn" class="pill" data-panel="agents" title="Agents" hidden></button>
+        <div id="status" role="group" aria-label="Status">
+          <button id="shields-btn" class="pill" data-panel="shields" title="Shields" hidden></button>
+          <button id="agents-btn" class="pill" data-panel="agents" title="Agents" hidden></button>
+          <button id="dev-btn" class="pill" data-panel="dev" title="Developer (F12)" hidden></button>
+          <button id="downloads-btn" class="pill" data-panel="downloads" title="Downloads (Ctrl+Shift+J)" hidden></button>
+          <button id="stats-btn" class="pill usage" data-panel="stats" title="Task manager (Shift+Esc)" hidden></button>
+        </div>
         <button id="ask-btn" class="icon" data-panel="ask" title="Ask (Ctrl+J)" hidden></button>
         <button id="menu-btn" class="icon" title="Menu"></button>
       </nav>
@@ -31,6 +33,7 @@
       <div id="find-bar" hidden></div>
     </header>
     <div id="body">
+      <aside id="sidebar" hidden><div id="side-top"><button id="side-fold" class="icon" title="Fold sidebar (Ctrl+Shift+B)"></button></div></aside>
       <div id="content"></div>
       <aside id="panel" hidden></aside>
     </div>

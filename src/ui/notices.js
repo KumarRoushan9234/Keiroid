@@ -1,6 +1,6 @@
 // The notification stack. Main owns the list; this draws it, runs each notice's timer (paused while hovered)
 // and reports its height so main can size the view.
-// @ts-nocheck: runs in the sandboxed renderer with window.keiro from ui-preload.cjs.
+// @ts-nocheck: runs in the sandboxed renderer with window.keiroid from ui-preload.cjs.
 import { $, call, h } from './dom.js';
 
 const GLYPH = { info: 'info', success: 'check', error: 'warning', attention: 'hand' };
@@ -30,9 +30,12 @@ function card(n) {
   return el;
 }
 
+let appliedVars = new Set();
 function draw(list, vars) {
   const root = document.documentElement;
+  for (const key of appliedVars) if (!(key in (vars ?? {}))) root.style.removeProperty(`--${key}`);
   for (const [key, value] of Object.entries(vars ?? {})) root.style.setProperty(`--${key}`, value);
+  appliedVars = new Set(Object.keys(vars ?? {}));
   const ids = new Set(list.map((n) => n.id));
   for (const [id, entry] of shown) {
     if (ids.has(id)) continue;
@@ -67,4 +70,4 @@ stack.addEventListener('mouseleave', () => {
   for (const [id, entry] of shown) arm(id, entry);
 });
 new ResizeObserver(report).observe(stack);
-window.keiro.on('notices', draw);
+window.keiroid.on('notices', draw);

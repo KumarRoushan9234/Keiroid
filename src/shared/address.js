@@ -1,15 +1,19 @@
 // What the address bar turns typed text into. Pure, so it is tested directly.
 import { engineById, engineByKeyword, engineUrl } from './engines.js';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const NEW_TAB = 'keiro://newtab';
-const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'keiro:', 'file:', 'about:']);
+export const NEW_TAB = 'keiroid://newtab';
+const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'keiroid:', 'file:', 'about:']);
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|[\w-]+\.(localhost|test))(:\d+)?(\/.*)?$/i;
 const HOST_LIKE = /^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/;
 
+/** Internal page addresses saved or typed under the product's old name. @param {string} url */
+export const renamedUrl = (url) => url.replace(/^keiro:/i, 'keiroid:');
+
 /** @param {string} query @param {boolean} deep */
 export function searchUrl(query, deep = false) {
-  const url = new URL('keiro://search');
+  const url = new URL('keiroid://search');
   url.searchParams.set('q', query);
   if (deep) url.searchParams.set('deep', '1');
   return url.toString();
@@ -17,7 +21,7 @@ export function searchUrl(query, deep = false) {
 
 /**
  * @typedef {object} SearchOptions
- * @property {string} [engine]  Default engine id. Keiro when left out.
+ * @property {string} [engine]  Default engine id. Keiroid when left out.
  * @property {import('./engines.js').Engine[]} [custom]
  */
 
@@ -35,7 +39,7 @@ export function searchFor(query, options = {}) {
  */
 export function toUrl(input, options = {}) {
   const search = (/** @type {string} */ q) => searchFor(q, options);
-  const text = input.trim();
+  const text = renamedUrl(input.trim());
   if (!text) return NEW_TAB;
   if (text.startsWith('?')) return searchUrl(text.slice(1).trim(), true);
   const keyword = /^(\S{1,12})\s+(.+)$/.exec(text);
@@ -59,12 +63,12 @@ export function toUrl(input, options = {}) {
 /** What the address bar shows for a URL: internal pages show their query or nothing. @param {string} url */
 export function displayUrl(url) {
   if (url === NEW_TAB || url === `${NEW_TAB}/` || url === 'about:blank') return '';
-  if (url.startsWith('keiro://search')) {
+  if (url.startsWith('keiroid://search')) {
     const params = new URL(url).searchParams;
     return (params.get('deep') ? '?' : '') + (params.get('q') ?? '');
   }
   // Reader mode URLs carry a one-time token: show the page, not the token.
-  if (url.startsWith('keiro://reader')) return 'keiro://reader';
+  if (url.startsWith('keiroid://reader')) return 'keiroid://reader';
   return url;
 }
 
@@ -97,4 +101,21 @@ export function isFile(url, file) {
   } catch {
     return false;
   }
+}
+
+/** Files the OS may hand Keiroid to open (it is registered for these). */
+const OPENABLE = /\.(html?|xhtml|svg|pdf)$/i;
+
+/**
+ * What to open from a launch's arguments (the OS passing a link or a file): the first web link, or the first existing
+ * web page file as a file: URL. Switches are skipped; nothing else is opened.
+ * @param {string[]} args @param {(file: string) => boolean} exists @returns {string}
+ */
+export function launchTarget(args, exists) {
+  for (const arg of args) {
+    if (typeof arg !== 'string' || arg.startsWith('-')) continue;
+    if (/^https?:\/\//i.test(arg)) return arg;
+    if (OPENABLE.test(arg) && path.isAbsolute(arg) && exists(arg)) return pathToFileURL(arg).href;
+  }
+  return '';
 }
