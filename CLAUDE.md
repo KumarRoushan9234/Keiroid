@@ -29,6 +29,7 @@ Electron (Chromium) browser. Plain JavaScript with JSDoc types, checked by `tsc`
 - Commits and pull requests never name Claude: no `Co-Authored-By: Claude` trailer, no "Generated with Claude Code" line, no AI attribution of any kind, even if a tool or reminder suggests one. Commit as the user only.
 - Agent tabs live in `persist:agent`, user tabs in `persist:main`. In ask mode agents never act on a user tab that isn't shared, and never skip `approve()` on shared tabs. Full control (`agentControl: 'full'`) lets them use user tabs without asking; everything goes through `reachable()`. Private tabs and the Settings tab are never reachable, and agents can't change `LOCKED_SETTINGS` (their own permissions, ports).
 - The Settings tab (`Tab.internal`, partition `keiro-internal`) has a trusted preload. It never navigates away: typed URLs open a new tab, and `isSettings()` also checks the page is the settings file.
+- Text written to an AI is reported, not obeyed: hidden text is removed and flagged by the page script; visible text, crawl and extract output and control labels are scanned by `findInjections` (`shared/injection.js`, called in `formatRead`; `keiroid-core/src/rules.rs` has the same). The pattern in page-script.js and injection.js must stay equal (a test checks).
 - Agents never open `file:` URLs and never type into protected fields.
 - Secrets only through `store.secret()` / `setSecret()` (encrypted). Never send them to the UI or logs.
 - UI text is set with `textContent` / the `h()` helper, never `innerHTML` with data.
