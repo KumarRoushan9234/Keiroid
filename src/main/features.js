@@ -1,0 +1,278 @@
+// Everyday browsing features wired to the UI: downloads, find in page, the tab menu, private tabs, reader mode,
+// the new tab background, and the commands shared by keyboard shortcuts and the command palette.
+import { app, dialog, shell } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { NEW_TAB } from '../shared/address.js';
+import { IMAGE_TYPES, MAX_IMAGE_BYTES } from '../shared/backgrounds.js';
+import { Downloads } from '../shared/downloads.js';
+import { readPage } from './reader.js';
+
+/** Files that can run code when opened: ask before opening them. */
+const RISKY = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|jar|reg|cpl|dll|sh|command|app|dmg|pkg|deb|rpm|appimage)$/i;
+const MAX_ARTICLES = 20;
+const KEIRO_LINKS = [
+  ['KeiroLabs', 'https://keirolabs.cloud'],
+  ['Docs', 'https://keirolabs.cloud/docs'],
+  ['Dashboard', 'https://keirolabs.cloud/dashboard'],
+  ['API keys', 'https://keirolabs.cloud/dashboard/keys'],
+  ['Keiro on GitHub', 'https://github.com/KumarRoushan9234/keirol-br'],
+];
+
+/**
+ * @typedef {object} FeatureContext
+ * @property {Electron.BaseWindow} win
+ * @property {Electron.WebContentsView} ui
+ * @property {import('./tabs.js').Tabs} tabs
+ * @property {import('./store.js').Store} store
+ * @property {{ user: Electron.Session, private: Electron.Session, agent: Electron.Session }} sessions
+ * @property {(channel: string, fn: (...args: any[]) => unknown) => void} handle
+ * @property {() => void} push
+ * @property {(message: string, kind?: import('../shared/notices.js').NoticeKind) => void} toast
+ * @property {(options: import('./notices.js').NoticeOptions) => number} notify
+ * @property {(items: import('../shared/menu.js').MenuItem[], at: { x: number, y: number, align?: 'left' | 'right' }) => void} menu
+ * @property {(name: string) => void} togglePanel
+ * @property {() => void} focusAddress
+ * @property {() => void} reopenClosed
+ * @property {() => boolean} agentsRunning
+ * @property {() => void} stopAgents
+ * @property {() => boolean} toggleBookmark
+ * @property {(section?: string) => void} openSettings
+ */
+
+/** @param {FeatureContext} ctx */
+export function registerFeatures(ctx) {
+  const { win, ui, tabs, store, handle, push, toast, notify } = ctx;
+  const userData = app.getPath('userData');
+  const num = (/** @type {unknown} */ v) => {
+    if (typeof v !== 'number' || !Number.isInteger(v)) throw new Error('Bad id');
+    return v;
+  };
+  /** A menu point from the UI. @param {any} p @returns {{ x: number, y: number, align: 'left' | 'right' }} */
+  const at = (p) => ({ x: Math.max(0, Math.round(Number(p?.x) || 0)), y: Math.max(0, Math.round(Number(p?.y) || 0)), align: p?.align === 'right' ? 'right' : 'left' });
+
+  // ---------- downloads ----------
+  const downloads = new Downloads({
+    file: path.join(userData, 'downloads.json'),
+    folder: () => process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'),
+    ask: () => store.settings.askWhereToSave,
+    choose: (suggested) => dialog.showSaveDialogSync(win, { defaultPath: suggested }),
+  });
+  downloads.attach(ctx.sessions.user, 'user');
+  downloads.attach(ctx.sessions.private, 'private');
+  downloads.attach(ctx.sessions.agent, 'agent');
+  downloads.on('change', push);
+  // One notice per file: "Downloading" turns into "Downloaded" with buttons, in place.
+  downloads.on('started', (entry) => notify({ body: entry.name, title: 'Downloading', key: `download:${entry.id}` }));
+  downloads.on('done', (entry) => notify({ body: entry.name, title: 'Downloaded', kind: 'success', key: `download:${entry.id}`,
+    actions: [{ label: 'Open', run: () => openDownload(entry.id).catch((e) => toast(e.message, 'error')) }, { label: 'Show in folder', run: () => shell.showItemInFolder(entry.file) }] }));
+  const finished = (/** @type {unknown} */ id) => {
+    const entry = downloads.get(num(id));
+    if (!entry || entry.state !== 'completed' || !fs.existsSync(entry.file)) throw new Error('That file is gone');
+    return entry;
+  };
+  handle('downloads:list', () => downloads.list());
+  const openDownload = async (/** @type {unknown} */ id) => {
+    const entry = finished(id);
+    if (RISKY.test(entry.file)) {
+      const { response } = await dialog.showMessageBox(/** @type {any} */ (win), {
+        type: 'warning', buttons: ['Open', 'Cancel'], defaultId: 1, cancelId: 1,
+        message: `Open ${entry.name}?`, detail: `This kind of file can run programs on your computer. It came from ${hostLabel(entry.url)}.`,
+      });
+      if (response !== 0) return;
+    }
+    const error = await shell.openPath(entry.file);
+    if (error) throw new Error(error);
+  };
+  handle('downloads:open', openDownload);
+  handle('downloads:show', (id) => shell.showItemInFolder(finished(id).file));
+  handle('downloads:cancel', (id) => downloads.cancel(num(id)));
+  handle('downloads:pause', (id) => downloads.togglePause(num(id)));
+  handle('downloads:remove', (id) => downloads.remove(num(id)));
+  handle('downloads:clear', () => downloads.clear());
+
+  // ---------- find in page ----------
+  tabs.on('found', (/** @type {import('./tabs.js').Tab} */ tab, /** @type {Electron.Result} */ result) => {
+    if (tab.id === tabs.activeId && result.finalUpdate) ui.webContents.send('find-result', { active: result.activeMatchOrdinal, total: result.matches });
+  });
+  handle('find:query', (text, forward, next) => {
+    const tab = tabs.active;
+    if (tab && typeof text === 'string' && text.length <= 500) tabs.find(tab, text, forward !== false, Boolean(next));
+  });
+  handle('find:stop', () => tabs.active?.wc.stopFindInPage('clearSelection'));
+  const openFind = () => {
+    ui.webContents.focus();
+    ui.webContents.send('find-open');
+  };
+
+  // ---------- tabs: private, pin, mute, the tab menu ----------
+  const newPrivateTab = () => {
+    tabs.create(NEW_TAB, { incognito: true });
+    ctx.focusAddress();
+  };
+  handle('tab:private', newPrivateTab);
+  handle('tab:mute', (id) => {
+    const tab = tabs.get(num(id));
+    if (tab) tabs.toggleMute(tab);
+  });
+  handle('tab:menu', (id, point) => {
+    const tab = tabs.get(num(id));
+    if (!tab) return;
+    const others = [...tabs.all.values()].filter((t) => t !== tab && t.owner === tab.owner && !t.pinned);
+    /** @type {import('../shared/menu.js').MenuItem[]} */
+    const items = [
+      { label: 'Reload', icon: 'reload', click: () => tab.wc.reload() },
+      { label: 'Duplicate', icon: 'copy', click: () => tabs.duplicate(tab) },
+      ...(tab.owner === 'user' ? [{ label: tab.pinned ? 'Unpin' : 'Pin', icon: 'pin', click: () => tabs.togglePin(tab) }] : []),
+      { label: tab.wc.isAudioMuted() ? 'Unmute site' : 'Mute site', icon: tab.wc.isAudioMuted() ? 'speaker' : 'muted', click: () => tabs.toggleMute(tab) },
+      ...(tab.owner === 'user' && !tab.private && !tab.internal ? [{ label: tab.shared ? 'Stop sharing with agents' : 'Share with agents', icon: 'agent', click: () => { tab.shared = !tab.shared; push(); } }] : []),
+      { type: 'separator' },
+      { label: 'Close', icon: 'x', accelerator: 'CmdOrCtrl+W', click: () => tabs.close(tab.id) },
+      { label: 'Close other tabs', enabled: others.length > 0, click: () => others.forEach((t) => tabs.close(t.id)) },
+      { label: 'Reopen closed tab', icon: 'history', accelerator: 'CmdOrCtrl+Shift+T', click: ctx.reopenClosed },
+    ];
+    ctx.menu(items, at(point));
+  });
+
+  // ---------- reader mode ----------
+  /** Articles pulled out for reader mode, by one-time token. Newest last; old ones fall off. @type {Map<string, { title: string, url: string, markdown: string }>} */
+  const articles = new Map();
+  const openReader = async () => {
+    const tab = tabs.active;
+    if (!tab || !/^https?:/.test(tab.wc.getURL())) return toast('Reader mode works on web pages');
+    try {
+      const page = await readPage(tab.wc, 'article');
+      if (page.markdown.trim().length < 200) return toast('No article on this page');
+      const token = randomBytes(12).toString('hex');
+      articles.set(token, { title: page.title, url: page.url, markdown: page.markdown.slice(0, 500_000) });
+      while (articles.size > MAX_ARTICLES) articles.delete(/** @type {string} */ (articles.keys().next().value));
+      await tab.wc.loadURL(`keiro://reader?t=${token}`);
+    } catch {
+      toast('This page can’t be shown in reader mode', 'error');
+    }
+  };
+  handle('reader:open', openReader);
+  tabs.pageMenu = (tab, params) => (tab.owner === 'user' && /^https?:/.test(params.pageURL) && !params.isEditable ? [{ label: 'Reader mode', icon: 'book', click: () => void openReader() }] : []);
+
+  // ---------- new tab background ----------
+  const backgroundFile = () => {
+    for (const ext of Object.keys(IMAGE_TYPES)) {
+      const file = path.join(userData, `background${ext}`);
+      if (fs.existsSync(file)) return { file, type: IMAGE_TYPES[ext] };
+    }
+    return null;
+  };
+  handle('background:pick', async () => {
+    const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Background image', properties: ['openFile'], filters: [{ name: 'Images', extensions: Object.keys(IMAGE_TYPES).map((e) => e.slice(1)) }] });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return false;
+    const ext = path.extname(file).toLowerCase();
+    if (!IMAGE_TYPES[ext]) throw new Error('Pick a PNG, JPEG, WebP or GIF image');
+    if (fs.statSync(file).size > MAX_IMAGE_BYTES) throw new Error('That image is over 15 MB');
+    for (const old of Object.keys(IMAGE_TYPES)) fs.rmSync(path.join(userData, `background${old}`), { force: true });
+    fs.copyFileSync(file, path.join(userData, `background${ext}`));
+    store.update({ background: 'image' });
+    reloadKeiroPages();
+    push();
+    return true;
+  });
+  const reloadKeiroPages = () => {
+    for (const tab of tabs.all.values()) if (tab.wc.getURL().startsWith('keiro://newtab')) tab.wc.reload();
+  };
+
+  // ---------- commands: shortcuts and the command palette ----------
+  const zoom = (/** @type {number} */ step) => {
+    const wc = tabs.active?.wc;
+    if (wc) wc.setZoomLevel(step === 0 ? 0 : wc.getZoomLevel() + step);
+  };
+  /** @type {Record<string, () => unknown>} */
+  const commands = {
+    'new-tab': () => { tabs.create(NEW_TAB); ctx.focusAddress(); },
+    'private-tab': newPrivateTab,
+    'reopen-tab': ctx.reopenClosed,
+    'close-tab': () => tabs.activeId !== null && tabs.close(tabs.activeId),
+    'duplicate-tab': () => tabs.active && tabs.duplicate(tabs.active),
+    'pin-tab': () => tabs.active && tabs.togglePin(tabs.active),
+    'mute-tab': () => tabs.active && tabs.toggleMute(tabs.active),
+    bookmark: () => toast(ctx.toggleBookmark() ? 'Bookmarked' : 'Bookmark removed'),
+    history: () => tabs.create('keiro://history'),
+    bookmarks: () => tabs.create('keiro://bookmarks'),
+    downloads: () => ctx.togglePanel('downloads'),
+    find: openFind,
+    print: () => tabs.active?.wc.print(),
+    reader: () => void openReader(),
+    fullscreen: () => win.setFullScreen(!win.isFullScreen()),
+    'zoom-in': () => zoom(0.5),
+    'zoom-out': () => zoom(-0.5),
+    'zoom-reset': () => zoom(0),
+    devtools: () => {
+      const tab = tabs.active;
+      if (!tab) return;
+      tabs.inspect(tab);
+    },
+    ask: () => ctx.togglePanel('ask'),
+    shields: () => ctx.togglePanel('shields'),
+    agents: () => ctx.togglePanel('agents'),
+    settings: () => ctx.openSettings(),
+    'task-manager': () => ctx.togglePanel('stats'),
+    palette: () => { ui.webContents.focus(); ui.webContents.send('palette'); },
+  };
+  // The toolbar's one menu button: everything that used to be its own button, plus the common commands.
+  handle('menu:main', (point) => {
+    /** @param {string} label @param {string} name @param {string} icon @param {string} [accelerator] */
+    const item = (label, name, icon, accelerator = '') => ({ label, icon, accelerator, click: commands[name] });
+    const tab = tabs.active;
+    const web = Boolean(tab && /^https?:/.test(tab.wc.getURL()));
+    /** @type {import('../shared/menu.js').MenuItem[]} */
+    const items = [
+      item('New tab', 'new-tab', 'plus', 'CmdOrCtrl+T'),
+      item('New private tab', 'private-tab', 'mask', 'CmdOrCtrl+Shift+N'),
+      item('Reopen closed tab', 'reopen-tab', 'history', 'CmdOrCtrl+Shift+T'),
+      { type: 'separator' },
+      item('History', 'history', 'history', 'CmdOrCtrl+H'),
+      item('Bookmarks', 'bookmarks', 'bookmark', 'CmdOrCtrl+Shift+O'),
+      item('Downloads', 'downloads', 'download', 'CmdOrCtrl+Shift+J'),
+      { type: 'separator' },
+      item('Ask', 'ask', 'ask', 'CmdOrCtrl+J'),
+      item('Agents', 'agents', 'agent'),
+      ...(ctx.agentsRunning() ? [{ label: 'Stop agents', icon: 'stop', danger: true, click: ctx.stopAgents }] : []),
+      item('Shields', 'shields', 'shield'),
+      item('Task manager', 'task-manager', 'gauge', 'Shift+Escape'),
+      { type: 'separator' },
+      { ...item('Find in page', 'find', 'search', 'CmdOrCtrl+F'), enabled: web },
+      { ...item('Reader mode', 'reader', 'book', 'Alt+R'), enabled: web },
+      { ...item('Print', 'print', 'print', 'CmdOrCtrl+P'), enabled: web },
+      { label: 'Zoom', icon: 'zoomIn', submenu: [item('Zoom in', 'zoom-in', 'zoomIn', 'CmdOrCtrl+='), item('Zoom out', 'zoom-out', 'zoomOut', 'CmdOrCtrl+-'), item('Actual size', 'zoom-reset', 'search', 'CmdOrCtrl+0')] },
+      item('Full screen', 'fullscreen', 'fullscreen', 'F11'),
+      { ...item('Developer tools', 'devtools', 'code', 'F12'), enabled: Boolean(tab) },
+      item('Command palette', 'palette', 'keyboard', 'CmdOrCtrl+K'),
+      { type: 'separator' },
+      { label: 'KeiroLabs', icon: 'heart', submenu: KEIRO_LINKS.map(([label, url]) => ({ label, icon: 'external', click: () => tabs.create(url) })) },
+      item('Settings', 'settings', 'settings', 'CmdOrCtrl+,'),
+    ];
+    ctx.menu(items, at(point));
+  });
+
+  handle('command', (name) => {
+    if (typeof name !== 'string' || !Object.hasOwn(commands, name)) throw new Error('Unknown command');
+    return commands[name]();
+  });
+
+  return {
+    downloads,
+    commands,
+    /** keiro:// page hooks for the user's own sessions. */
+    pages: { article: (/** @type {string} */ token) => articles.get(token), background: () => store.settings.background, backgroundImage: backgroundFile },
+    reloadKeiroPages,
+  };
+}
+
+/** @param {string} url */
+function hostLabel(url) {
+  try {
+    return new URL(url).host || 'this computer';
+  } catch {
+    return 'an unknown site';
+  }
+}

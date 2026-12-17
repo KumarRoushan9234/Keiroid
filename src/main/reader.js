@@ -1,0 +1,56 @@
+// Calls into page-script.js inside a page's isolated world (world 1077), loading it on first use per document.
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WORLD_ID = 1077;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+
+/** @type {string | undefined} */
+let libraryCode;
+function library() {
+  libraryCode ??= [
+    fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8'),
+    fs.readFileSync(require.resolve('turndown/lib/turndown.browser.umd.js'), 'utf8'),
+    fs.readFileSync(path.join(here, '..', 'page', 'page-script.js'), 'utf8'),
+  ].join(';\n');
+  return libraryCode;
+}
+
+/**
+ * Call window.__keiro[method](...args) in the page. Arguments are JSON, never pasted as code.
+ * @param {Electron.WebContents} wc
+ * @param {'read' | 'target' | 'focus' | 'choose' | 'scroll' | 'activeIsProtected' | 'pick'} method
+ * @param {unknown[]} args
+ * @returns {Promise<any>}
+ */
+export async function pageCall(wc, method, ...args) {
+  // A tab that never committed a page (a link that was a download, say) would make the script below wait forever.
+  if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file download: agents can’t download files.');
+  const loaded = await wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: 'typeof window.__keiro === "object"' }]);
+  if (!loaded) await wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: library() }]);
+  const call = `window.__keiro[${JSON.stringify(method)}](...${JSON.stringify(args)})`;
+  return wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: call }]);
+}
+
+/**
+ * @typedef {object} PageRead
+ * @property {string} title
+ * @property {string} url
+ * @property {string} markdown
+ * @property {string[]} elements
+ * @property {string[]} warnings
+ * @property {number} hiddenCount
+ */
+
+/** @param {Electron.WebContents} wc @param {'auto' | 'article' | 'full'} mode @returns {Promise<PageRead>} */
+export function readPage(wc, mode = 'auto') {
+  return pageCall(wc, 'read', mode);
+}
+
+/** The page as LLM context: a source line, then markdown. @param {PageRead} page */
+export function asContext(page) {
+  return `# ${page.title || page.url}\nSource: ${page.url}\n\n${page.markdown}`;
+}

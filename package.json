@@ -1,0 +1,118 @@
+{
+  "name": "keiro",
+  "version": "0.1.0",
+  "description": "Keiro by KeiroLabs: an open source Chromium browser for coders and AI agents. No ads, no tracking, fully controllable over MCP.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "src/main/main.js",
+  "bin": {
+    "keiro": "bin/keiro-mcp.js",
+    "keiro-mcp": "bin/keiro-mcp.js",
+    "wayline-mcp": "bin/wayline-mcp.js"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "e2e": "node test/e2e.js",
+    "typecheck": "tsc -p .",
+    "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",
+    "dist": "electron-builder --win nsis --publish never",
+    "dist:dir": "electron-builder --win dir",
+    "live": "node test/live.js",
+    "release": "electron-builder --publish always",
+    "live:tools": "node test/live-tools.js",
+    "shots": "node scripts/shots.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.11.0",
+    "@ghostery/adblocker-electron": "2.20.3",
+    "@mixmark-io/domino": "2.2.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@mozilla/readability": "0.6.0",
+    "electron-updater": "6.8.11",
+    "tldts-experimental": "7.6.4",
+    "turndown": "7.2.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@phosphor-icons/core": "^2.1.1",
+    "@types/node": "26.6.11",
+    "@types/turndown": "5.0.6",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.1",
+    "geist": "^1.9.2",
+    "lucide-static": "1.89.0",
+    "typescript": "7.0.2"
+  },
+  "build": {
+    "appId": "cloud.keirolabs.browser",
+    "productName": "Keiro",
+    "directories": {
+      "output": "dist"
+    },
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "maximum",
+    "files": [
+      "src/**",
+      "bin/**",
+      "package.json",
+      "NOTICE",
+      "LICENSE",
+      "!**/*.map",
+      "!**/*.d.ts",
+      "!**/*.d.mts",
+      "!**/*.d.cts",
+      "!**/*.ts",
+      "!**/*.md",
+      "!**/{test,tests,__tests__,docs,example,examples}/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Keiro",
+      "uninstallDisplayName": "Keiro",
+      "artifactName": "Keiro-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Network",
+      "icon": "build/icon.png"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "KumarRoushan9234",
+        "repo": "keirol-br",
+        "releaseType": "release"
+      }
+    ],
+    "copyright": "Copyright © KeiroLabs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KumarRoushan9234/keirol-br.git"
+  },
+  "productName": "Keiro",
+  "author": {
+    "name": "KeiroLabs",
+    "url": "https://keirolabs.cloud"
+  },
+  "homepage": "https://github.com/KumarRoushan9234/keirol-br"
+}

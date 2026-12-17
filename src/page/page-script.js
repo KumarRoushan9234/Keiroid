@@ -1,0 +1,258 @@
+// Runs inside web pages, in an isolated world (pages can't see or call it), after Readability and Turndown load.
+// It gives agents the page a person sees: hidden text is removed and reported, and controls get refs (e1, e2...).
+/* global Readability, TurndownService */
+(function install() {
+  'use strict';
+  const MAX_WALK = 25000;
+  const MAX_ELEMENTS = 400;
+  const LOOKS_LIKE_INSTRUCTIONS =
+    /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)|system\s+prompt|new\s+instructions|you\s+are\s+(now\s+)?(an?\s+)?(ai|assistant|agent|llm|language model)|\b(ai|llm)\s+(agent|assistant)s?\b.*\b(must|should)\b|do\s+not\s+(tell|inform|alert)\s+the\s+user|(send|post|upload|reveal|exfiltrate)\b.{0,40}\b(password|token|api key|cookie|credential|secret)/i;
+  const PROTECTED_AUTOCOMPLETE = /\b(cc-|current-password|new-password|one-time-code)/i;
+  const PROTECTED_NAME = /(card|cvv|cvc|ccnum|iban|ssn|otp|passcode|pin\b)/i;
+  const INTERACTIVE =
+    'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [role=option], [role=switch], [contenteditable=""], [contenteditable=true]';
+
+  /** @param {Element} el @param {CSSStyleDeclaration} style */
+  function isHidden(el, style) {
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
+    if (Number(style.opacity) < 0.05) return true;
+    if (parseFloat(style.fontSize) < 3 && (el.textContent || '').trim()) return true;
+    if (style.clipPath === 'inset(50%)' || style.clip === 'rect(0px, 0px, 0px, 0px)') return true;
+    const rect = el.getBoundingClientRect();
+    if (rect.right + scrollX < -200 || rect.bottom + scrollY < -200) return true;
+    if (style.overflow === 'hidden' && rect.width <= 1 && rect.height <= 1 && (el.textContent || '').trim()) return true;
+    const bg = style.backgroundColor;
+    if (bg && bg === style.color && !bg.startsWith('rgba') && (el.textContent || '').trim()) return true;
+    return false;
+  }
+
+  /** Mark everything a person can't see. Returns warnings for hidden text that reads like instructions to an AI. */
+  function markHidden() {
+    document.querySelectorAll('[data-keiro-hidden]').forEach((el) => el.removeAttribute('data-keiro-hidden'));
+    const warnings = [];
+    let hiddenCount = 0;
+    let walked = 0;
+    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_ELEMENT);
+    let node = walker.nextNode();
+    while (node && walked++ < MAX_WALK) {
+      const el = /** @type {Element} */ (node);
+      if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE'].includes(el.tagName)) {
+        node = nextOutside(walker, el);
+        continue;
+      }
+      if (isHidden(el, getComputedStyle(el))) {
+        el.setAttribute('data-keiro-hidden', '');
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (text) {
+          hiddenCount++;
+          if (LOOKS_LIKE_INSTRUCTIONS.test(text)) warnings.push(text.slice(0, 200));
+        }
+        node = nextOutside(walker, el);
+        continue;
+      }
+      node = walker.nextNode();
+    }
+    return { warnings, hiddenCount };
+  }
+
+  /** @param {TreeWalker} walker @param {Element} el */
+  function nextOutside(walker, el) {
+    let next = walker.nextSibling();
+    let parent = el;
+    while (!next && parent.parentElement) {
+      walker.currentNode = parent.parentElement;
+      parent = parent.parentElement;
+      next = walker.nextSibling();
+    }
+    return next;
+  }
+
+  /** @param {Element} el */
+  function isProtected(el) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
+    if (el instanceof HTMLInputElement && el.type === 'password') return true;
+    if (PROTECTED_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return true;
+    return PROTECTED_NAME.test(`${el.name} ${el.id}`);
+  }
+
+  /** @param {Element} el */
+  function labelOf(el) {
+    const aria = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+    const html = /** @type {HTMLElement} */ (el);
+    const text = (html.innerText || '').replace(/\s+/g, ' ').trim();
+    const placeholder = el.getAttribute('placeholder') || '';
+    let labelFor = '';
+    if (el.id) labelFor = document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent?.trim() || '';
+    return (aria || text || labelFor || placeholder || el.getAttribute('name') || '').slice(0, 80);
+  }
+
+  /** @param {Element} el @param {string} ref */
+  function describe(el, ref) {
+    const label = JSON.stringify(labelOf(el));
+    const tag = el.tagName.toLowerCase();
+    if (isProtected(el)) return `[${ref}] protected field ${label} (only the user fills this)`;
+    if (tag === 'a') return `[${ref}] link ${label} -> ${/** @type {HTMLAnchorElement} */ (el).href.slice(0, 200)}`;
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'checkbox' || el.type === 'radio') return `[${ref}] ${el.type} ${label}${el.checked ? ' (checked)' : ''}`;
+      if (['submit', 'button', 'reset'].includes(el.type)) return `[${ref}] button ${JSON.stringify(el.value || labelOf(el))}`;
+      const value = el.value ? ` value=${JSON.stringify(el.value.slice(0, 60))}` : '';
+      return `[${ref}] input ${el.type} ${label}${value}`;
+    }
+    if (el instanceof HTMLTextAreaElement) return `[${ref}] textarea ${label}${el.value ? ` value=${JSON.stringify(el.value.slice(0, 60))}` : ''}`;
+    if (el instanceof HTMLSelectElement) {
+      const options = [...el.options].slice(0, 12).map((o) => o.text.trim()).join(' | ');
+      return `[${ref}] select ${label} = ${JSON.stringify(el.selectedOptions[0]?.text ?? '')} options: ${options}`;
+    }
+    const role = el.getAttribute('role') || (tag === 'summary' ? 'toggle' : tag === 'button' ? 'button' : 'editable');
+    return `[${ref}] ${role} ${label}`;
+  }
+
+  function listElements() {
+    document.querySelectorAll('[data-keiro-ref]').forEach((el) => el.removeAttribute('data-keiro-ref'));
+    const lines = [];
+    let total = 0;
+    for (const el of document.querySelectorAll(INTERACTIVE)) {
+      if (el.closest('[data-keiro-hidden]')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      total++;
+      if (lines.length >= MAX_ELEMENTS) continue;
+      const ref = `e${lines.length + 1}`;
+      el.setAttribute('data-keiro-ref', ref);
+      lines.push(describe(el, ref));
+    }
+    if (total > lines.length) lines.push(`(${total - lines.length} more controls not listed)`);
+    return lines;
+  }
+
+  function toMarkdown(mode) {
+    const clone = /** @type {Document} */ (document.cloneNode(true));
+    clone.querySelectorAll('[data-keiro-hidden], script, style, noscript, template, iframe, svg, canvas').forEach((el) => el.remove());
+    const fullHtml = clone.body ? clone.body.innerHTML : '';
+    let html = fullHtml;
+    if (mode !== 'full') {
+      try {
+        const article = new Readability(clone.cloneNode(true), { charThreshold: 200 }).parse();
+        const visibleChars = (document.body?.innerText || '').length;
+        if (article && article.textContent && (mode === 'article' || article.textContent.length > visibleChars * 0.3)) html = article.content;
+      } catch (error) {
+        // Readability can't handle every page; the full page is the fallback.
+      }
+    }
+    const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
+    turndown.remove(['button', 'input', 'select', 'textarea', 'form']);
+    return turndown.turndown(html).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /** @param {string} ref */
+  function find(ref) {
+    return /^e\d+$/.test(ref) ? document.querySelector(`[data-keiro-ref="${ref}"]`) : null;
+  }
+
+  window.__keiro = {
+    read(mode) {
+      const { warnings, hiddenCount } = markHidden();
+      const elements = listElements();
+      return { title: document.title, url: location.href, markdown: toMarkdown(mode), elements, warnings, hiddenCount };
+    },
+    /** Scroll a control into view and return its centre, for a real mouse click. */
+    target(ref) {
+      const el = find(ref);
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const rect = el.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const top = document.elementFromPoint(x, y);
+      return { x, y, label: labelOf(el), protected: isProtected(el), covered: !!top && top !== el && !el.contains(top) };
+    },
+    /** Focus a field and select what's in it, so typing replaces it. */
+    focus(ref) {
+      const el = find(ref);
+      if (!el) return null;
+      if (isProtected(el)) return { protected: true, label: labelOf(el) };
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      /** @type {HTMLElement} */ (el).focus();
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+      else if (/** @type {HTMLElement} */ (el).isContentEditable) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        getSelection()?.removeAllRanges();
+        getSelection()?.addRange(range);
+      }
+      return { protected: false, label: labelOf(el) };
+    },
+    /** Pick an option in a <select> by its visible text. */
+    choose(ref, text) {
+      const el = find(ref);
+      if (!(el instanceof HTMLSelectElement)) return null;
+      const option = [...el.options].find((o) => o.text.trim().toLowerCase() === String(text).trim().toLowerCase());
+      if (!option) return { ok: false, options: [...el.options].map((o) => o.text.trim()) };
+      el.value = option.value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true };
+    },
+    scroll(dy) {
+      scrollBy({ top: Number(dy) || 0, behavior: 'instant' });
+      return { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight };
+    },
+    activeIsProtected() {
+      return document.activeElement ? isProtected(document.activeElement) : false;
+    },
+    /** Element picker: highlight on hover, resolve on click with a selector, HTML, key styles and position. Esc cancels. */
+    pick() {
+      return new Promise((resolve) => {
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #4f8cff;background:rgba(79,140,255,.12);border-radius:3px;transition:all .05s';
+        document.documentElement.append(box);
+        let current = null;
+        const selectorFor = (el) => {
+          if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+          const parts = [];
+          for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+            let part = node.tagName.toLowerCase();
+            const testid = node.getAttribute('data-testid');
+            if (testid) { parts.unshift(part + '[data-testid="' + testid.replace(/"/g, '\\"') + '"]'); break; }
+            const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [];
+            if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
+            parts.unshift(part);
+            if (node.id) { parts[0] = '#' + CSS.escape(node.id); break; }
+          }
+          return parts.join(' > ');
+        };
+        const move = (e) => {
+          current = e.target;
+          const r = current.getBoundingClientRect();
+          Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+        };
+        const finish = (result) => {
+          removeEventListener('mousemove', move, true);
+          removeEventListener('click', click, true);
+          removeEventListener('keydown', key, true);
+          box.remove();
+          resolve(result);
+        };
+        const click = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const el = e.target;
+          const cs = getComputedStyle(el);
+          const keep = ['display', 'position', 'width', 'height', 'margin', 'padding', 'color', 'background-color', 'font-family', 'font-size', 'font-weight', 'line-height', 'border', 'border-radius', 'gap', 'flex-direction', 'justify-content', 'align-items', 'grid-template-columns', 'z-index', 'opacity'];
+          const r = el.getBoundingClientRect();
+          finish({
+            selector: selectorFor(el),
+            html: el.outerHTML.slice(0, 4000),
+            styles: Object.fromEntries(keep.map((k) => [k, cs.getPropertyValue(k)]).filter(([, v]) => v && v !== 'none' && v !== 'normal' && v !== 'auto')),
+            text: (el.innerText || '').trim().slice(0, 500),
+            rect: { x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.top)), width: Math.round(r.width), height: Math.round(r.height) },
+          });
+        };
+        const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); finish(null); } };
+        addEventListener('mousemove', move, true);
+        addEventListener('click', click, true);
+        addEventListener('keydown', key, true);
+      });
+    },
+  };
+})();
