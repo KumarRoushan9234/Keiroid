@@ -1,6 +1,11 @@
 // HTTP-first page reading for agents: a plain fetch is ~10x faster and far lighter than a browser tab.
 // Returns null when the page needs a browser (JavaScript apps, thin pages), so the caller can open a tab instead.
+import dns from 'node:dns';
+import http from 'node:http';
+import https from 'node:https';
 import { createRequire } from 'node:module';
+import zlib from 'node:zlib';
+import { isPrivateAddress, isPrivateHost } from '../shared/net.js';
 
 const require = createRequire(import.meta.url);
 // Loaded on the first crawl, not at startup: most runs never crawl, and domino is the heaviest module we load.
@@ -20,14 +25,100 @@ const DROP = 'script,style,noscript,template,svg,iframe,nav,header,footer,aside,
 
 /** @typedef {{ title: string, url: string, markdown: string, via: 'http' | 'llms.txt' }} Crawled */
 
-/** @param {string} url @param {AbortSignal} signal */
-async function get(url, signal) {
-  const response = await fetch(url, { redirect: 'follow', signal, headers: { 'User-Agent': 'KeiroBrowser/0.1 (+https://keirolabs.cloud)', Accept: 'text/html,text/plain,text/markdown;q=0.9,*/*;q=0.5' } });
-  const type = response.headers.get('content-type') ?? '';
-  const length = Number(response.headers.get('content-length') ?? 0);
-  if (!response.ok || length > MAX_BYTES) return null;
-  const body = await response.text();
-  return { url: response.url, type, body: body.slice(0, MAX_BYTES) };
+const MAX_REDIRECTS = 5;
+const USER_AGENT = 'Keiroid/0.1 (+https://keirolabs.cloud)';
+
+/** Raised when the page asked for is on this computer or its own network: an agent's plain fetch must never reach those. */
+export class PrivateAddressError extends Error {
+  /** @param {string} host */
+  constructor(host) {
+    super(`${host} is on this computer or its own network, so it isn't fetched over plain HTTP.`);
+    this.name = 'PrivateAddressError';
+  }
+}
+
+/**
+ * dns.lookup for a connection: refuses unless every address the name has is public. It runs when the socket connects, so a
+ * name that answers with a public address first and a private one later (DNS rebinding) is still caught.
+ * @type {NonNullable<https.RequestOptions['lookup']>}
+ */
+function publicLookup(hostname, options, callback) {
+  dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error, '', 0);
+    if (!addresses.length || addresses.some((a) => isPrivateAddress(a.address))) {
+      return callback(Object.assign(new Error('Private address'), { code: 'EPRIVATE' }), '', 0);
+    }
+    if (options.all) return callback(null, /** @type {any} */ (addresses), 0);
+    return callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+
+/** @param {URL} url @param {AbortSignal} signal @returns {Promise<import('node:http').IncomingMessage>} */
+function open(url, signal) {
+  return new Promise((resolve, reject) => {
+    const transport = url.protocol === 'https:' ? https : http;
+    const request = transport.request(url, {
+      lookup: publicLookup,
+      signal,
+      headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,text/plain,text/markdown;q=0.9,*/*;q=0.5', 'Accept-Encoding': 'gzip, deflate, br' },
+    }, resolve);
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+/** The response body as text, decompressed and cut at MAX_BYTES. @param {import('node:http').IncomingMessage} response */
+async function readBody(response) {
+  const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
+  const stream = encoding === 'gzip' ? response.pipe(zlib.createGunzip())
+    : encoding === 'deflate' ? response.pipe(zlib.createInflate())
+      : encoding === 'br' ? response.pipe(zlib.createBrotliDecompress()) : response;
+  /** @type {Buffer[]} */
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+    size += chunk.length;
+    if (size >= MAX_BYTES) break;
+  }
+  response.destroy();
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_BYTES));
+}
+
+/**
+ * GET a page, following redirects by hand so every hop is checked. A first address that is private throws; a redirect to
+ * one just ends the read.
+ * @param {string} start @param {AbortSignal} signal
+ */
+async function get(start, signal) {
+  let url = new URL(start);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    const refuse = () => { if (hop === 0) throw new PrivateAddressError(url.hostname); return null; };
+    if (isPrivateHost(url.hostname)) return refuse();
+    /** @type {import('node:http').IncomingMessage} */
+    let response;
+    try {
+      response = await open(url, signal);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === 'EPRIVATE') return refuse();
+      throw error;
+    }
+    const status = response.statusCode ?? 0;
+    const location = response.headers.location;
+    if (status >= 300 && status < 400 && location) {
+      response.resume();
+      url = new URL(location, url);
+      continue;
+    }
+    const length = Number(response.headers['content-length'] ?? 0);
+    if (status < 200 || status >= 300 || length > MAX_BYTES) {
+      response.destroy();
+      return null;
+    }
+    return { url: url.toString(), type: String(response.headers['content-type'] ?? ''), body: await readBody(response) };
+  }
+  return null;
 }
 
 /** Page HTML to markdown, from <main>/<article> when there is one. @param {string} html */
@@ -49,6 +140,7 @@ export function needsBrowser(html, markdown) {
 
 /**
  * Fetch a page over HTTP. At a site's root, its /llms.txt (written for AI tools) is used when present.
+ * Throws PrivateAddressError for a page on this computer or its own network.
  * @param {string} url
  * @returns {Promise<Crawled | null>}
  */

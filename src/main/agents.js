@@ -15,7 +15,8 @@ import { SERVER } from '../shared/brand.js';
 import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, formatRead, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
 import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
-import { crawl } from './crawl.js';
+import { PrivateAddressError, crawl } from './crawl.js';
+import { isPrivateHost } from '../shared/net.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { asContext, pageCall, readPage } from './reader.js';
@@ -619,6 +620,7 @@ export class Agents extends EventEmitter {
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('extract', (a) => a.url, async ({ url }) => {
       this.checkSite(url);
+      if (isPrivateHost(new URL(url).hostname)) throw new Refused('That page is on this computer or its own network. Open it in a tab instead.');
       const page = await keiro.extract(this.store.secret('keiroKey'), url, this.store.settings.keiroZdr);
       return text(formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }));
     }));
@@ -629,7 +631,8 @@ export class Agents extends EventEmitter {
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('crawl', (a) => a.url, async ({ url, max_chars }, agent) => {
       this.allowedUrl(url);
-      const fetched = await crawl(url).catch(() => null);
+      let privateTarget = false;
+      const fetched = await crawl(url).catch((error) => { privateTarget = error instanceof PrivateAddressError; return null; });
       if (fetched) {
         this.checkSite(fetched.url);
         const note = fetched.via === 'llms.txt' ? 'From the site’s llms.txt.' : 'Read over HTTP without a browser: text hidden by stylesheets may be included.';
@@ -637,7 +640,8 @@ export class Agents extends EventEmitter {
 ${formatRead({ title: fetched.title, url: fetched.url, markdown: fetched.markdown, elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
       }
       const key = this.store.secret('keiroKey');
-      if (key) {
+      // A page on this computer or its own network is never sent to KeiroLabs: its address would leave the computer.
+      if (key && !privateTarget) {
         const page = await keiro.extract(key, url, this.store.settings.keiroZdr);
         return text(`Read with KeiroLabs extract.
 ${formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
