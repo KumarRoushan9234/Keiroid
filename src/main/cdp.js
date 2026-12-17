@@ -1,5 +1,6 @@
 // Agent input and screenshots through the DevTools protocol, which reaches tabs that are not on screen
 // (Electron's sendInputEvent and capturePage only work for the tab you are looking at).
+import { pageCall } from './reader.js';
 
 const SCREENSHOT_TIMEOUT_MS = 10_000;
 
@@ -85,10 +86,26 @@ export async function drag(wc, from, to) {
   }
 }
 
+/**
+ * The DevTools node for an agent ref, or 0. Refs live in Keiroid's own script world, so the element gets a one-use random
+ * mark for the lookup, and a page that copied the mark onto other elements makes the lookup fail instead of misdirect it.
+ * @param {Electron.WebContents} wc @param {string} ref
+ */
+export async function refNode(wc, ref) {
+  const nonce = await pageCall(wc, 'mark', ref);
+  if (!nonce) return 0;
+  try {
+    const { root } = /** @type {{ root: { nodeId: number } }} */ (await send(wc, 'DOM.getDocument', { depth: 0 }));
+    const { nodeIds } = /** @type {{ nodeIds: number[] }} */ (await send(wc, 'DOM.querySelectorAll', { nodeId: root.nodeId, selector: `[data-keiroid-mark="${nonce}"]` }));
+    return nodeIds.length === 1 ? nodeIds[0] : 0;
+  } finally {
+    await pageCall(wc, 'unmark').catch(() => {});
+  }
+}
+
 /** Put files on a file input found by its agent ref. @param {Electron.WebContents} wc @param {string} ref @param {string[]} files */
 export async function setFiles(wc, ref, files) {
-  const { root } = /** @type {{ root: { nodeId: number } }} */ (await send(wc, 'DOM.getDocument', { depth: 0 }));
-  const { nodeId } = /** @type {{ nodeId: number }} */ (await send(wc, 'DOM.querySelector', { nodeId: root.nodeId, selector: `[data-keiroid-ref="${ref}"]` }));
+  const nodeId = await refNode(wc, ref);
   if (!nodeId) throw new Error(`No control ${ref} on this page. Call read again.`);
   await send(wc, 'DOM.setFileInputFiles', { nodeId, files });
 }

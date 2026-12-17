@@ -984,12 +984,13 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         return cap(await send(method, params ?? {}));
       }
       if (action === 'inspect') {
-        const css = elementRef ? `[data-keiroid-ref="${elementRef}"]` : selector;
-        if (!css) throw new Refused('inspect needs a ref from read, or a CSS selector.');
+        if (!elementRef && !selector) throw new Refused('inspect needs a ref from read, or a CSS selector.');
         await send('DOM.enable');
         await send('CSS.enable');
         const doc = await send('DOM.getDocument', { depth: 0 });
-        const { nodeId } = await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector: css }).catch(() => ({ nodeId: 0 }));
+        const nodeId = elementRef
+          ? await cdp.refNode(t.wc, elementRef).catch(() => 0)
+          : (await send('DOM.querySelector', { nodeId: doc.root.nodeId, selector }).catch(() => ({ nodeId: 0 }))).nodeId;
         if (!nodeId) throw new Refused(`Nothing matches ${elementRef ?? selector}.${elementRef ? ' Refs change when the page changes: read again.' : ''}`);
         const [outer, box, computed, matched] = await Promise.all([
           send('DOM.getOuterHTML', { nodeId }),

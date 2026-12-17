@@ -107,8 +107,15 @@
     return `[${ref}] ${role} ${label}`;
   }
 
+  /**
+   * Which element each ref names. Kept here, in the isolated world, and never written into the page: a page can see and
+   * copy any attribute, so a marker there could be forged to send an agent's click to another element.
+   * @type {Map<string, Element>}
+   */
+  const refs = new Map();
+
   function listElements() {
-    document.querySelectorAll('[data-keiroid-ref]').forEach((el) => el.removeAttribute('data-keiroid-ref'));
+    refs.clear();
     const lines = [];
     let total = 0;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
@@ -118,7 +125,7 @@
       total++;
       if (lines.length >= MAX_ELEMENTS) continue;
       const ref = `e${lines.length + 1}`;
-      el.setAttribute('data-keiroid-ref', ref);
+      refs.set(ref, el);
       lines.push(describe(el, ref));
     }
     if (total > lines.length) lines.push(`(${total - lines.length} more controls not listed)`);
@@ -147,7 +154,8 @@
 
   /** @param {string} ref */
   function find(ref) {
-    return /^e\d+$/.test(ref) ? document.querySelector(`[data-keiroid-ref="${ref}"]`) : null;
+    const el = refs.get(ref);
+    return el?.isConnected ? el : null;
   }
 
   window.__keiro = {
@@ -155,6 +163,20 @@
       const { warnings, hiddenCount } = markHidden();
       const elements = listElements();
       return { title: document.title, url: location.href, markdown: toMarkdown(mode), elements, warnings, hiddenCount };
+    },
+    /**
+     * For the few actions that go through DevTools (which can only find an element by selector): tag the element with a
+     * random one-use mark. The mark is removed again by unmark, and callers refuse to act unless exactly one element has it.
+     */
+    mark(ref) {
+      const el = find(ref);
+      if (!el) return '';
+      const nonce = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+      el.setAttribute('data-keiroid-mark', nonce);
+      return nonce;
+    },
+    unmark() {
+      document.querySelectorAll('[data-keiroid-mark]').forEach((el) => el.removeAttribute('data-keiroid-mark'));
     },
     /** Scroll a control into view and return its centre, for a real mouse click. */
     target(ref) {
