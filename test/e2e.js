@@ -1,4 +1,4 @@
-// End-to-end: drives a running Keiro Browser through the stdio bridge, the way Claude Code does.
+// End-to-end: drives a running Keiroid through the stdio bridge, the way Claude Code does.
 // Start the browser first (npm start), then: npm run e2e. Use the same KEIRO_DATA_DIR for both if you set one.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -42,8 +42,14 @@ await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefin
 const address = site.address();
 const base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
 
+// Without a throwaway profile the bridge would start (or drive) the browser you use every day.
+if (!process.env.KEIRO_DATA_DIR) {
+  console.error('Set KEIRO_DATA_DIR (and KEIRO_PROFILES_ROOT, KEIRO_CONNECT_HOME, KEIRO_DOWNLOADS_DIR) to empty temp folders first: the e2e must never touch your own profile.');
+  process.exit(2);
+}
+
 const client = new Client({ name: 'keiro-e2e', version: '1.0.0' });
-// KEIRO_E2E_EXE=<path to an installed Keiro Browser.exe> runs the bridge the way installed builds do.
+// KEIRO_E2E_EXE=<path to an built Keiroid.exe> runs the bridge the way installed builds do.
 const exe = process.env.KEIRO_E2E_EXE;
 const env = /** @type {Record<string, string>} */ ({ ...process.env, ...(exe ? { ELECTRON_RUN_AS_NODE: '1' } : {}) });
 const bridge = exe

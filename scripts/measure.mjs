@@ -1,4 +1,4 @@
-// Memory and CPU of a fresh Keiro: idle, then with five pages open. Run before and after a change to compare.
+// Memory and CPU of a fresh Keiroid: idle, then with five pages open. Run before and after a change to compare.
 // Windows only (reads the process tree with PowerShell). Starts its own browser on throwaway folders and closes it.
 //
 //   node scripts/measure.mjs [label]

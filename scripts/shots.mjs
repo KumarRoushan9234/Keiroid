@@ -66,7 +66,7 @@ async function connect(match) {
 }
 
 const ui = await connect((t) => t.url.endsWith('/src/ui/index.html'));
-if (!ui) throw new Error(`No Keiro UI on port ${PORT}. Start the test browser first.`);
+if (!ui) throw new Error(`No Keiroid UI on port ${PORT}. Start the test browser first.`);
 const invoke = (/** @type {string} */ channel, /** @type {unknown[]} */ ...args) => ui.evaluate(`window.keiro.invoke(${JSON.stringify(channel)}, ...${JSON.stringify(args)})`);
 
 let count = 0;
