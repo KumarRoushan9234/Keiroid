@@ -78,6 +78,25 @@ export function agentName(clientName) {
 }
 
 /**
+ * The parts of a page's text that contain some words: up to eight blocks, each cut to 800 characters around the match.
+ * What a read with find= returns instead of the whole page, so one fact on a long page doesn't cost the whole page.
+ * @param {string} markdown @param {string} needle
+ */
+export function passagesWith(markdown, needle) {
+  const wanted = needle.trim().toLowerCase();
+  if (!wanted) return markdown;
+  const found = [];
+  for (const block of markdown.split(/\n\s*\n/)) {
+    const at = block.toLowerCase().indexOf(wanted);
+    if (at < 0) continue;
+    const start = Math.max(0, at - 300);
+    found.push(`${start ? '…' : ''}${block.slice(start, start + 800)}${start + 800 < block.length ? '…' : ''}`);
+    if (found.length >= 8) break;
+  }
+  return found.length ? found.join('\n\n') : `(no text on the page contains "${needle}")`;
+}
+
+/**
  * A page as the agent sees it: page text fenced as untrusted, controls with refs, and what was hidden.
  * @param {import('../main/reader.js').PageRead} page
  * @param {number} maxChars

@@ -260,3 +260,16 @@ test('devtools: agents get the protocol, except what reaches past the tab or tou
   assert.notEqual(cdpRefusal('not a method', {}, agentTab), '');
   assert.notEqual(cdpRefusal('Runtime.evaluate; Browser.close', {}, agentTab), '');
 });
+
+test('find: a read with find returns only the passages that contain the words', async () => {
+  const { passagesWith } = await import('../src/shared/agent-rules.js');
+  const page = ['# Docs', 'Intro text.', '| Setting | Default |\n| --- | --- |\n| retry.timeout | 17 s |\n| retry.max | 5 |', 'Closing words.'].join('\n\n');
+  const found = passagesWith(page, 'RETRY.timeout');
+  assert.match(found, /17 s/);
+  assert.doesNotMatch(found, /Intro text|Closing/);
+  assert.match(passagesWith(page, 'nothing here'), /no text on the page contains/);
+  assert.equal(passagesWith(page, '  '), page, 'no words, no filtering');
+  const many = Array.from({ length: 30 }, (_, i) => `match ${i}`).join('\n\n');
+  assert.equal(passagesWith(many, 'match').split('\n\n').length, 8);
+  assert.ok(passagesWith('x'.repeat(5000) + ' needle ' + 'y'.repeat(5000), 'needle').length < 900);
+});
