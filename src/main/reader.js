@@ -45,9 +45,13 @@ export async function pageCall(wc, method, ...args) {
  * @property {number} hiddenCount
  */
 
-/** @param {Electron.WebContents} wc @param {'auto' | 'article' | 'full'} mode @returns {Promise<PageRead>} */
-export function readPage(wc, mode = 'auto') {
-  return pageCall(wc, 'read', mode);
+/**
+ * @param {Electron.WebContents} wc @param {'auto' | 'article' | 'full'} mode
+ * @param {{ all?: boolean, find?: string }} [options]  all: every control, not just the ones near the screen. find: only controls containing this text.
+ * @returns {Promise<PageRead>}
+ */
+export function readPage(wc, mode = 'auto', options = {}) {
+  return pageCall(wc, 'read', mode, options);
 }
 
 /** The page as LLM context: a source line, then markdown. @param {PageRead} page */

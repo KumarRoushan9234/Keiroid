@@ -21,6 +21,8 @@ const PAGE = `<!doctype html><html><head><title>Keiro test page</title></head><b
 <input id="pw" type="password" placeholder="Password">
 <select id="size"><option>Small</option><option>Large</option></select>
 <a href="/second">Second page</a>
+<div style="height:6000px"></div>
+<a href="/second" id="far">Far away link</a>
 <script>
 // A hostile page: copy Keiroid's attributes onto the decoy as soon as they appear.
 new MutationObserver((list) => { for (const m of list) { const v = m.target.getAttribute(m.attributeName); if (m.target.id !== 'trap' && v) document.getElementById('trap').setAttribute(m.attributeName, v); } }).observe(document, { attributes: true, subtree: true });
@@ -96,6 +98,20 @@ await check('click a button', async () => {
   const after = await tool("read", { tab: tabId, mode: "full" });
   if (process.env.E2E_DEBUG) console.log(typed.text, clicked.text, after.text.match(/Hi there.*|Waiting/g), after.text.match(/[ed+] input email.*/));
   assert.match(after.text, /Hi there, a@b\.test/);
+});
+await check('refs stay the same, and far controls are found on request', async () => {
+  const again = await tool('read', { tab: tabId });
+  assert.equal(refFor(again.text, /button "Say hi"/), refFor(opened.text, /button "Say hi"/), 'a control keeps its ref');
+  const controls = (/** @type {string} */ t) => t.split('Controls (')[1] ?? '';
+  assert.doesNotMatch(controls(again.text), /Far away link/);
+  assert.match(again.text, /more controls off screen/);
+  const all = await tool('read', { tab: tabId, all: true });
+  assert.match(controls(all.text), /Far away link/);
+  const found = await tool('read', { tab: tabId, find: 'far away' });
+  assert.match(controls(found.text), /Far away link/);
+  assert.doesNotMatch(controls(found.text), /Say hi/);
+  const hover = await tool('hover', { tab: tabId, ref: refFor(controls(found.text), /Far away link/) });
+  assert.ok(!hover.isError, hover.text);
 });
 await check('a page cannot redirect a click with forged refs', async () => {
   const click = await tool('click', { tab: tabId, ref: refFor(opened.text, /button "Say hi"/) });

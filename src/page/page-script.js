@@ -110,25 +110,50 @@
   /**
    * Which element each ref names. Kept here, in the isolated world, and never written into the page: a page can see and
    * copy any attribute, so a marker there could be forged to send an agent's click to another element.
+   * An element keeps its ref for as long as it is on the page, so a ref from an earlier read still works after the page
+   * changes; refs are never reused, so a stale one fails instead of hitting something else.
    * @type {Map<string, Element>}
    */
   const refs = new Map();
+  /** @type {WeakMap<Element, string>} */
+  const refOf = new WeakMap();
+  let lastRef = 0;
 
-  function listElements() {
-    refs.clear();
+  /** @param {Element} el */
+  function refFor(el) {
+    let ref = refOf.get(el);
+    if (!ref) {
+      ref = `e${++lastRef}`;
+      refOf.set(el, ref);
+    }
+    refs.set(ref, el);
+    return ref;
+  }
+
+  /**
+   * The page's controls as lines. By default the ones on screen and one screen below, with a count of the rest; `all` lists
+   * every one, and `find` lists those whose line contains the text, anywhere on the page.
+   * @param {{ all?: boolean, find?: string }} [options]
+   */
+  function listElements({ all = false, find: needle = '' } = {}) {
+    for (const [ref, el] of refs) if (!el.isConnected) refs.delete(ref);
+    const wanted = String(needle).trim().toLowerCase();
+    const reach = innerHeight * 2;
     const lines = [];
     let total = 0;
+    let unlisted = 0;
     for (const el of document.querySelectorAll(INTERACTIVE)) {
       if (el.closest('[data-keiroid-hidden]')) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       total++;
-      if (lines.length >= MAX_ELEMENTS) continue;
-      const ref = `e${lines.length + 1}`;
-      refs.set(ref, el);
-      lines.push(describe(el, ref));
+      const near = rect.bottom > 0 && rect.top < reach && rect.right > 0 && rect.left < innerWidth;
+      if (lines.length >= MAX_ELEMENTS || (!wanted && !all && !near)) { unlisted++; continue; }
+      if (wanted && !describe(el, 'e0').replace(/^\[e0\]\s*/, '').toLowerCase().includes(wanted)) continue;
+      lines.push(describe(el, refFor(el)));
     }
-    if (total > lines.length) lines.push(`(${total - lines.length} more controls not listed)`);
+    if (wanted && !lines.length) lines.push(`(no control matches "${needle}")`);
+    else if (!wanted && unlisted) lines.push(`(${unlisted} more controls off screen: read with all=true, or find="text")`);
     return lines;
   }
 
@@ -159,9 +184,9 @@
   }
 
   window.__keiro = {
-    read(mode) {
+    read(mode, options) {
       const { warnings, hiddenCount } = markHidden();
-      const elements = listElements();
+      const elements = listElements(options ?? {});
       return { title: document.title, url: location.href, markdown: toMarkdown(mode), elements, warnings, hiddenCount };
     },
     /**

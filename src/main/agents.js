@@ -680,12 +680,12 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('read', {
-      description: 'Read a tab as a person sees it: clean markdown plus a list of controls with refs. Hidden text is removed and reported.',
-      inputSchema: { tab, mode: z.enum(['auto', 'article', 'full']).optional(), max_chars: z.number().int().min(1000).max(200_000).optional() },
+      description: 'Read a tab as a person sees it: clean markdown plus controls with refs, the ones on screen and one screen below. Hidden text is removed and reported. all=true lists every control; find="text" lists the controls containing that text, anywhere on the page. Refs stay the same while the control stays on the page.',
+      inputSchema: { tab, mode: z.enum(['auto', 'article', 'full']).optional(), max_chars: z.number().int().min(1000).max(200_000).optional(), all: z.boolean().optional(), find: z.string().max(100).optional() },
       annotations: { readOnlyHint: true },
-    }, guarded('read', (a) => `tab ${a.tab}`, async ({ tab: id, mode, max_chars }) => {
+    }, guarded('read', (a) => `tab ${a.tab}`, async ({ tab: id, mode, max_chars, all, find }) => {
       const t = await this.usableTab(id);
-      return text(formatRead(await readPage(t.wc, mode), max_chars));
+      return text(formatRead(await readPage(t.wc, mode, { all, find }), max_chars));
     }));
 
     mcp.registerTool('click', {
