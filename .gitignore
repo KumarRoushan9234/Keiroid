@@ -36,3 +36,6 @@ desktop.ini
 *.exe
 *.dmg
 *.AppImage
+
+# Frames the demo run saves for the videos (rebuilt by scripts/demo/run.mjs)
+docs/demo/*/

@@ -1,7 +1,7 @@
 {
   "name": "keiroid",
   "version": "0.1.0",
-  "description": "Keiroid by KeiroLabs: an open source Chromium browser for coders and AI agents. No ads, no tracking, fully controllable over MCP.",
+  "description": "Keiroid",
   "license": "Apache-2.0",
   "type": "module",
   "main": "src/main/main.js",
