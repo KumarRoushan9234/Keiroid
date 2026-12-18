@@ -21,6 +21,7 @@ const PAGE = `<!doctype html><html><head><title>Keiro test page</title></head><b
 <input id="pw" type="password" placeholder="Password">
 <select id="size"><option>Small</option><option>Large</option></select>
 <a href="/second">Second page</a>
+<button onclick="this.n = (this.n || 0) + 1; document.getElementById('out').textContent = 'Count ' + this.n">Count up</button>
 <div id="host"></div>
 <iframe srcdoc="&lt;button onclick=&quot;parent.document.getElementById('out').textContent='Frame clicked'&quot;&gt;Frame go&lt;/button&gt;" style="width:300px;height:60px"></iframe>
 <div style="height:6000px"></div>
@@ -148,6 +149,15 @@ await check('controls in shadow roots and frames can be used', async () => {
   assert.match(await out(), /Shadow clicked/);
   assert.ok((await tool('click', { tab: tabId, ref: refFor(page.text, /Frame go/) })).text.includes('Clicked'));
   assert.match(await out(), /Frame clicked/);
+});
+await check('an action says what changed, and read can return only the changes', async () => {
+  await tool('read', { tab: tabId, all: true });
+  const clicked = await tool('click', { tab: tabId, ref: refFor((await tool('read', { tab: tabId, all: true })).text, /Count up/) });
+  assert.ok(!clicked.isError, clicked.text);
+  assert.match(clicked.text, /What changed on this page/);
+  assert.match(clicked.text, /Count 1/);
+  assert.match((await tool('read', { tab: tabId, mode: 'changes' })).text, /Nothing on the page changed/);
+  assert.match((await tool('read', { tab: tabId, mode: 'changes', find: 'zzz' })).text, /no text on the page contains/);
 });
 await check('tabs can be named', async () => {
   const named = await tool('open', { url: `${base}/second`, name: 'second-page' });

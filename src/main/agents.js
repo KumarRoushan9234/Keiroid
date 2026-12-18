@@ -12,7 +12,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
-import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, formatRead, passagesWith, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
+import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, formatRead, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
 import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
@@ -136,6 +136,8 @@ export class Agents extends EventEmitter {
     this.handoffs = new Map();
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
     this.tabNames = new Map();
+    /** What the agent last read of each tab, to say what changed after an action. @type {Map<number, ReturnType<typeof snapshotOf>>} */
+    this.seen = new Map();
     /** @type {http.Server | null} */
     this.server = null;
     /** @type {Map<string, { transport: StreamableHTTPServerTransport, mcp: McpServer }>} */
@@ -344,6 +346,27 @@ export class Agents extends EventEmitter {
     const inside = (/** @type {string} */ dir) => { const rel = path.relative(dir, real); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
     if (this.privateDirs.some(inside)) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
     return real;
+  }
+
+  /** Keeps what the agent has seen of a tab (a few hundred tabs at most). @param {number} id @param {import('./reader.js').PageRead} page */
+  remember(id, page) {
+    this.seen.delete(id);
+    this.seen.set(id, snapshotOf(page));
+    if (this.seen.size > 100) this.seen.delete(/** @type {number} */ (this.seen.keys().next().value));
+  }
+
+  /** A few lines on what an action changed, or nothing when the agent hasn't read the page or it is another page now. @param {import('./tabs.js').Tab} t */
+  async afterAction(t) {
+    const before = this.seen.get(t.id);
+    if (!before) return '';
+    try {
+      const page = await readPage(t.wc);
+      const result = describeChanges(before, page, 4);
+      this.remember(t.id, page);
+      return result ? `\n${result.text.slice(0, 900)}` : '';
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -736,16 +759,24 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       await settled(opened.wc);
       await this.leaveBlocked(opened).catch((error) => { this.tabs.close(opened.id); throw error; });
       const note = await this.passCheck(opened, agent);
-      return text(`Tab ${opened.id}${note}\n${formatRead(await readPage(opened.wc), max_chars)}`);
+      const page = await readPage(opened.wc);
+      this.remember(opened.id, page);
+      return text(`Tab ${opened.id}${note}\n${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('read', {
-      description: 'Read a tab as a person sees it: clean markdown plus controls with refs, the ones on screen and one screen below. Hidden text is removed and reported. all=true lists every control; find="text" returns only the controls and the passages of text containing it, anywhere on the page. Refs stay the same while the control stays on the page.',
-      inputSchema: { tab, mode: z.enum(['auto', 'article', 'full']).optional(), max_chars: z.number().int().min(1000).max(200_000).optional(), all: z.boolean().optional(), find: z.string().max(100).optional() },
+      description: 'Read a tab as a person sees it: clean markdown plus controls with refs, the ones on screen and one screen below. Hidden text is removed and reported. all=true lists every control; find="text" returns only the controls and the passages of text containing it, anywhere on the page. Refs stay the same while the control stays on the page. mode="changes" returns only what changed since your last read of this tab.',
+      inputSchema: { tab, mode: z.enum(['auto', 'article', 'full', 'changes']).optional(), max_chars: z.number().int().min(1000).max(200_000).optional(), all: z.boolean().optional(), find: z.string().max(100).optional() },
       annotations: { readOnlyHint: true },
     }, guarded('read', (a) => `tab ${a.tab}`, async ({ tab: id, mode, max_chars, all, find }) => {
       const t = await this.usableTab(id);
-      const page = await readPage(t.wc, mode, { all, find });
+      const page = await readPage(t.wc, mode === 'changes' ? 'auto' : mode, { all, find });
+      const before = this.seen.get(t.id);
+      if (!find) this.remember(t.id, page);
+      if (mode === 'changes' && before && !find) {
+        const result = describeChanges(before, page);
+        if (result) return text(result.text);
+      }
       if (find) page.markdown = passagesWith(page.markdown, find);
       return text(formatRead(page, max_chars));
     }));
@@ -762,7 +793,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       await ready(t.wc);
       const note = target.covered ? ' (something was covering it; the click went to the top element)' : '';
       const check = await this.passCheck(t, agent);
-      return text(`Clicked "${target.label}"${note}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}`);
+      return text(`Clicked "${target.label}"${note}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}${await this.afterAction(t)}`);
     }));
 
     mcp.registerTool('type', {
@@ -778,7 +809,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       if (submit) await cdp.key(t.wc, parseKey('Enter'));
       await ready(t.wc);
       const check = submit ? await this.passCheck(t, agent) : '';
-      return text(`Typed into "${focus.label}".${submit ? ` Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : ''}${check}`);
+      return text(`Typed into "${focus.label}".${submit ? ` Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : ''}${check}${submit ? await this.afterAction(t) : ''}`);
     }));
 
     mcp.registerTool('choose', {
@@ -805,7 +836,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       await this.approve(t, agent, `press ${key}`);
       await cdp.key(t.wc, parsed);
       await settled(t.wc);
-      return text(`Pressed ${key}.${await this.passCheck(t, agent)}`);
+      return text(`Pressed ${key}.${await this.passCheck(t, agent)}${await this.afterAction(t)}`);
     }));
 
     const stepShapes = z.discriminatedUnion('do', [
