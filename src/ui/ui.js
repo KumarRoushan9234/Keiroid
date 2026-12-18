@@ -394,15 +394,22 @@ function dragTab(el, t) {
   });
 }
 
+const clearDropEdge = () => { for (const zone of [$('strip'), $('sidebar')]) zone.classList.remove('drop-link'); };
+for (const type of ['dragend', 'drop']) document.addEventListener(type, clearDropEdge);
+window.addEventListener('blur', clearDropEdge);
+document.documentElement.addEventListener('mouseleave', clearDropEdge);
+
 /** Links and text dropped on the strip or the sidebar open in a new tab; a dragged tab dropped past the last one goes last. */
 for (const zone of [$('strip'), $('sidebar')]) {
   zone.addEventListener('dragover', (e) => {
     const types = [...e.dataTransfer.types];
     if (!types.includes(TAB_DRAG) && !LINK_TYPES.some((x) => types.includes(x))) return;
     e.preventDefault();
-    zone.classList.add('drop-link');
+    // A dragged tab shows its own insert bar; the dashed edge is for a link dropped from outside.
+    if (!types.includes(TAB_DRAG)) zone.classList.add('drop-link');
   });
-  zone.addEventListener('dragleave', (e) => { if (e.target === zone) zone.classList.remove('drop-link'); });
+  // Leaving for a child (a tab) is not leaving; leaving the zone, ending or cancelling the drag, or losing the window is.
+  zone.addEventListener('dragleave', (e) => { if (!zone.contains(/** @type {Node | null} */ (e.relatedTarget))) zone.classList.remove('drop-link'); });
   zone.addEventListener('drop', (e) => {
     zone.classList.remove('drop-link');
     const tab = Number(e.dataTransfer.getData(TAB_DRAG));
