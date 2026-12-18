@@ -3,6 +3,9 @@
 import { pageCall } from './reader.js';
 
 const SCREENSHOT_TIMEOUT_MS = 10_000;
+const SHOT_MAX_WIDTH = 1280;
+const SHOT_MAX_FULL_HEIGHT = 8000;
+const SHOT_QUALITY = 60;
 
 /** @param {Electron.WebContents} wc @param {string} method @param {Record<string, unknown>} [params] */
 export async function send(wc, method, params = {}) {
@@ -150,9 +153,19 @@ export function insertText(wc, text) {
 }
 
 /** JPEG of the visible viewport, base64. @param {Electron.WebContents} wc */
-export async function screenshot(wc) {
-  const attempt = () => {
-    const shot = send(wc, 'Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+/** @param {Electron.WebContents} wc @param {{ scale?: number, full?: boolean }} [options]  scale 0.1 to 1 shrinks it further; full takes the whole page, up to 8000 px tall. */
+export async function screenshot(wc, { scale = 1, full = false } = {}) {
+  const attempt = async () => {
+    // Sized in CSS pixels, never device pixels: a 2x screen would otherwise send four times the image for no more to read.
+    const { cssVisualViewport: view, cssContentSize: content } = /** @type {any} */ (await send(wc, 'Page.getLayoutMetrics'));
+    const width = view.clientWidth;
+    const height = full ? Math.min(content.height, SHOT_MAX_FULL_HEIGHT) : view.clientHeight;
+    const dpr = Number(/** @type {any} */ (await send(wc, 'Runtime.evaluate', { expression: 'devicePixelRatio', returnByValue: true })).result?.value) || 1;
+    const fit = Math.min(1, SHOT_MAX_WIDTH / width) * Math.min(1, Math.max(0.1, scale));
+    const shot = send(wc, 'Page.captureScreenshot', {
+      format: 'jpeg', quality: SHOT_QUALITY, captureBeyondViewport: full,
+      clip: { x: full ? 0 : view.pageX, y: full ? 0 : view.pageY, width, height, scale: fit / dpr },
+    });
     // The capture waits for the next frame; a minimized window or a tab just drawn again only makes one when asked.
     setTimeout(() => { if (!wc.isDestroyed()) wc.invalidate(); }, 50);
     const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('The tab did not paint in time. Try again.')), SCREENSHOT_TIMEOUT_MS));

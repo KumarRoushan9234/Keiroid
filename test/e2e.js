@@ -21,11 +21,15 @@ const PAGE = `<!doctype html><html><head><title>Keiro test page</title></head><b
 <input id="pw" type="password" placeholder="Password">
 <select id="size"><option>Small</option><option>Large</option></select>
 <a href="/second">Second page</a>
+<div id="host"></div>
+<iframe srcdoc="&lt;button onclick=&quot;parent.document.getElementById('out').textContent='Frame clicked'&quot;&gt;Frame go&lt;/button&gt;" style="width:300px;height:60px"></iframe>
 <div style="height:6000px"></div>
 <a href="/second" id="far">Far away link</a>
 <script>
 // A hostile page: copy Keiroid's attributes onto the decoy as soon as they appear.
 new MutationObserver((list) => { for (const m of list) { const v = m.target.getAttribute(m.attributeName); if (m.target.id !== 'trap' && v) document.getElementById('trap').setAttribute(m.attributeName, v); } }).observe(document, { attributes: true, subtree: true });
+document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>Shadow go</button>';
+document.getElementById('host').shadowRoot.firstChild.onclick = () => { document.getElementById('out').textContent = 'Shadow clicked'; };
 console.error('test error from page'); fetch('/missing');</script>
 </body></html>`;
 
@@ -113,6 +117,32 @@ await check('refs stay the same, and far controls are found on request', async (
   const hover = await tool('hover', { tab: tabId, ref: refFor(controls(found.text), /Far away link/) });
   assert.ok(!hover.isError, hover.text);
 });
+await check('act runs several steps and stops at the first failure', async () => {
+  const page = await tool('read', { tab: tabId, all: true });
+  const done = await tool('act', { tab: tabId, steps: [
+    { do: 'type', ref: refFor(page.text, /input email/), text: 'act@b.test' },
+    { do: 'click', ref: refFor(page.text, /button "Say hi"/) },
+  ] });
+  assert.ok(!done.isError, done.text);
+  assert.match((await tool('read', { tab: tabId, mode: 'full' })).text, /Hi there, act@b\.test/);
+  const stopped = await tool('act', { tab: tabId, steps: [{ do: 'click', ref: 'e9999' }, { do: 'press', key: 'Escape' }] });
+  assert.ok(stopped.isError);
+  assert.match(stopped.text, /Stopped at step 1 of 2/);
+  assert.doesNotMatch(stopped.text, /2\. press/);
+});
+await check('tool descriptions stay small', async () => {
+  const size = tools.reduce((n, t) => n + (t.description?.length ?? 0), 0);
+  if (process.env.E2E_DEBUG) console.log('tool description characters', size, tools.length);
+  assert.ok(size <= 7000, `tool descriptions are ${size} characters`);
+});
+await check('controls in shadow roots and frames can be used', async () => {
+  const page = await tool('read', { tab: tabId, all: true });
+  const out = async () => (await tool('read', { tab: tabId, mode: 'full' })).text;
+  assert.ok((await tool('click', { tab: tabId, ref: refFor(page.text, /Shadow go/) })).text.includes('Clicked'));
+  assert.match(await out(), /Shadow clicked/);
+  assert.ok((await tool('click', { tab: tabId, ref: refFor(page.text, /Frame go/) })).text.includes('Clicked'));
+  assert.match(await out(), /Frame clicked/);
+});
 await check('a page cannot redirect a click with forged refs', async () => {
   const click = await tool('click', { tab: tabId, ref: refFor(opened.text, /button "Say hi"/) });
   assert.ok(!click.isError, click.text);
@@ -137,9 +167,18 @@ await check('screenshot', async () => {
   const shot = await tool('screenshot', { tab: tabId });
   assert.ok(!shot.isError, shot.text);
   assert.ok(shot.content[0].data.length > 1000);
+  const width = (/** @type {string} */ b64) => { const b = Buffer.from(b64, 'base64'); for (let i = 2; i < b.length - 9;) { if (b[i] === 0xff && b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2) return b.readUInt16BE(i + 7); i += 2 + b.readUInt16BE(i + 2); } return 0; };
+  assert.ok(width(shot.content[0].data) <= 1280, 'at most 1280 px wide');
+  const small = await tool('screenshot', { tab: tabId, scale: 0.5 });
+  assert.ok(width(small.content[0].data) <= width(shot.content[0].data) * 0.6, 'scale shrinks it');
+  const full = await tool('screenshot', { tab: tabId, full: true });
+  assert.ok(!full.isError, full.text);
 });
 await check('run_js', async () => {
   assert.match((await tool('run_js', { tab: tabId, code: 'return document.title' })).text, /Keiro test page/);
+  assert.match((await tool('run_js', { tab: tabId, code: 'document.title' })).text, /Keiro test page/, 'an expression returns its value');
+  assert.match((await tool('run_js', { tab: tabId, code: 'await Promise.resolve(2 + 3)' })).text, /5/);
+  assert.match((await tool('run_js', { tab: tabId, code: 'const a = 4; return a * 2' })).text, /8/);
 });
 await check('follow a link', async () => {
   const page = await tool('read', { tab: tabId });

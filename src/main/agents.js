@@ -16,6 +16,7 @@ import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal
 import * as cdp from './cdp.js';
 import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
+import { lockToUser } from './private-file.js';
 import { isPrivateHost } from '../shared/net.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
@@ -50,6 +51,17 @@ const fail = (message) => ({ content: [{ type: /** @type {const} */ ('text'), te
 
 class Refused extends Error {}
 
+const AsyncFunction = /** @type {FunctionConstructor} */ (Object.getPrototypeOf(async () => {}).constructor);
+/** Whether a script is one expression, so run_js can return it. Only parsed here, never run. @param {string} code */
+function asExpression(code) {
+  try {
+    void new AsyncFunction(`return (${code}\n)`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What main lets agents do to the browser itself.
  * @typedef {object} BrowserControl
@@ -73,6 +85,12 @@ function agentUrl(input) {
   const url = toUrl(input);
   if (!/^(https?|keiroid):/.test(url)) throw new Refused('Agents can only open http(s) pages.');
   return url;
+}
+
+/** After an action: the page has stopped loading and has stopped changing (250 ms quiet, at most 2 s). @param {Electron.WebContents} wc */
+async function ready(wc) {
+  await settled(wc);
+  await pageCall(wc, 'quiet', 250, 2000).catch(() => {});
 }
 
 /** @param {Electron.WebContents} wc @param {number} timeout */
@@ -182,6 +200,9 @@ export class Agents extends EventEmitter {
     const address = server.address();
     if (address && typeof address === 'object') this.port = address.port;
     this.server = server;
+    // Created empty and locked to this user before the token goes in, so it is never readable by anyone else.
+    fs.writeFileSync(this.discoveryFile, '', { mode: 0o600 });
+    await lockToUser(this.discoveryFile);
     fs.writeFileSync(this.discoveryFile, JSON.stringify({ url: this.url, token: this.token }), { mode: 0o600 });
     this.changed();
   }
@@ -548,6 +569,14 @@ export class Agents extends EventEmitter {
   /** @param {{ restricted?: boolean }} [opts] */
   buildServer(opts = {}) {
     const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: INSTRUCTIONS, capabilities: { logging: {} } });
+    // The handlers of the single-step tools, so `act` runs each step through exactly the same checks as calling it alone.
+    /** @type {Map<string, (args: any) => Promise<any>>} */
+    const handlers = new Map();
+    const register = mcp.registerTool.bind(mcp);
+    /** @type {any} */ (mcp).registerTool = (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ handler) => {
+      handlers.set(name, handler);
+      return register(name, config, handler);
+    };
     const who = () => agentName(mcp.server.getClientVersion()?.name);
 
     /**
@@ -697,7 +726,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       if (!target) throw new Refused(`No control ${r} on this page. Call read again.`);
       await this.approve(t, agent, `click "${target.label}"`);
       await cdp.click(t.wc, target.x, target.y);
-      await settled(t.wc);
+      await ready(t.wc);
       const note = target.covered ? ' (something was covering it; the click went to the top element)' : '';
       const check = await this.passCheck(t, agent);
       return text(`Clicked "${target.label}"${note}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}`);
@@ -714,7 +743,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       await this.approve(t, agent, `type into "${focus.label}"`);
       await cdp.insertText(t.wc, value);
       if (submit) await cdp.key(t.wc, parseKey('Enter'));
-      await settled(t.wc);
+      await ready(t.wc);
       const check = submit ? await this.passCheck(t, agent) : '';
       return text(`Typed into "${focus.label}".${submit ? ` Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : ''}${check}`);
     }));
@@ -745,6 +774,29 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       await settled(t.wc);
       return text(`Pressed ${key}.${await this.passCheck(t, agent)}`);
     }));
+
+    const stepShapes = z.discriminatedUnion('do', [
+      z.object({ do: z.literal('click'), ref }),
+      z.object({ do: z.literal('type'), ref, text: z.string().max(20_000), submit: z.boolean().optional() }),
+      z.object({ do: z.literal('choose'), ref, option: z.string().max(500) }),
+      z.object({ do: z.literal('press'), key: z.string().min(1).max(40) }),
+      z.object({ do: z.literal('hover'), ref }),
+      z.object({ do: z.literal('wait'), text: z.string().max(500).optional(), selector: z.string().max(500).optional(), timeout_ms: z.number().int().min(100).max(60_000).optional() }),
+    ]);
+    mcp.registerTool('act', {
+      description: 'Do up to 20 steps in one call, like filling a form: click, type, choose, press, hover or wait, in order. Each step is checked exactly as if called alone. Stops at the first step that fails, and says which.',
+      inputSchema: { tab, steps: z.array(stepShapes).min(1).max(20) },
+    }, async ({ tab: id, steps }) => {
+      const lines = [];
+      for (const [i, step] of steps.entries()) {
+        const { do: name, ...rest } = step;
+        const result = await /** @type {NonNullable<ReturnType<typeof handlers.get>>} */ (handlers.get(name))({ tab: id, ...rest });
+        const said = (result.content ?? []).map((/** @type {any} */ c) => (c.type === 'text' ? c.text : '')).join(' ').split('\n')[0];
+        lines.push(`${i + 1}. ${name}: ${said}`);
+        if (result.isError) return fail(`${lines.join('\n')}\nStopped at step ${i + 1} of ${steps.length}.`);
+      }
+      return text(lines.join('\n'));
+    });
 
     mcp.registerTool('scroll', {
       description: 'Scroll the page up or down (pixels, default one screen).',
@@ -880,12 +932,12 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('screenshot', {
-      description: 'See the visible part of a tab.',
-      inputSchema: { tab },
+      description: 'See the visible part of a tab, in CSS pixels at most 1280 wide. full=true takes the whole page (up to 8000 px tall); scale shrinks the image.',
+      inputSchema: { tab, full: z.boolean().optional(), scale: z.number().min(0.1).max(1).optional() },
       annotations: { readOnlyHint: true },
-    }, guarded('screenshot', (a) => `tab ${a.tab}`, async ({ tab: id }) => {
+    }, guarded('screenshot', (a) => `tab ${a.tab}`, async ({ tab: id, full, scale }) => {
       const t = await this.usableTab(id);
-      return { content: [{ type: 'image', data: await cdp.screenshot(t.wc), mimeType: 'image/jpeg' }] };
+      return { content: [{ type: 'image', data: await cdp.screenshot(t.wc, { full, scale }), mimeType: 'image/jpeg' }] };
     }));
 
     mcp.registerTool('console', {
@@ -925,13 +977,14 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('run_js', {
-      description: 'Run JavaScript in the page and get the result as JSON. Agent tabs: any page. Shared tabs: localhost pages only, with the user\'s OK.',
+      description: 'Run JavaScript in the page and get the result as JSON. A single expression returns its value ("document.title"); otherwise write statements and return. Agent tabs: any page. Shared tabs: localhost pages only, with the user\'s OK.',
       inputSchema: { tab, code: z.string().min(1).max(50_000) },
     }, guarded('run_js', (a) => a.code.slice(0, 80), async ({ tab: id, code }, agent) => {
       const t = await this.usableTab(id);
       if (t.owner !== 'agent' && !this.full && !isLocalDev(t.wc.getURL())) throw new Refused('On shared tabs, scripts only run on localhost pages.');
       await this.approve(t, agent, 'run a script');
-      const wrapped = `(async () => { const __r = await (async () => { ${code}\n })(); try { return JSON.stringify(__r) } catch { return String(__r) } })()`;
+      const body = asExpression(code) ? `return (${code}\n)` : code;
+      const wrapped = `(async () => { const __r = await (async () => { ${body}\n })(); try { return JSON.stringify(__r) } catch { return String(__r) } })()`;
       const result = await Promise.race([t.wc.executeJavaScript(wrapped, true), new Promise((_, reject) => setTimeout(() => reject(new Error('Script took over 10 s')), 10_000))]);
       return text(String(result ?? 'undefined').slice(0, 50_000));
     }));

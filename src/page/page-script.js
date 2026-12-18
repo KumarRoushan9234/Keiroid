@@ -12,6 +12,55 @@
   const INTERACTIVE =
     'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [role=option], [role=switch], [contenteditable=""], [contenteditable=true]';
 
+  /** instanceof that also holds for elements of a frame, whose classes belong to that frame. @param {any} el @param {string} name */
+  function kind(el, name) {
+    const view = /** @type {any} */ (el?.ownerDocument?.defaultView ?? window);
+    return el instanceof (view[name] ?? /** @type {any} */ (window)[name]);
+  }
+
+  /**
+   * An element's rectangle in the top page's coordinates, for elements inside same-origin frames too.
+   * @param {Element} el
+   */
+  function box(el) {
+    const r = el.getBoundingClientRect();
+    let left = r.left;
+    let top = r.top;
+    let view = el.ownerDocument.defaultView;
+    while (view && view !== window && view.frameElement) {
+      const frame = view.frameElement;
+      const fr = frame.getBoundingClientRect();
+      left += fr.left + frame.clientLeft;
+      top += fr.top + frame.clientTop;
+      view = view.parent;
+    }
+    return { left, top, right: left + r.width, bottom: top + r.height, width: r.width, height: r.height };
+  }
+
+  /**
+   * Every document whose controls an agent can use: the page, the open shadow roots in it, and the same-origin frames in
+   * those (a frame from another site can't be read from here).
+   * @param {Document | ShadowRoot} root @param {(Document | ShadowRoot)[]} [out] @param {number} [depth]
+   */
+  function roots(root, out = [], depth = 0) {
+    out.push(root);
+    if (depth > 5) return out;
+    let seen = 0;
+    for (const el of root.querySelectorAll('*')) {
+      if (seen++ > MAX_WALK) break;
+      if (el.shadowRoot) roots(el.shadowRoot, out, depth + 1);
+      if (el.tagName === 'IFRAME') {
+        try {
+          const doc = /** @type {HTMLIFrameElement} */ (el).contentDocument;
+          if (doc?.body) roots(doc, out, depth + 1);
+        } catch (error) {
+          // A frame from another site: not readable from here.
+        }
+      }
+    }
+    return out;
+  }
+
   /** @param {Element} el @param {CSSStyleDeclaration} style */
   function isHidden(el, style) {
     if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
@@ -69,8 +118,8 @@
 
   /** @param {Element} el */
   function isProtected(el) {
-    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-    if (el instanceof HTMLInputElement && el.type === 'password') return true;
+    if (!(kind(el, 'HTMLInputElement') || kind(el, 'HTMLTextAreaElement'))) return false;
+    if (kind(el, 'HTMLInputElement') && el.type === 'password') return true;
     if (PROTECTED_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return true;
     return PROTECTED_NAME.test(`${el.name} ${el.id}`);
   }
@@ -92,14 +141,14 @@
     const tag = el.tagName.toLowerCase();
     if (isProtected(el)) return `[${ref}] protected field ${label} (only the user fills this)`;
     if (tag === 'a') return `[${ref}] link ${label} -> ${/** @type {HTMLAnchorElement} */ (el).href.slice(0, 200)}`;
-    if (el instanceof HTMLInputElement) {
+    if (kind(el, 'HTMLInputElement')) {
       if (el.type === 'checkbox' || el.type === 'radio') return `[${ref}] ${el.type} ${label}${el.checked ? ' (checked)' : ''}`;
       if (['submit', 'button', 'reset'].includes(el.type)) return `[${ref}] button ${JSON.stringify(el.value || labelOf(el))}`;
       const value = el.value ? ` value=${JSON.stringify(el.value.slice(0, 60))}` : '';
       return `[${ref}] input ${el.type} ${label}${value}`;
     }
-    if (el instanceof HTMLTextAreaElement) return `[${ref}] textarea ${label}${el.value ? ` value=${JSON.stringify(el.value.slice(0, 60))}` : ''}`;
-    if (el instanceof HTMLSelectElement) {
+    if (kind(el, 'HTMLTextAreaElement')) return `[${ref}] textarea ${label}${el.value ? ` value=${JSON.stringify(el.value.slice(0, 60))}` : ''}`;
+    if (kind(el, 'HTMLSelectElement')) {
       const options = [...el.options].slice(0, 12).map((o) => o.text.trim()).join(' | ');
       return `[${ref}] select ${label} = ${JSON.stringify(el.selectedOptions[0]?.text ?? '')} options: ${options}`;
     }
@@ -142,9 +191,10 @@
     const lines = [];
     let total = 0;
     let unlisted = 0;
-    for (const el of document.querySelectorAll(INTERACTIVE)) {
+    const controls = roots(document).flatMap((root) => [...root.querySelectorAll(INTERACTIVE)]);
+    for (const el of controls) {
       if (el.closest('[data-keiroid-hidden]')) continue;
-      const rect = el.getBoundingClientRect();
+      const rect = box(el);
       if (rect.width === 0 || rect.height === 0) continue;
       total++;
       const near = rect.bottom > 0 && rect.top < reach && rect.right > 0 && rect.left < innerWidth;
@@ -208,10 +258,12 @@
       const el = find(ref);
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-      const rect = el.getBoundingClientRect();
+      const rect = box(el);
       const x = rect.left + rect.width / 2;
       const y = rect.top + rect.height / 2;
-      const top = document.elementFromPoint(x, y);
+      // Asked in the element's own document or shadow root, where a control inside a frame or a shadow tree is the top element.
+      const own = el.getBoundingClientRect();
+      const top = /** @type {Document} */ (el.getRootNode()).elementFromPoint?.(own.left + own.width / 2, own.top + own.height / 2);
       return { x, y, label: labelOf(el), protected: isProtected(el), covered: !!top && top !== el && !el.contains(top) };
     },
     /** Focus a field and select what's in it, so typing replaces it. */
@@ -221,7 +273,7 @@
       if (isProtected(el)) return { protected: true, label: labelOf(el) };
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
       /** @type {HTMLElement} */ (el).focus();
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+      if (kind(el, 'HTMLInputElement') || kind(el, 'HTMLTextAreaElement')) el.select();
       else if (/** @type {HTMLElement} */ (el).isContentEditable) {
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -233,7 +285,7 @@
     /** Pick an option in a <select> by its visible text. */
     choose(ref, text) {
       const el = find(ref);
-      if (!(el instanceof HTMLSelectElement)) return null;
+      if (!(kind(el, 'HTMLSelectElement'))) return null;
       const option = [...el.options].find((o) => o.text.trim().toLowerCase() === String(text).trim().toLowerCase());
       if (!option) return { ok: false, options: [...el.options].map((o) => o.text.trim()) };
       el.value = option.value;
@@ -249,7 +301,7 @@
     fileInput(ref) {
       const el = find(ref);
       if (!el) return null;
-      const ok = el instanceof HTMLInputElement && el.type === 'file';
+      const ok = kind(el, 'HTMLInputElement') && el.type === 'file';
       if (ok) el.scrollIntoView({ block: 'center', behavior: 'instant' });
       return { ok, label: labelOf(el), multiple: ok && el.multiple };
     },
@@ -270,6 +322,18 @@
         const timer = setTimeout(() => finish(present()), Math.max(0, Number(timeoutMs) || 0));
         const finish = (result) => { observer.disconnect(); clearTimeout(timer); resolve(result); };
         observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+      });
+    },
+    /** Resolves once nothing on the page has changed for idleMs, or after capMs. Pages that settle late (menus, lists, routes) are read after. */
+    quiet(idleMs, capMs) {
+      return new Promise((resolve) => {
+        let idle = 0;
+        let cap = 0;
+        const done = () => { observer.disconnect(); clearTimeout(idle); clearTimeout(cap); resolve(true); };
+        const observer = new MutationObserver(() => { clearTimeout(idle); idle = setTimeout(done, idleMs); });
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+        idle = setTimeout(done, idleMs);
+        cap = setTimeout(done, capMs);
       });
     },
     activeIsProtected() {
