@@ -12,7 +12,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
-import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, formatRead, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
+import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
 import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
@@ -20,6 +20,7 @@ import { lockToUser } from './private-file.js';
 import { isPrivateHost } from '../shared/net.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
+import { copySignIn } from './signins.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { cleanLog } from '../shared/timeline.js';
 import { safeName, uniquePath } from '../shared/downloads.js';
@@ -78,7 +79,9 @@ function asExpression(code) {
  */
 
 /** Settings agents may never change: their own permissions and ports. */
-const LOCKED_SETTINGS = new Set(['agentControl', 'agentsEnabled', 'agentPort', 'askBeforeActing', 'cdpPort', 'setupDone', 'siteRules', 'agentRunner', 'claudeModel', 'agentLiberal']);
+/** Tools most tasks never need. Agents start without them (each listed tool costs tokens on every call) and ask with `more`. */
+const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save'];
+const LOCKED_SETTINGS = new Set(['agentControl', 'agentsEnabled', 'agentPort', 'askBeforeActing', 'cdpPort', 'setupDone', 'siteRules', 'agentRunner', 'claudeModel', 'agentLiberal', 'signInSites', 'agentTools']);
 
 /** Agents may only load web pages and Keiroid pages: never file://, so a page can't talk an agent into reading local files. @param {string} input */
 function agentUrl(input) {
@@ -155,7 +158,7 @@ export class Agents extends EventEmitter {
     /**
      * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent).
      * until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
-     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, signin?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
      */
     this.pending = new Map();
   }
@@ -348,6 +351,26 @@ export class Agents extends EventEmitter {
     return real;
   }
 
+  /**
+   * Starts a session with the everyday tools only. `more` lists the rest and switches on the ones asked for.
+   * @param {McpServer} mcp @param {Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>} registered
+   */
+  hideAdvanced(mcp, registered) {
+    const hidden = ADVANCED_TOOLS.filter((name) => registered.has(name));
+    for (const name of hidden) registered.get(name)?.disable();
+    mcp.registerTool('more', {
+      description: 'More tools, off by default. With no names, lists them; with names, switches them on and they appear in your tool list.',
+      inputSchema: { tools: z.array(z.string().max(30)).max(20).optional() },
+    }, async ({ tools }) => {
+      const summary = (/** @type {string} */ name) => `${name}: ${(registered.get(name)?.description ?? '').split(/[.:]/)[0]}`;
+      if (!tools?.length) return text(hidden.filter((n) => !registered.get(n)?.enabled).map(summary).join('\n') || 'Every tool is already on.');
+      const wanted = tools.filter((n) => hidden.includes(n));
+      for (const name of wanted) registered.get(name)?.enable();
+      const unknown = tools.filter((n) => !hidden.includes(n));
+      return text(`${wanted.length ? `Now on: ${wanted.join(', ')}. ` : ''}${unknown.length ? `No such optional tool: ${unknown.join(', ')}.` : ''}`.trim());
+    });
+  }
+
   /** Keeps what the agent has seen of a tab (a few hundred tabs at most). @param {number} id @param {import('./reader.js').PageRead} page */
   remember(id, page) {
     this.seen.delete(id);
@@ -421,6 +444,28 @@ export class Agents extends EventEmitter {
       this.changed();
     });
     if (!allowed) throw new Refused('The user said no to this action.');
+  }
+
+  /**
+   * Lets an agent tab use the user's sign-in on a site. Always asked the first time, even for liberal agents: this is the one
+   * thing that gives an agent more than the web gives anyone. "Always" remembers the site (Settings → Agents & MCP).
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} site
+   */
+  async shareSignIn(tab, agent, site) {
+    if (!signInShared(this.store.settings.signInSites, site)) {
+      const id = crypto.randomUUID();
+      const allowed = await new Promise((resolve) => {
+        const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
+        this.pending.set(id, {
+          id, tabId: tab.id, agent, action: `use your signed-in ${site} session`, kind: 'approve', site, signin: true,
+          resolve: (/** @type {boolean} */ ok) => { clearTimeout(timer); resolve(ok); },
+        });
+        this.control?.attention(tab.id, `${agent} wants to use your signed-in ${site} session. Allow or Deny in Keiroid.`, id);
+        this.changed();
+      });
+      if (!allowed) throw new Refused('The user said no to using their sign-in.');
+    }
+    return copySignIn(site);
   }
 
   /**
@@ -612,10 +657,14 @@ export class Agents extends EventEmitter {
     // The handlers of the single-step tools, so `act` runs each step through exactly the same checks as calling it alone.
     /** @type {Map<string, (args: any) => Promise<any>>} */
     const handlers = new Map();
+    /** @type {Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>} */
+    const registered = new Map();
     const register = mcp.registerTool.bind(mcp);
     /** @type {any} */ (mcp).registerTool = (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ handler) => {
       handlers.set(name, handler);
-      return register(name, config, handler);
+      const tool = register(name, config, handler);
+      registered.set(name, tool);
+      return tool;
     };
     const who = () => agentName(mcp.server.getClientVersion()?.name);
 
@@ -750,9 +799,23 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       inputSchema: {
         url: z.string().min(1).max(4000), max_chars: z.number().int().min(1000).max(200_000).optional(),
         name: z.string().regex(/^[a-z][\w-]{0,29}$/i).optional().describe('A name to use for this tab instead of its id'),
+        signed_in: z.boolean().optional().describe("Use the user's sign-in on this site. They are asked first; passwords stay off limits"),
       },
-    }, guarded('open', (a) => a.url, async ({ url, max_chars, name }, agent, ctx) => {
-      const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, activate: false });
+    }, guarded('open', (a) => a.url, async ({ url, max_chars, name, signed_in }, agent, ctx) => {
+      const target = this.allowedUrl(url);
+      const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, activate: false });
+      if (signed_in) {
+        try {
+          const site = siteOf(target);
+          if (!site) throw new Refused('Signed-in tabs need an http(s) page.');
+          this.checkSite(target);
+          await this.shareSignIn(opened, agent, site);
+        } catch (error) {
+          this.tabs.close(opened.id);
+          throw error;
+        }
+        void opened.wc.loadURL(target).catch(() => {});
+      }
       ctx.tab = opened.id;
       if (name) this.tabNames.set(name, opened.id);
       opened.activity = { agent, text: `open ${url}`, at: Date.now() };
@@ -1241,6 +1304,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     this.browserTools(mcp, guarded, tab);
+    if (this.store.settings.agentTools === 'core') this.hideAdvanced(mcp, registered);
     return mcp;
   }
 

@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -35,7 +35,7 @@ function discover() {
   }
 }
 
-const server = new Server({ name: SERVER, version: '0.1.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
+const server = new Server({ name: SERVER, version: '0.1.0' }, { capabilities: { tools: { listChanged: true } }, instructions: INSTRUCTIONS });
 
 /** @type {Client | null} */
 let browser = null;
@@ -91,6 +91,8 @@ async function connect() {
     }
   }
   if (!client) throw new Error(NOT_RUNNING);
+  // `more` switches tools on in the browser: tell the app that is listing them.
+  client.setNotificationHandler(ToolListChangedNotificationSchema, () => server.sendToolListChanged().catch(() => {}));
   client.onclose = () => {
     browser = null;
   };

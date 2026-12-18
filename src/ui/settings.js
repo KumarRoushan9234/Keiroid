@@ -354,6 +354,20 @@ function sites(s) {
     h('div', { class: 'row add' }, input, button('Add', add)));
 }
 
+function signIns(s) {
+  const put = (list) => set({ signInSites: list });
+  const input = h('input', { class: 'text', placeholder: 'amazon.in', 'aria-label': 'Site', spellcheck: 'false', onkeydown: (e) => { if (e.key === 'Enter') add(); } });
+  const add = () => {
+    const host = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
+    if (!/^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(host)) return fail(new Error('Enter a site like example.com'));
+    put([...s.signInSites, host]);
+  };
+  return group('Sign-ins agents may use',
+    ...s.signInSites.map((host) => h('div', { class: 'row site' }, h('div', { class: 'label selectable' }, host),
+      h('button', { class: 'icon', icon: 'x', title: `Remove ${host}`, 'aria-label': `Remove ${host}`, onclick: () => put(s.signInSites.filter((x) => x !== host)) }))),
+    h('div', { class: 'row add' }, input, button('Add', add)));
+}
+
 function agents(s) {
   const a = state.agents;
   const b = state.bridge;
@@ -366,9 +380,10 @@ function agents(s) {
       a.enabled && a.connected.length ? row(h('div', { class: 'label' }, a.paused ? 'Paused' : 'Connected', h('div', { class: 'sub' }, a.connected.join(', '))),
         button(a.paused ? 'Resume' : 'Stop', () => call('agents:pause', !a.paused), a.paused ? 'primary' : 'danger')) : null,
       a.enabled && !a.connected.length && a.paused ? row('Paused', button('Resume', () => call('agents:pause', false), 'primary')) : null),
-    a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
+    a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), row(h('div', { class: 'label' }, 'Tools agents see', h('div', { class: 'sub' }, 'Fewer tools cost less on every call. Agents ask for the rest')), seg('agentTools', [['core', 'Everyday'], ['all', 'All']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
       row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'No Allow or Deny, uploads included. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
     a.enabled ? sites(s) : null,
+    a.enabled ? signIns(s) : null,
     a.enabled ? group('Connect apps', connectApps()) : null,
     a.enabled ? group('', h('details', { class: 'app manual' },
       h('summary', { class: 'row' }, h('div', { class: 'label' }, 'Manual setup'), h('span', { class: 'chev', icon: 'down' })),

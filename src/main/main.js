@@ -931,7 +931,9 @@ async function start() {
   handle('agents:always', async (id) => {
     const request = agents.pending.get(str(id, 100));
     if (!request?.site) return;
-    await applySettings({ siteRules: { ...store.settings.siteRules, [request.site]: 'allow' } });
+    await applySettings(request.signin
+      ? { signInSites: [...store.settings.signInSites, request.site] }
+      : { siteRules: { ...store.settings.siteRules, [request.site]: 'allow' } });
     agents.answer(request.id, true);
   });
   handle('copy', (text) => clipboard.writeText(str(text, 10_000)));

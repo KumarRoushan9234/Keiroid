@@ -14,6 +14,7 @@
     "start": "electron .",
     "test": "node --test test/*.test.js",
     "e2e": "node test/e2e.js",
+    "e2e:signin": "node test/signin-e2e.mjs",
     "typecheck": "tsc -p .",
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",
     "dist": "electron-builder --win nsis --publish never",

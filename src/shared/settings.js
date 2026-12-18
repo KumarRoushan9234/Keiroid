@@ -68,6 +68,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {AgentControl} agentControl  ask: agents use their own tabs and ask before touching yours. full: agents may drive
  *   every tab, the window and settings without asking (passwords stay off-limits). auto: full control, and the browser keeps
  *   running in the tray when the window closes, so agents work on their own.
+ * @property {'core' | 'all'} agentTools  core: agents start with the everyday tools (every tool costs tokens on every call) and ask for the rest with `more`. all: every tool is listed.
  * @property {import('./runners.js').RunnerId} agentRunner  The agent the Ask panel commands.
  * @property {string} claudeModel  Claude Code's model in the Ask panel, from CLAUDE_MODELS.
  * @property {'normal' | 'wide' | 'large'} askWidth
@@ -77,6 +78,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {boolean} closeAgentTabs  Close an agent's tabs once it disconnects, and any agent tab left unused.
  * @property {boolean} keepRunning  Keep running in the tray when the window closes, so agents can still use the browser.
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
+ * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
  * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
  */
@@ -144,6 +146,7 @@ export const DEFAULTS = Object.freeze({
   setupDone: false,
   agentControl: 'ask',
   agentLaunch: 'show',
+  agentTools: 'core',
   agentRunner: 'model',
   claudeModel: '',
   askWidth: 'normal',
@@ -153,6 +156,7 @@ export const DEFAULTS = Object.freeze({
   closeAgentTabs: true,
   systemNotifications: 'important',
   memorySaver: true,
+  signInSites: [],
   siteRules: {},
 });
 
@@ -263,12 +267,14 @@ export function cleanSettings(input, current = DEFAULTS) {
   if (input.lakeUrl !== undefined) s.lakeUrl = httpUrl(input.lakeUrl, s.lakeUrl);
   if (typeof input.lakeKb === 'string' && /^[\w-]{0,80}$/.test(input.lakeKb)) s.lakeKb = input.lakeKb;
   if (input.agentControl === 'ask' || input.agentControl === 'full' || input.agentControl === 'auto') s.agentControl = input.agentControl;
+  if (input.agentTools === 'core' || input.agentTools === 'all') s.agentTools = input.agentTools;
   if (input.agentLaunch === 'show' || input.agentLaunch === 'tray') s.agentLaunch = input.agentLaunch;
   if (CLAUDE_MODELS.includes(/** @type {any} */ (input.claudeModel))) s.claudeModel = /** @type {any} */ (input.claudeModel);
   if (input.askWidth === 'normal' || input.askWidth === 'wide' || input.askWidth === 'large') s.askWidth = input.askWidth;
   if (input.askSide === 'right' || input.askSide === 'left') s.askSide = input.askSide;
   if (RUNNER_IDS.includes(/** @type {any} */ (input.agentRunner))) s.agentRunner = /** @type {any} */ (input.agentRunner);
   if (input.systemNotifications === 'all' || input.systemNotifications === 'important' || input.systemNotifications === 'off') s.systemNotifications = input.systemNotifications;
+  if (Array.isArray(input.signInSites)) s.signInSites = [...new Set(input.signInSites.filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(h)))].slice(0, 100).sort();
   if (input.siteRules && typeof input.siteRules === 'object' && !Array.isArray(input.siteRules)) {
     /** @type {Record<string, 'allow' | 'ask' | 'block'>} */
     const rules = {};

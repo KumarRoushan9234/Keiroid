@@ -87,7 +87,8 @@ async function check(name, fn) {
 
 const { tools } = await client.listTools();
 await check('lists tools', async () => {
-  for (const name of ['search', 'open', 'read', 'click', 'type', 'screenshot', 'console', 'network', 'run_js']) assert.ok(tools.some((t) => t.name === name), name);
+  for (const name of ['search', 'open', 'read', 'click', 'type', 'act', 'more', 'screenshot', 'run_js']) assert.ok(tools.some((t) => t.name === name), name);
+  for (const name of ['console', 'devtools', 'newtab', 'upload']) assert.ok(!tools.some((t) => t.name === name), `${name} should start off`);
 });
 
 const opened = await tool('open', { url: `${base}/` });
@@ -140,7 +141,7 @@ await check('act runs several steps and stops at the first failure', async () =>
 await check('tool descriptions stay small', async () => {
   const size = tools.reduce((n, t) => n + (t.description?.length ?? 0), 0);
   if (process.env.E2E_DEBUG) console.log('tool description characters', size, tools.length);
-  assert.ok(size <= 7000, `tool descriptions are ${size} characters`);
+  assert.ok(size <= 4000, `tool descriptions are ${size} characters`);
 });
 await check('controls in shadow roots and frames can be used', async () => {
   const page = await tool('read', { tab: tabId, all: true });
@@ -198,6 +199,12 @@ await check('password fields are refused', async () => {
 await check('choose an option', async () => {
   const result = await tool('choose', { tab: tabId, ref: refFor(opened.text, /select/), option: 'Large' });
   assert.ok(!result.isError, result.text);
+});
+await check('more switches on the optional tools', async () => {
+  assert.match((await tool('more')).text, /devtools/);
+  assert.match((await tool('more', { tools: ['console', 'network', 'nope'] })).text, /Now on: console, network\. No such optional tool: nope/);
+  const now = await client.listTools();
+  assert.ok(now.tools.some((t) => t.name === 'console') && !now.tools.some((t) => t.name === 'devtools'));
 });
 await check('console and network logs', async () => {
   assert.match((await tool('console', { tab: tabId, errors_only: true })).text, /test error from page/);
