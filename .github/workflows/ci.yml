@@ -196,6 +196,8 @@ jobs:
 
   publish:
     needs: [version, build]
+    # A failed macOS build must not hold back Windows and Linux: the asset check below decides.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.version != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -209,8 +211,13 @@ jobs:
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           echo "$assets"
           missing=0
-          for pattern in '^Keiroid-Setup-.*\.exe$' '^Keiroid-.*-mac-.*\.dmg$' '^Keiroid-.*-linux-.*\.AppImage$' '^latest\.yml$' '^latest-mac\.yml$' '^latest-linux\.yml$'; do
+          # Windows and Linux are required.
+          for pattern in '^Keiroid-Setup-.*\.exe$' '^latest\.yml$' '^Keiroid-.*-linux-.*\.AppImage$' '^latest-linux\.yml$'; do
             echo "$assets" | grep -qE "$pattern" || { echo "::error::the release has nothing matching $pattern"; missing=1; }
+          done
+          # macOS is published when it built; a missing one is a warning, not a block.
+          for pattern in '^Keiroid-.*-mac-.*\.dmg$' '^latest-mac\.yml$'; do
+            echo "$assets" | grep -qE "$pattern" || echo "::warning::the release has no macOS file matching $pattern"
           done
           exit $missing
       - name: Checksums
