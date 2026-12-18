@@ -424,6 +424,16 @@ function data() {
     clear.dataset.sure = '1';
     clear.textContent = 'Clear all history?';
   }, 'danger');
+  const wipe = button('Delete', () => {
+    if (wipe.dataset.sure) {
+      wipe.disabled = true;
+      call('data:wipe').catch((error) => { wipe.disabled = false; fail(error); });
+      return;
+    }
+    wipe.dataset.sure = '1';
+    wipe.textContent = 'Click again to confirm';
+    setTimeout(() => { delete wipe.dataset.sure; wipe.textContent = 'Delete'; }, 5000);
+  }, 'danger');
   const profiles = h('div', {});
   call('profiles:list').then(({ current: here, all }) => profiles.replaceChildren(...all.map((name) =>
     row(name, name === here ? badge('This window') : button('Open', () => call('profiles:open', name).catch(fail))))));
@@ -434,6 +444,7 @@ function data() {
     group('Import', row('From', imports)),
     group('Profiles', profiles, row(h('input', { class: 'text', placeholder: 'New profile name', maxlength: 32, oninput: (e) => (newName = e.target.value) }),
       button('Create', () => call('profiles:open', newName).catch(fail), 'primary'))),
+    group('Everything', row('Delete all my data', wipe)),
   ];
 }
 

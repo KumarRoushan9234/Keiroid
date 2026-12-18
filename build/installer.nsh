@@ -45,6 +45,10 @@
   ${ifNot} ${isUpdated}
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your Keiroid data?$\r$\n$\r$\nThis removes history, bookmarks, saved passwords, settings and sign-ins on this computer, in every profile. It can't be undone.$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keepKeiroidData
     RMDir /r "$APPDATA\Keiroid"
+    ; Old-name folders too: Keiroid moves one over when it finds no Keiroid folder, so leaving one brings the data back.
+    RMDir /r "$APPDATA\Keiro"
+    RMDir /r "$APPDATA\Wayline"
+    RMDir /r "$APPDATA\Keiro Browser"
     keepKeiroidData:
   ${endIf}
 !macroend

@@ -24,6 +24,7 @@ import { timelineMarkdown } from '../shared/timeline.js';
 import { Notices } from './notices.js';
 import { installedBrowsers, signInWith, toElectronCookie } from './google-signin.js';
 import { APP_NAME, profilesRoot } from './identity.js';
+import { requestWipe, wipeIfRequested, wipeTargets } from './wipe.js';
 import { chromiumUserAgent, isGoogleAccounts } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { MAX_CLOSED, cleanTab, loadSession, saveSession } from './session.js';
@@ -86,6 +87,11 @@ app.on('open-file', (e, file) => {
   if (target) openFromOs(target);
 });
 
+// "Delete all my data" left a marker and restarted: delete before anything opens the folder.
+if (firstInstance) {
+  const testDir = process.env.KEIRO_DATA_DIR || process.env.KEIRO_PROFILES_ROOT || '';
+  wipeIfRequested(app.getPath('userData'), wipeTargets({ appData: app.getPath('appData'), baseDir: BASE_DIR, testDir }));
+}
 const store = new Store(app.getPath('userData'));
 for (const [name, value] of chromiumSwitches(store.settings)) app.commandLine.appendSwitch(name, value);
 const library = new Library(path.join(app.getPath('userData'), 'library.sqlite'));
@@ -734,7 +740,7 @@ async function start() {
   });
   handle('import:sources', () => importSources().map(({ id, name }) => ({ id, name })));
   handle('import:run', (id) => {
-    const data = readSource(str(id, 20));
+    const data = readSource(str(id, 60));
     const added = library.import(data);
     return `${data.name}: ${added.bookmarks} bookmarks, ${added.history} pages`;
   });
@@ -857,6 +863,11 @@ async function start() {
   handle('accounts:google-sign-out', () => tabs.create('https://accounts.google.com/Logout').id);
   handle('update:install', () => updater.install());
   handle('update:check', () => updater.check());
+  handle('data:wipe', () => {
+    requestWipe(app.getPath('userData'));
+    app.relaunch();
+    app.quit();
+  });
   handle('profiles:list', () => {
     const others = fs.existsSync(PROFILES_DIR) ? fs.readdirSync(PROFILES_DIR, { withFileTypes: true }).filter((d) => d.isDirectory() && PROFILE_NAME.test(d.name)).map((d) => d.name) : [];
     return { current: PROFILE, all: ['Default', ...others.filter((n) => n !== 'Default').sort()] };

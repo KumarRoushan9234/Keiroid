@@ -5,11 +5,11 @@ const REPO = '__REPO__';
 
 /** Which installer each platform gets, in the order shown. */
 const FILES = [
-  { os: 'windows', name: 'Windows', kind: 'Installer', test: /^Keiroid-Setup-.*\.exe$/ },
-  { os: 'mac-arm64', name: 'macOS (Apple silicon)', kind: 'Disk image', test: /^Keiroid-.*-mac-arm64\.dmg$/ },
-  { os: 'mac-x64', name: 'macOS (Intel)', kind: 'Disk image', test: /^Keiroid-.*-mac-x64\.dmg$/ },
-  { os: 'linux', name: 'Linux', kind: 'AppImage', test: /^Keiroid-.*-linux-x64\.AppImage$/ },
-  { os: 'linux-tar', name: 'Linux', kind: 'tar.gz', test: /^Keiroid-.*-linux-x64\.tar\.gz$/ },
+  { os: 'windows', name: 'Windows 10 or 11 (64-bit)', kind: 'Installer .exe', test: /^Keiroid-Setup-.*\.exe$/ },
+  { os: 'mac-arm64', name: 'macOS 13+ (Apple silicon)', kind: 'Disk image .dmg', test: /^Keiroid-.*-mac-arm64\.dmg$/ },
+  { os: 'mac-x64', name: 'macOS 13+ (Intel)', kind: 'Disk image .dmg', test: /^Keiroid-.*-mac-x64\.dmg$/ },
+  { os: 'linux', name: 'Linux 64-bit, any distro', kind: 'AppImage', test: /^Keiroid-.*-linux-(x64|x86_64)\.AppImage$/ },
+  { os: 'linux-tar', name: 'Linux 64-bit, portable', kind: 'tar.gz', test: /^Keiroid-.*-linux-x64\.tar\.gz$/ },
 ];
 
 /** This computer's platform, as one of FILES' os values. */

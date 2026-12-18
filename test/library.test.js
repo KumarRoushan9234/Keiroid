@@ -59,7 +59,7 @@ test('import: merges with what is there, skips non-web URLs, counts what was add
     history: [{ url: 'https://a.dev/', title: 'Old A', visits: 9, lastAt: 1 }, { url: 'https://b.dev/', title: 'B', visits: 3, lastAt: 2 }, { url: 'chrome://settings', title: 'x', visits: 1, lastAt: 3 }],
     bookmarks: [{ url: 'https://b.dev/', title: 'B', folder: 'Chrome/Bar', addedAt: 4 }],
   });
-  assert.deepEqual(added, { history: 2, bookmarks: 1 });
+  assert.deepEqual(added, { history: 1, bookmarks: 1 }, 'a.dev was already there: merged, not counted');
   const a = lib.history('a.dev')[0];
   assert.equal(a.visits, 9);
   assert.equal(a.title, 'A', 'our own title wins');
@@ -103,4 +103,13 @@ test('chromium import: reads a History file with real-size timestamps, skips hid
   } finally {
     fs.rmSync(file, { force: true });
   }
+});
+
+test('import: importing the same pages again counts none as added', () => {
+  const lib = new Library(':memory:');
+  const data = { history: [{ url: 'https://a.example/', title: 'A', visits: 2, lastAt: 1000 }, { url: 'https://b.example/', title: 'B', visits: 1, lastAt: 2000 }], bookmarks: [] };
+  assert.equal(lib.import(data).history, 2);
+  assert.equal(lib.import(data).history, 0);
+  assert.equal(lib.import({ history: [...data.history, { url: 'https://c.example/', title: 'C', visits: 1, lastAt: 3000 }], bookmarks: [] }).history, 1);
+  lib.close();
 });

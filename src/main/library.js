@@ -278,10 +278,16 @@ export class Library {
     const h = this.db.prepare(`INSERT INTO history (url, title, visits, last_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(url) DO UPDATE SET visits = max(visits, excluded.visits), last_at = max(last_at, excluded.last_at), title = CASE WHEN title = '' THEN excluded.title ELSE title END`);
     const b = this.db.prepare('INSERT INTO bookmarks (url, title, folder, added_at) VALUES (?, ?, ?, ?) ON CONFLICT(url) DO NOTHING');
+    const seen = this.db.prepare('SELECT 1 FROM history WHERE url = ?');
     const added = { history: 0, bookmarks: 0 };
     this.db.exec('BEGIN');
     try {
-      for (const e of history) if (rememberable(e.url)) added.history += Number(h.run(e.url, e.title.slice(0, 500), Math.max(1, e.visits), e.lastAt).changes);
+      for (const e of history) {
+        if (!rememberable(e.url)) continue;
+        const isNew = !seen.get(e.url);
+        h.run(e.url, e.title.slice(0, 500), Math.max(1, e.visits), e.lastAt);
+        if (isNew) added.history++; // a page already in the history is merged, not counted
+      }
       for (const e of bookmarks) if (rememberable(e.url)) added.bookmarks += Number(b.run(e.url, e.title.slice(0, 500), e.folder.slice(0, 200), e.addedAt).changes);
       this.db.exec('COMMIT');
     } catch (error) {

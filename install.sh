@@ -9,7 +9,7 @@ REPO="${KEIROID_REPO:-KumarRoushan9234/Keiroid}"
 API="https://api.github.com/repos/$REPO/releases/latest"
 
 case "$(uname -s)" in
-  Linux) PATTERN='Keiroid-[0-9.]+-linux-x64\.AppImage' ;;
+  Linux) PATTERN='Keiroid-[0-9.]+-linux-(x64|x86_64)\.AppImage' ;;
   Darwin) if [ "$(uname -m)" = "arm64" ]; then PATTERN='Keiroid-[0-9.]+-mac-arm64\.dmg'; else PATTERN='Keiroid-[0-9.]+-mac-x64\.dmg'; fi ;;
   *) echo "This script is for macOS and Linux. On Windows use install.ps1." >&2; exit 1 ;;
 esac

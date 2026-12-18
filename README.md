@@ -28,6 +28,20 @@ curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/insta
 
 The scripts download the latest [release](https://github.com/KumarRoushan9234/Keiroid/releases/latest), check it against `SHA256SUMS.txt`, and start the installer. Read them first if you like: they are `install.ps1` and `install.sh` in this repository. Or download an installer from the releases page yourself. Builds are unsigned for now, so Windows SmartScreen and macOS Gatekeeper will warn.
 
+## Which file is mine
+
+| System | File | Needs | Status |
+| --- | --- | --- | --- |
+| Windows 10 or 11, 64-bit (Intel, AMD) | `Keiroid-Setup-<version>.exe` | Nothing else | Built and tested on Windows 11 |
+| Windows on ARM | the same `.exe` | Runs under Windows' x64 emulation | No native ARM build, untested |
+| macOS 13 Ventura or newer, Apple silicon | `Keiroid-<version>-mac-arm64.dmg` | Nothing else | Not published yet, the macOS build is being fixed |
+| macOS 13 or newer, Intel | `Keiroid-<version>-mac-x64.dmg` | Nothing else | Not published yet |
+| Linux 64-bit (x86_64): Ubuntu, Debian, Fedora, Arch, openSUSE and the like | `Keiroid-<version>-linux-x64.AppImage` | A distro release its maker still supports. On Ubuntu 22.04 and newer you may need `libfuse2`, or run it with `--appimage-extract-and-run` | Built; unit tests pass on Ubuntu, the app itself has not been launched on Linux yet |
+| Linux 64-bit, no AppImage | `Keiroid-<version>-linux-x64.tar.gz` | Unpack it and run the Keiroid program inside | Built, untested |
+| Linux on ARM (Raspberry Pi and similar), 32-bit anything | none | | Not built |
+
+The limits come from Electron, the runtime Keiroid is built on: Windows 10 and up, macOS 13 and up, and Linux distros that are still supported by both Chromium and their maker. There are no `.deb` or `.rpm` packages yet, so on Debian, Ubuntu, Fedora and friends use the AppImage.
+
 From source:
 
 ```powershell
@@ -37,7 +51,7 @@ npm install
 npm start
 ```
 
-Uninstalling asks whether to delete your data (history, bookmarks, saved passwords, settings, sign-ins) or keep it for a later install. Updates never ask and never delete anything.
+Uninstalling asks whether to delete your data (history, bookmarks, saved passwords, settings, sign-ins) or keep it for a later install. Updates never ask and never delete anything. To start clean without uninstalling, use Settings, Your data, Delete all my data: it removes every profile on this computer and restarts Keiroid empty.
 
 ## Use it from Claude Code
 

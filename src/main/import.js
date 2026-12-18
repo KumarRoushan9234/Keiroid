@@ -9,6 +9,7 @@ const MAX_HISTORY_ROWS = 50_000;
 const CHROME_EPOCH_OFFSET_MS = 11_644_473_600_000;
 
 /** @typedef {{ id: string, name: string, dir: string }} Source */
+/** Where to look: the real folders by default, a fake home in tests. @typedef {{ home?: string, local?: string, platform?: NodeJS.Platform }} Where */
 
 /** @param {number | bigint | string} t Chromium time. */
 export const chromeTime = (t) => {
@@ -16,19 +17,48 @@ export const chromeTime = (t) => {
   return ms > 0 ? ms : 0;
 };
 
-/** The "Default" profile folder of each browser, where it is installed. @returns {Source[]} */
-export function sources() {
-  const home = os.homedir();
-  const local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-  const roots = process.platform === 'win32'
-    ? { chrome: [local, 'Google', 'Chrome', 'User Data'], edge: [local, 'Microsoft', 'Edge', 'User Data'], brave: [local, 'BraveSoftware', 'Brave-Browser', 'User Data'] }
-    : process.platform === 'darwin'
-      ? { chrome: [home, 'Library', 'Application Support', 'Google', 'Chrome'], edge: [home, 'Library', 'Application Support', 'Microsoft Edge'], brave: [home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'] }
-      : { chrome: [home, '.config', 'google-chrome'], edge: [home, '.config', 'microsoft-edge'], brave: [home, '.config', 'BraveSoftware', 'Brave-Browser'] };
-  const names = { chrome: 'Chrome', edge: 'Edge', brave: 'Brave' };
-  return Object.entries(roots)
-    .map(([id, parts]) => ({ id, name: names[/** @type {keyof typeof names} */ (id)], dir: path.join(...parts, 'Default') }))
-    .filter((s) => fs.existsSync(s.dir));
+const BROWSERS = /** @type {const} */ ({ chrome: 'Chrome', edge: 'Edge', brave: 'Brave' });
+
+/** The folder that holds each browser's profiles. @param {Where} where */
+function roots({ home = os.homedir(), local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), platform = process.platform } = {}) {
+  if (platform === 'win32') return { chrome: [local, 'Google', 'Chrome', 'User Data'], edge: [local, 'Microsoft', 'Edge', 'User Data'], brave: [local, 'BraveSoftware', 'Brave-Browser', 'User Data'] };
+  if (platform === 'darwin') return { chrome: [home, 'Library', 'Application Support', 'Google', 'Chrome'], edge: [home, 'Library', 'Application Support', 'Microsoft Edge'], brave: [home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'] };
+  return { chrome: [home, '.config', 'google-chrome'], edge: [home, '.config', 'microsoft-edge'], brave: [home, '.config', 'BraveSoftware', 'Brave-Browser'] };
+}
+
+/** The names people gave their profiles ("Work"), from the browser's Local State. @param {string} root @returns {Record<string, string>} */
+function profileNames(root) {
+  try {
+    const cache = JSON.parse(fs.readFileSync(path.join(root, 'Local State'), 'utf8').replace(/^\uFEFF/, ''))?.profile?.info_cache ?? {};
+    return Object.fromEntries(Object.entries(cache).map(([dir, info]) => [dir, String(/** @type {any} */ (info)?.name ?? '')]));
+  } catch {
+    return {};
+  }
+}
+
+/** Every profile of each browser that is installed and has history or bookmarks. @param {Where} [where] @returns {Source[]} */
+export function sources(where = {}) {
+  /** @type {Source[]} */
+  const found = [];
+  for (const [id, parts] of Object.entries(roots(where))) {
+    const root = path.join(...parts);
+    if (!fs.existsSync(root)) continue;
+    const label = BROWSERS[/** @type {keyof typeof BROWSERS} */ (id)];
+    const names = profileNames(root);
+    const dirs = fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && /^(Default|Profile \d+)$/.test(d.name))
+      .filter((d) => fs.existsSync(path.join(root, d.name, 'History')) || fs.existsSync(path.join(root, d.name, 'Bookmarks')))
+      .map((d) => d.name)
+      .sort((x, y) => (x === 'Default' ? -1 : y === 'Default' ? 1 : x.localeCompare(y, undefined, { numeric: true })));
+    // One profile: just "Chrome". Several: "Chrome (Work)", the folder name when it has no name, and both when two share a name.
+    const given = dirs.map((dir) => names[dir] || dir);
+    dirs.forEach((dir, i) => {
+      const twin = given.filter((g) => g === given[i]).length > 1;
+      const name = dirs.length === 1 ? label : `${label} (${twin && given[i] !== dir ? `${given[i]}, ${dir}` : given[i]})`;
+      found.push({ id: `${id}:${dir}`, name, dir: path.join(root, dir) });
+    });
+  }
+  return found;
 }
 
 /**
@@ -64,7 +94,13 @@ export function parseBookmarks(json) {
 /** Read history from a copy, since the browser keeps its own file locked. @param {string} file */
 export function readHistory(file) {
   const copy = path.join(os.tmpdir(), `keiro-import-${process.pid}-${Date.now()}.sqlite`);
-  fs.copyFileSync(file, copy);
+  try {
+    fs.copyFileSync(file, copy);
+  } catch (error) {
+    const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') throw new Error('The browser has its history locked. Close it and try again.');
+    throw error;
+  }
   try {
     const db = new DatabaseSync(copy, { readOnly: true });
     try {
@@ -81,9 +117,9 @@ export function readHistory(file) {
   }
 }
 
-/** Everything we take from one browser. @param {string} id */
-export function readSource(id) {
-  const source = sources().find((s) => s.id === id);
+/** Everything we take from one browser profile. @param {string} id @param {Where} [where] */
+export function readSource(id, where = {}) {
+  const source = sources(where).find((s) => s.id === id);
   if (!source) throw new Error('That browser is not on this computer.');
   const bookmarksFile = path.join(source.dir, 'Bookmarks');
   const historyFile = path.join(source.dir, 'History');

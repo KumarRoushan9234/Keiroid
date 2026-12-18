@@ -67,7 +67,7 @@ async function connect(match) {
 
 const ui = await connect((t) => t.url.endsWith('/src/ui/index.html'));
 if (!ui) throw new Error(`No Keiroid UI on port ${PORT}. Start the test browser first.`);
-const invoke = (/** @type {string} */ channel, /** @type {unknown[]} */ ...args) => ui.evaluate(`window.keiro.invoke(${JSON.stringify(channel)}, ...${JSON.stringify(args)})`);
+const invoke = (/** @type {string} */ channel, /** @type {unknown[]} */ ...args) => ui.evaluate(`window.keiroid.invoke(${JSON.stringify(channel)}, ...${JSON.stringify(args)})`);
 
 let count = 0;
 try {
@@ -111,7 +111,7 @@ try {
         await wait(450);
         await menu.shot(`menu-main-${tag}-${w}`);
         count++;
-        await menu.evaluate(`window.keiro.invoke('menu:close')`);
+        await menu.evaluate(`window.keiroid.invoke('menu:close')`);
         await menu.reset();
       }
     }

@@ -138,7 +138,7 @@
       ],
       "category": "Network",
       "icon": "build/icon.png",
-      "artifactName": "Keiroid-${version}-linux-${arch}.${ext}"
+      "artifactName": "Keiroid-${version}-linux-x64.${ext}"
     },
     "publish": [
       {
