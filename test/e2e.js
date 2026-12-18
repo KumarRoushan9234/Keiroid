@@ -143,6 +143,30 @@ await check('controls in shadow roots and frames can be used', async () => {
   assert.ok((await tool('click', { tab: tabId, ref: refFor(page.text, /Frame go/) })).text.includes('Clicked'));
   assert.match(await out(), /Frame clicked/);
 });
+await check('tabs can be named', async () => {
+  const named = await tool('open', { url: `${base}/second`, name: 'second-page' });
+  assert.ok(!named.isError, named.text);
+  assert.match((await tool('read', { tab: 'second-page' })).text, /You made it/);
+  assert.match((await tool('tabs')).text, /\[second-page\]/);
+  const wrong = await tool('read', { tab: 'nothing-here' });
+  assert.ok(wrong.isError);
+  assert.match(wrong.text, /Invalid arguments for tool read/);
+  assert.ok(!(await tool('close', { tab: 'second-page' })).isError);
+  assert.ok((await tool('read', { tab: 'second-page' })).isError, 'a closed tab name stops working');
+});
+await check('a handoff can run in the background', async () => {
+  const none = await tool('wait', { tab: tabId, handoff: 'abcd1234' });
+  assert.ok(none.isError);
+  assert.match(none.text, /No background handoff/);
+  const side = await tool('open', { url: `${base}/second`, name: 'side' });
+  const started = await tool('handoff', { tab: 'side', task: 'test handoff', background: true });
+  assert.ok(!started.isError, started.text);
+  const id = started.text.match(/handoff ([0-9a-f]{8})/)?.[1];
+  assert.ok(id, started.text);
+  const waiting = await tool('wait', { tab: 'side', handoff: id, timeout_ms: 300 });
+  assert.match(waiting.text, /Still waiting for the user/, side.text);
+  await tool('close', { tab: 'side' });
+});
 await check('a page cannot redirect a click with forged refs', async () => {
   const click = await tool('click', { tab: tabId, ref: refFor(opened.text, /button "Say hi"/) });
   assert.ok(!click.isError, click.text);

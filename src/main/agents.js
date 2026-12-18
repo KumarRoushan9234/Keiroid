@@ -132,6 +132,10 @@ export class Agents extends EventEmitter {
     this.token = '';
     this.port = 0;
     this.paused = false;
+    /** Handoffs an agent started without waiting, by short id: wait with handoff=id collects the answer. @type {Map<string, Promise<{ done: boolean, note: string }>>} */
+    this.handoffs = new Map();
+    /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
+    this.tabNames = new Map();
     /** @type {http.Server | null} */
     this.server = null;
     /** @type {Map<string, { transport: StreamableHTTPServerTransport, mcp: McpServer }>} */
@@ -354,6 +358,11 @@ export class Agents extends EventEmitter {
     tab.lastUsed = Date.now();
     if (tab.owner === 'agent') this.tabs.raise(tab);
     if (tab.sleeping) await this.tabs.wake(tab);
+    // A page whose process died gets loaded again, so the next action works instead of failing on a dead page.
+    if (tab.wc.isCrashed()) {
+      tab.wc.reload();
+      await settled(tab.wc);
+    }
     await cdp.watchDialogs(tab.wc).catch(() => {});
     const open = cdp.openDialog(tab.wc);
     if (open && !opts.dialog) throw new Refused(`The page shows a ${open.type} dialog: "${open.message}". Answer it with the dialog tool first.`);
@@ -409,12 +418,12 @@ export class Agents extends EventEmitter {
    * reports the job done by itself), with their note for the agent; `done` is false if they cancel, agents are
    * stopped, or time runs out. They can ask for more time, up to HANDOFF_MAX_MS.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {() => Promise<boolean>} [cleared]
-   * @returns {Promise<{ done: boolean, note: string }>}
+   * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
    */
   handoff(tab, agent, action, cleared) {
     const id = crypto.randomUUID();
     const started = Date.now();
-    return new Promise((resolve) => {
+    const answered = new Promise((resolve) => {
       /** @type {NodeJS.Timeout | undefined} */
       let poll;
       let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
@@ -433,6 +442,14 @@ export class Agents extends EventEmitter {
       else this.tabs.activate(tab.id);
       this.changed();
     });
+    return Object.assign(answered, { id });
+  }
+
+  /** What an agent is told when a handoff ends. @param {import('./tabs.js').Tab} t @param {{ done: boolean, note: string }} answer */
+  async handoffResult(t, { done, note }) {
+    await settled(t.wc);
+    const said = note ? `\nThe user's note: ${note}` : '';
+    return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`;
   }
 
   /** "More time" on a handoff. @param {string} id */
@@ -628,7 +645,17 @@ export class Agents extends EventEmitter {
       }
     };
 
-    const tab = z.number().int().describe('Tab id from open or tabs');
+    const tab = z.union([
+      z.number().int(),
+      z.string().min(1).max(30).transform((name, ctx) => {
+        const id = this.tabNames.get(name);
+        if (id === undefined || !this.tabs.get(id)) {
+          ctx.issues.push({ code: 'custom', message: `No tab named "${name}". Use the id from open or tabs.`, input: name });
+          return z.NEVER;
+        }
+        return id;
+      }),
+    ]).describe('Tab id from open or tabs, or the name given to open');
     const ref = z.string().regex(/^e\d+$/).describe('Control ref from read, like e12');
 
     mcp.registerTool('search', {
@@ -692,15 +719,19 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }, guarded('tabs', () => '', async () => {
       const rows = [...this.tabs.all.values()].filter((t) => this.reachable(t));
       const kind = (/** @type {import('./tabs.js').Tab} */ t) => (t.owner === 'agent' ? 'agent ' : t.shared ? 'shared' : 'user  ');
-      return text(rows.map((t) => `${t.id}${t.id === this.tabs.activeId ? '*' : ' '} ${kind(t)}  ${t.restore?.entries[t.restore.index]?.title ?? t.wc.getTitle()}  ${t.restore?.entries[t.restore.index]?.url ?? t.wc.getURL()}`).join('\n') || 'No tabs yet. Use open.');
+      return text(rows.map((t) => `${t.id}${t.id === this.tabs.activeId ? '*' : ' '} ${kind(t)}  ${t.restore?.entries[t.restore.index]?.title ?? t.wc.getTitle()}  ${t.restore?.entries[t.restore.index]?.url ?? t.wc.getURL()}${[...this.tabNames].filter(([, id]) => id === t.id).map(([n]) => `  [${n}]`).join('')}`).join('\n') || 'No tabs yet. Use open.');
     }));
 
     mcp.registerTool('open', {
       description: 'Open a URL (or search words) in a new agent tab and return the page as read would.',
-      inputSchema: { url: z.string().min(1).max(4000), max_chars: z.number().int().min(1000).max(200_000).optional() },
-    }, guarded('open', (a) => a.url, async ({ url, max_chars }, agent, ctx) => {
+      inputSchema: {
+        url: z.string().min(1).max(4000), max_chars: z.number().int().min(1000).max(200_000).optional(),
+        name: z.string().regex(/^[a-z][\w-]{0,29}$/i).optional().describe('A name to use for this tab instead of its id'),
+      },
+    }, guarded('open', (a) => a.url, async ({ url, max_chars, name }, agent, ctx) => {
       const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, activate: false });
       ctx.tab = opened.id;
+      if (name) this.tabNames.set(name, opened.id);
       opened.activity = { agent, text: `open ${url}`, at: Date.now() };
       await settled(opened.wc);
       await this.leaveBlocked(opened).catch((error) => { this.tabs.close(opened.id); throw error; });
@@ -871,13 +902,22 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       description: 'Wait until text or a CSS selector appears on the page (gone=true: until it disappears). With neither, wait for the page to finish loading.',
       inputSchema: {
         tab, text: z.string().max(500).optional(), selector: z.string().max(500).optional(), gone: z.boolean().optional(),
+        handoff: z.string().max(20).optional().describe('Wait for the user to finish a background handoff'),
         timeout_ms: z.number().int().min(100).max(60_000).optional().describe('Default 10000'),
       },
       annotations: { readOnlyHint: true },
-    }, guarded('wait', (a) => a.text ?? a.selector ?? 'load', async ({ tab: id, text: needle, selector, gone, timeout_ms }) => {
-      const t = await this.usableTab(id);
+    }, guarded('wait', (a) => a.handoff ? `handoff ${a.handoff}` : a.text ?? a.selector ?? 'load', async ({ tab: id, text: needle, selector, gone, handoff, timeout_ms }) => {
+      const t = await this.usableTab(id, { dialog: Boolean(handoff) });
       const timeout = timeout_ms ?? 10_000;
       const started = Date.now();
+      if (handoff) {
+        const asked = this.handoffs.get(handoff);
+        if (!asked) throw new Refused(`No background handoff ${handoff}. It may already have been collected.`);
+        const answer = await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, timeout, null))]);
+        if (!answer) return text(`Still waiting for the user (handoff ${handoff}). Call wait with this handoff again.`);
+        this.handoffs.delete(handoff);
+        return text(await this.handoffResult(t, /** @type {{ done: boolean, note: string }} */ (answer)));
+      }
       if (!needle && !selector) {
         await settled(t.wc, timeout);
         return text(`${t.wc.isLoading() ? 'Still loading' : 'Loaded'} after ${Date.now() - started} ms: ${t.wc.getTitle()} ${t.wc.getURL()}`);
@@ -902,15 +942,21 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
 
     mcp.registerTool('handoff', {
       description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note.',
-      inputSchema: { tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"') },
-    }, guarded('handoff', (a) => a.task, async ({ tab: id, task }, agent) => {
+      inputSchema: {
+        tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"'),
+        background: z.boolean().optional().describe('Return at once with an id, so you can keep working; collect the answer with wait handoff=id'),
+      },
+    }, guarded('handoff', (a) => a.task, async ({ tab: id, task, background }, agent) => {
       const t = await this.usableTab(id);
       // The agent's client shows this as a log line in its chat; the user also gets Keiroid's own notification.
       void mcp.server.sendLoggingMessage({ level: 'warning', logger: SERVER, data: `Waiting for you in Keiroid: ${task}. Open the tab, then click Done (or leave a note).` }).catch(() => {});
-      const { done, note } = await this.handoff(t, agent, task);
-      await settled(t.wc);
-      const said = note ? `\nThe user's note: ${note}` : '';
-      return text(done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`);
+      const asked = this.handoff(t, agent, task);
+      if (background) {
+        const short = asked.id.slice(0, 8);
+        this.handoffs.set(short, asked);
+        return text(`Waiting for the user in tab ${id} (handoff ${short}). Keep working elsewhere, and call wait with handoff="${short}" when you need the answer.`);
+      }
+      return text(await this.handoffResult(t, await asked));
     }));
 
     mcp.registerTool('navigate', {
@@ -1168,7 +1214,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
   /**
    * Tools for the browser itself: status and usage for everyone; window, settings, the user's tabs, history and
    * downloads only with full control.
-   * @param {McpServer} mcp @param {any} guarded @param {z.ZodNumber} tab
+   * @param {McpServer} mcp @param {any} guarded @param {z.ZodType<number>} tab
    */
   browserTools(mcp, guarded, tab) {
     const control = this.control;
