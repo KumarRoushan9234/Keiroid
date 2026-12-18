@@ -133,7 +133,7 @@ async function runTask(anthropic, name, task, site) {
   return { server: name, task: task.id, ok: !error && task.ok(site.state, answer), calls, inputTokens, outputTokens, seconds: Math.round((Date.now() - started) / 100) / 10, error };
 }
 
-/** The numbers the README charts are drawn from (scripts/charts.mjs). */
+/** The numbers the README charts are drawn from (scripts/readme-charts.mjs). */
 function saveJson(name, data) {
   const file = path.join(root, 'docs', 'bench', name);
   fs.mkdirSync(path.dirname(file), { recursive: true });

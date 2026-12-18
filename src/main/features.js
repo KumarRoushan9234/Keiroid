@@ -4,9 +4,9 @@ import { app, dialog, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { NEW_TAB } from '../shared/address.js';
+import { NEW_TAB, fileUrlOf } from '../shared/address.js';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from '../shared/backgrounds.js';
-import { Downloads } from '../shared/downloads.js';
+import { Downloads, safeName } from '../shared/downloads.js';
 import { readPage } from './reader.js';
 
 /** Files that can run code when opened: ask before opening them. */
@@ -266,6 +266,11 @@ export function registerFeatures(ctx) {
     'new-tab': () => { tabs.create(NEW_TAB); ctx.focusAddress(); },
     'private-tab': newPrivateTab,
     'reopen-tab': ctx.reopenClosed,
+    // Any file: web pages, PDFs, pictures and text show in a tab; what Chromium can't show downloads, as it does anywhere.
+    'open-file': async () => {
+      const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Open file', properties: ['openFile', 'multiSelections'] });
+      for (const file of picked.filePaths) tabs.create(fileUrlOf(file));
+    },
     'close-tab': () => tabs.activeId !== null && tabs.close(tabs.activeId),
     'duplicate-tab': () => tabs.active && tabs.duplicate(tabs.active),
     'pin-tab': () => tabs.active && tabs.togglePin(tabs.active),
@@ -276,6 +281,18 @@ export function registerFeatures(ctx) {
     downloads: () => ctx.togglePanel('downloads'),
     find: openFind,
     print: () => tabs.active?.wc.print(),
+    // The page as it is now, with its pictures and styles in a folder beside it. No shortcut: web apps use Ctrl+S themselves.
+    'save-page': async () => {
+      const tab = tabs.active;
+      if (!tab || tab.internal || !/^(https?|file):/.test(tab.wc.getURL())) return;
+      const picked = await dialog.showSaveDialog(/** @type {any} */ (win), { title: 'Save page', defaultPath: path.join(process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'), safeName(`${tab.wc.getTitle() || 'page'}.html`)), filters: [{ name: 'Web page', extensions: ['html'] }] });
+      if (picked.canceled || !picked.filePath) return;
+      await tab.wc.savePage(picked.filePath, 'HTMLComplete').then(() => toast('Page saved'), () => toast('Could not save the page'));
+    },
+    'view-source': () => {
+      const url = tabs.active?.wc.getURL() ?? '';
+      if (/^(https?|file):/.test(url)) tabs.create(`view-source:${url}`);
+    },
     reader: () => void openReader(),
     fullscreen: () => win.setFullScreen(!win.isFullScreen()),
     'zoom-in': () => zoom(0.5),
@@ -308,6 +325,7 @@ export function registerFeatures(ctx) {
       item('New tab', 'new-tab', 'plus', 'CmdOrCtrl+T'),
       item('New private tab', 'private-tab', 'mask', 'CmdOrCtrl+Shift+N'),
       item('Reopen closed tab', 'reopen-tab', 'history', 'CmdOrCtrl+Shift+T'),
+      item('Open file', 'open-file', 'folder', 'CmdOrCtrl+O'),
       { type: 'separator' },
       item('History', 'history', 'history', 'CmdOrCtrl+H'),
       item('Bookmarks', 'bookmarks', 'bookmark', 'CmdOrCtrl+Shift+O'),
@@ -322,6 +340,8 @@ export function registerFeatures(ctx) {
       { ...item('Find in page', 'find', 'search', 'CmdOrCtrl+F'), enabled: web },
       { ...item('Reader mode', 'reader', 'book', 'Alt+R'), enabled: web },
       { ...item('Print', 'print', 'print', 'CmdOrCtrl+P'), enabled: web },
+      { ...item('Save page as…', 'save-page', 'download'), enabled: web },
+      { ...item('View page source', 'view-source', 'code', 'CmdOrCtrl+U'), enabled: web },
       { label: 'Zoom', icon: 'zoomIn', submenu: [item('Zoom in', 'zoom-in', 'zoomIn', 'CmdOrCtrl+='), item('Zoom out', 'zoom-out', 'zoomOut', 'CmdOrCtrl+-'), item('Actual size', 'zoom-reset', 'search', 'CmdOrCtrl+0')] },
       item('Full screen', 'fullscreen', 'fullscreen', 'F11'),
       { ...item(tabs.splitShown() ? 'Close split view' : 'Split view', 'split-view', 'split'), enabled: Boolean(tab) },

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plainHost } from '../shared/home.js';
-import { NEW_TAB, hostOf, isFile, launchTarget } from '../shared/address.js';
+import { NEW_TAB, fileUrlOf, hostOf, isFile, launchTarget } from '../shared/address.js';
 import { Agents } from './agents.js';
 import { registerFeatures } from './features.js';
 import { Chats } from './chats.js';
@@ -580,6 +580,14 @@ async function start() {
     if (!first) return;
     tabs.navigate(tabs.create().id, first);
   });
+  // Files dropped on the strip or the sidebar: the UI passes paths (webUtils), main keeps only files that exist.
+  handle('tab:drop-files', (paths) => {
+    if (!Array.isArray(paths)) return;
+    for (const file of paths.slice(0, 20)) {
+      const target = str(file, 1000);
+      if (path.isAbsolute(target) && fs.existsSync(target) && fs.statSync(target).isFile()) tabs.create(fileUrlOf(target));
+    }
+  });
   handle('tab:share', (id, shared) => {
     const tab = tabs.get(num(id));
     if (tab && tab.owner === 'user' && !tab.private && !tab.internal) tab.shared = Boolean(shared);
@@ -1124,10 +1132,13 @@ async function start() {
           { label: 'New private tab', accelerator: 'CmdOrCtrl+Shift+N', click: run['private-tab'] },
           { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: run['close-tab'] },
           { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: reopenClosed },
+          { label: 'Open file', accelerator: 'CmdOrCtrl+O', click: run['open-file'] },
           { label: 'Command palette', accelerator: 'CmdOrCtrl+K', click: run.palette },
           { label: 'Address bar', accelerator: 'CmdOrCtrl+L', click: focusAddress },
           { label: 'Find in page', accelerator: 'CmdOrCtrl+F', click: run.find },
           { label: 'Print', accelerator: 'CmdOrCtrl+P', click: run.print },
+          { label: 'Save page as…', click: run['save-page'] },
+          { label: 'View page source', accelerator: 'CmdOrCtrl+U', click: run['view-source'] },
           { label: 'Reader mode', accelerator: 'Alt+R', click: run.reader },
           { label: 'Downloads', accelerator: 'CmdOrCtrl+Shift+J', click: run.downloads },
           { label: 'Full screen', accelerator: 'F11', click: run.fullscreen },

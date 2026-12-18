@@ -57,9 +57,9 @@ jobs:
         run: |
           fail=0
           for page in out/site/index.html out/site/docs.html out/site/changelog.html; do
-            for ref in $(grep -oE '(src|href)="[^"#:]+"' "$page" | sed -E 's/^(src|href)="//; s/"$//'); do
+            while read -r ref; do
               [ -e "out/site/$ref" ] || [ -e "out/site/${ref%%\?*}" ] || { echo "::error::$page points at missing $ref"; fail=1; }
-            done
+            done < <(grep -oE '(src|href)="[^"#:]+"' "$page" | sed -E 's/^(src|href)="//; s/"$//')
           done
           exit $fail
 
@@ -187,7 +187,11 @@ jobs:
       - run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
       - name: Build and upload
         shell: bash
-        run: npx electron-builder ${{ matrix.platform }} --publish always
+        # An empty CSC_LINK still counts as "set" to electron-builder, which then reads the
+        # project folder as a certificate file ("not a file"). Unset the pair when there is no certificate.
+        run: |
+          if [ -z "$CSC_LINK" ]; then unset CSC_LINK CSC_KEY_PASSWORD; fi
+          npx electron-builder ${{ matrix.platform }} --publish always
         env:
           GH_TOKEN: ${{ github.token }}
           CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || '' }}

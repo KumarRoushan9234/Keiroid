@@ -25,7 +25,8 @@
     "live:tools": "node test/live-tools.js",
     "shots": "node scripts/shots.mjs",
     "site": "node scripts/site.mjs --serve",
-    "bench": "node scripts/bench/run.mjs"
+    "bench": "node scripts/bench/run.mjs",
+    "charts": "node scripts/readme-charts.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.11.0",

@@ -5,7 +5,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'scripts/site.mjs', 'src/ui/assets/logo.svg', '.github/workflows/pages.yml']
+    paths: ['site/**', 'scripts/site.mjs', 'scripts/site-facts.mjs', 'docs/demo/**', 'docs/bench/**', 'src/ui/assets/logo.svg', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read

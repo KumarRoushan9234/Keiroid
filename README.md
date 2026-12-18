@@ -97,15 +97,68 @@ The clip is the "bank" task: the agent types the username, is refused at the pas
 
 Agents pay for every tool Keiroid lists and everything its tools return, on every call. So Keiroid starts agents with the everyday tools and lists the rest only when asked (`more`), and returns less: a page is clean markdown plus the controls on screen, `find` returns only matching passages, and after a click it says what changed.
 
-![Tool list](docs/img/tool-list.svg)
+<!-- charts:start -->
 
-![First contact](docs/img/first-contact.svg)
+**What an agent pays before it does anything**
 
-![Cost](docs/img/cost.svg)
+|  | Tools listed | Tokens, on every call |
+| --- | ---: | ---: |
+| **Keiroid** | 21 | 2,953 |
+| Playwright MCP | 25 | 4,407 |
 
-![Demo seconds](docs/img/demo-seconds.svg) ![Demo calls](docs/img/demo-calls.svg)
+**The first look at a page** (tokens the tool returns)
 
-![Memory](docs/img/memory.svg)
+| First look at a page | Keiroid | Playwright MCP |
+| --- | ---: | ---: |
+| Fill a form | `███████` 107 | `████████████████` 260 |
+| Compare two pages | `█████████` 274 | `████████████████` 490 |
+| Read a long page | `█` 5,067 | `████████████████` 66,325 |
+| Use a single-page app | `████████████████` 157 | `████████` 82 |
+
+```mermaid
+xychart-beta
+    title "Tokens on first look, Keiroid as % of Playwright MCP"
+    x-axis ["Fill a form", "Compare two pages", "Read a long page", "Use a single-page app"]
+    y-axis "% of Playwright MCP" 0 --> 200
+    bar [41, 56, 8, 191]
+    line [100, 100, 100, 100]
+```
+
+**The whole task** (list prices, no caching)
+
+| Cost to finish the task | Keiroid | Playwright MCP |
+| --- | ---: | ---: |
+| Fill a form | `████████` $0.05 | `████████████████` $0.10 |
+| Compare two pages | `████████` $0.02 | `████████████████` $0.04 |
+| Read a long page | `████` $0.04 | `████████████████` $0.16 |
+| Use a single-page app | `███████` $0.04 | `████████████████` $0.09 |
+
+```mermaid
+xychart-beta
+    title "Cost per task, Keiroid as % of Playwright MCP"
+    x-axis ["Fill a form", "Compare two pages", "Read a long page", "Use a single-page app"]
+    y-axis "% of Playwright MCP" 0 --> 100
+    bar [50, 50, 25, 44]
+    line [100, 100, 100, 100]
+```
+
+**Real pages, no model**
+
+| Real-site run | Tool calls | Seconds | Tokens returned | Cost |
+| --- | ---: | ---: | ---: | ---: |
+| Weather for New York City | 2 | 11.1 | 1,440 | $0.02 |
+| A fact from a long article | 2 | 6.2 | 1,667 | $0.02 |
+| Find the cheapest well-rated book in a category | 4 | 7.8 | 4,171 | $0.05 |
+| A sign-in that needs a person (password and a code) | 7 | 9.0 | 316 | $0.06 |
+
+**Memory**
+
+| Fresh Keiroid on Windows | Processes | Memory | CPU |
+| --- | ---: | ---: | ---: |
+| Idle, one tab | 5 | 307 MB | 2.1% |
+| Five pages open | 11 | 770 MB | 30.3% |
+
+<!-- charts:end -->
 
 How these were made, and what they don't show:
 
@@ -113,7 +166,7 @@ How these were made, and what they don't show:
 - **Keiroid is not smaller everywhere.** On the single-page app the tool returns more than Playwright on first contact (157 against 82 tokens) because Keiroid waits for the page to settle and shows it; Playwright's first snapshot was still empty. The big gap is the long page (about 5,000 against 66,000 tokens).
 - **Memory:** a fresh Keiroid on Windows with a throwaway profile, from `node scripts/measure.mjs`. The five-page figure (11 processes) was taken while heavy news and code sites were still loading.
 - **Real-site runs** are one run each, on one day, from one connection. The "New York" part is the time zone, location and language the tab reports, not a VPN.
-- Charts are drawn by `node scripts/charts.mjs` from the JSON in `docs/bench` and `docs/demo`; clips by `node scripts/demo/run.mjs` and `python scripts/demo/make-video.py`.
+- The tables and charts above are text, written by `npm run charts` from the JSON in `docs/bench` and `docs/demo` (`npm run charts -- --check` fails if they drift); clips by `node scripts/demo/run.mjs` and `python scripts/demo/make-video.py`.
 
 ## Dual use
 
@@ -247,6 +300,7 @@ Your tabs come back when you restart; only the one you were on loads. Ctrl+Shift
 
 - **Command palette (Ctrl+K):** commands, open tabs, history, bookmarks and engines in one box.
 - **Find in page (Ctrl+F)**, **reader mode (Alt+R)**, **downloads (Ctrl+Shift+J)**, **print (Ctrl+P)**, **full screen (F11)**.
+- **Files on your computer:** Ctrl+O, a path typed or pasted in the address bar (`C:\docs\a file.pdf`, quotes from "Copy as path" are fine), or a file dropped on the tab strip opens web pages, PDFs, pictures and text in a tab. **View page source (Ctrl+U)** and **Save page as** (menu or Ctrl+K) are there too. Agents still never open `file:` pages.
 - **Coding:** on `localhost` pages a Dev button shows console errors and failed requests, copies them for an agent, and picks an element's selector, HTML and styles.
 - **Ask panel (Ctrl+J):** type a task and an agent you pick does it in Keiroid's tabs while you watch: a model (Claude, any OpenAI-compatible one, or one on this computer) or an installed Claude Code, OpenCode or Codex. Ctrl+Shift+C copies the page as markdown.
 

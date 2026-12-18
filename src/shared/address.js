@@ -42,6 +42,9 @@ export function toUrl(input, options = {}) {
   const text = renamedUrl(input.trim());
   if (!text) return NEW_TAB;
   if (text.startsWith('?')) return searchUrl(text.slice(1).trim(), true);
+  // A path is checked before the keyword and space rules: folder names have spaces, and "C:" looks like a scheme.
+  const file = typedPath(text);
+  if (file) return fileUrlOf(file);
   const keyword = /^(\S{1,12})\s+(.+)$/.exec(text);
   const byKeyword = keyword && engineByKeyword(keyword[1], options.custom);
   if (keyword && byKeyword) return engineUrl(byKeyword, keyword[2].trim());
@@ -58,6 +61,26 @@ export function toUrl(input, options = {}) {
   if (LOCAL_HOST.test(text)) return `http://${text}`;
   if (HOST_LIKE.test(text)) return `https://${text}`;
   return search(text);
+}
+
+/** A path to a file on this computer: C:\x, C:/x, \\server\share\x, or /home/x (not on Windows, where a leading / is more likely a search). */
+const FILE_PATH = /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/])/i;
+const POSIX_PATH = /^\/(?!\/)[^\s]/;
+
+/**
+ * The file: URL for an absolute path, written out by hand so the same text gives the same URL on every system.
+ * Names with spaces, brackets, # or ? are encoded.
+ * @param {string} filePath
+ */
+export function fileUrlOf(filePath) {
+  const slashes = filePath.replace(/\\/g, '/').replace(/%/g, '%25').replace(/#/g, '%23').replace(/\?/g, '%3F');
+  return new URL(slashes.startsWith('//') ? `file:${slashes}` : `file:///${slashes.replace(/^\//, '')}`).href;
+}
+
+/** Typed text that is a file path, quotes ("Copy as path") removed; '' if it isn't one. @param {string} text */
+export function typedPath(text) {
+  const bare = text.replace(/^"(.*)"$/, '$1').trim();
+  return FILE_PATH.test(bare) || (process.platform !== 'win32' && POSIX_PATH.test(bare)) ? bare : '';
 }
 
 /** What the address bar shows for a URL: internal pages show their query or nothing. @param {string} url */
@@ -115,7 +138,7 @@ export function launchTarget(args, exists) {
   for (const arg of args) {
     if (typeof arg !== 'string' || arg.startsWith('-')) continue;
     if (/^https?:\/\//i.test(arg)) return arg;
-    if (OPENABLE.test(arg) && path.isAbsolute(arg) && exists(arg)) return pathToFileURL(arg).href;
+    if (OPENABLE.test(arg) && path.isAbsolute(arg) && exists(arg)) return fileUrlOf(arg);
   }
   return '';
 }

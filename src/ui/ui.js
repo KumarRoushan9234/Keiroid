@@ -403,7 +403,7 @@ document.documentElement.addEventListener('mouseleave', clearDropEdge);
 for (const zone of [$('strip'), $('sidebar')]) {
   zone.addEventListener('dragover', (e) => {
     const types = [...e.dataTransfer.types];
-    if (!types.includes(TAB_DRAG) && !LINK_TYPES.some((x) => types.includes(x))) return;
+    if (!types.includes(TAB_DRAG) && !LINK_TYPES.some((x) => types.includes(x)) && !types.includes('Files')) return;
     e.preventDefault();
     // A dragged tab shows its own insert bar; the dashed edge is for a link dropped from outside.
     if (!types.includes(TAB_DRAG)) zone.classList.add('drop-link');
@@ -415,6 +415,8 @@ for (const zone of [$('strip'), $('sidebar')]) {
     const tab = Number(e.dataTransfer.getData(TAB_DRAG));
     if (tab) return call('tab:move', tab, null);
     const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+    const files = [...e.dataTransfer.files].map((f) => window.keiroid.pathOf(f)).filter(Boolean);
+    if (files.length) { e.preventDefault(); return call('tab:drop-files', files); }
     if (text) { e.preventDefault(); call('tab:drop', text); }
   });
 }
@@ -506,12 +508,17 @@ function backToYourTab() {
   if (target) call('tab:activate', target.id);
 }
 
+/** The tab the address bar was last filled for: a different tab always replaces what is in the bar, even while it is focused. */
+let addressTab = null;
+
 function renderNav() {
   const tab = activeTab();
   $('back').disabled = !tab?.canGoBack;
   $('forward').disabled = !tab?.canGoForward;
   $('reload').innerHTML = svg(tab?.loading ? 'stop' : 'reload');
-  if (document.activeElement !== $('address')) {
+  const switched = (tab?.id ?? null) !== addressTab;
+  addressTab = tab?.id ?? null;
+  if (switched || document.activeElement !== $('address')) {
     $('address').value = tab?.display ?? '';
     if (suggest.open) showSuggestions([]);
   }

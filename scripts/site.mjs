@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { siteFacts } from './site-facts.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'out', 'site');
@@ -14,7 +15,7 @@ const PORT = 5186;
 const TEXT = new Set(['.html', '.js', '.css', '.svg', '.txt']);
 const TYPES = /** @type {Record<string, string>} */ ({
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.jpg': 'image/jpeg', '.png': 'image/png',
+  '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.jpg': 'image/jpeg', '.png': 'image/png', '.mp4': 'video/mp4',
 });
 
 /** "owner/repo" of the repository this page is built in. */
@@ -33,12 +34,20 @@ function build() {
   fs.rmSync(out, { recursive: true, force: true });
   fs.cpSync(path.join(root, 'site'), out, { recursive: true });
   fs.copyFileSync(path.join(root, 'src/ui/assets/logo.svg'), path.join(out, 'logo.svg'));
+  // The clips the demo run recorded.
+  fs.mkdirSync(path.join(out, 'demo'), { recursive: true });
+  for (const clip of fs.readdirSync(path.join(root, 'docs/demo')).filter((name) => name.endsWith('.mp4'))) fs.copyFileSync(path.join(root, 'docs/demo', clip), path.join(out, 'demo', clip));
   // Without this GitHub Pages runs Jekyll over the files.
   fs.writeFileSync(path.join(out, '.nojekyll'), '');
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+  const placeholders = {
+    __PAGES_URL__: pages, __REPO__: repo,
+    ...siteFacts({ dry: read('docs/bench/dry.json').data, script: read('docs/bench/script.json').data, memory: read('docs/bench/memory.json').data, demo: read('docs/demo/stats.json').results }),
+  };
   for (const entry of fs.readdirSync(out)) {
     const file = path.join(out, entry);
     if (!TEXT.has(path.extname(entry))) continue;
-    const text = fs.readFileSync(file, 'utf8').replaceAll('__PAGES_URL__', pages).replaceAll('__REPO__', repo);
+    const text = Object.entries(placeholders).reduce((page, [name, value]) => page.replaceAll(name, value), fs.readFileSync(file, 'utf8'));
     fs.writeFileSync(file, text);
   }
   console.log(`Built ${path.relative(root, out)} for ${repo}`);
