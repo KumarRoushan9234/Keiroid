@@ -1,8 +1,8 @@
-# Installs the latest Keiroid release on Windows:   irm https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.ps1 | iex
+# Installs the latest Keiroid release on Windows:   irm https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/install.ps1 | iex
 # It downloads the installer from the GitHub release, checks it against SHA256SUMS.txt, and starts it. The installer asks where to install.
 # KEIROID_REPO=owner/name installs from another repository (a fork).
 $ErrorActionPreference = 'Stop'
-$repo = if ($env:KEIROID_REPO) { $env:KEIROID_REPO } else { 'KumarRoushan9234/keirol-br' }
+$repo = if ($env:KEIROID_REPO) { $env:KEIROID_REPO } else { 'KumarRoushan9234/Keiroid' }
 $headers = @{ 'User-Agent' = 'keiroid-install' }
 
 $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers $headers

@@ -4,7 +4,7 @@ export const NAME = 'Keiroid';
 export const MAKER = 'KeiroLabs';
 export const FULL_NAME = 'Keiroid by KeiroLabs';
 export const SITE = 'https://keirolabs.cloud';
-export const REPO = 'https://github.com/KumarRoushan9234/keirol-br';
+export const REPO = 'https://github.com/KumarRoushan9234/Keiroid';
 /** MCP server name apps see. */
 export const SERVER = 'keiroid';
 /** Logo files, relative to the repo root. Their hashes are locked too. */

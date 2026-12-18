@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs the latest Keiroid release on macOS or Linux:
-#   curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/install.sh | sh
 # Downloads from the GitHub release and checks it against SHA256SUMS.txt first.
 # Linux: puts the AppImage at ~/.local/bin/keiroid. macOS: opens the disk image to drag Keiroid to Applications.
 # KEIROID_REPO=owner/name installs from another repository (a fork).
 set -eu
-REPO="${KEIROID_REPO:-KumarRoushan9234/keirol-br}"
+REPO="${KEIROID_REPO:-KumarRoushan9234/Keiroid}"
 API="https://api.github.com/repos/$REPO/releases/latest"
 
 case "$(uname -s)" in

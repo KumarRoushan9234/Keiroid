@@ -14,7 +14,7 @@ const EXPECTED = {
   MAKER: 'KeiroLabs',
   FULL_NAME: 'Keiroid by KeiroLabs',
   SITE: 'https://keirolabs.cloud',
-  REPO: 'https://github.com/KumarRoushan9234/keirol-br',
+  REPO: 'https://github.com/KumarRoushan9234/Keiroid',
   SERVER: 'keiroid',
 };
 /** sha256 of each logo, with text files' line endings normalised so a Windows checkout gives the same hash. */

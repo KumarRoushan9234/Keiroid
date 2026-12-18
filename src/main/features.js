@@ -17,7 +17,7 @@ const KEIRO_LINKS = [
   ['Docs', 'https://keirolabs.cloud/docs'],
   ['Dashboard', 'https://keirolabs.cloud/dashboard'],
   ['API keys', 'https://keirolabs.cloud/dashboard/keys'],
-  ['Keiroid on GitHub', 'https://github.com/KumarRoushan9234/keirol-br'],
+  ['Keiroid on GitHub', 'https://github.com/KumarRoushan9234/Keiroid'],
 ];
 
 /**

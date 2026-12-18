@@ -1,0 +1,16 @@
+name: Node
+description: Node 24 with the npm cache, and optionally npm ci. Run after checkout.
+inputs:
+  install:
+    description: Run npm ci
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+    - if: inputs.install == 'true'
+      shell: bash
+      run: npm ci

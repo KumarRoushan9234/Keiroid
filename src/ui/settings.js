@@ -7,7 +7,7 @@ import { $, call, cleanError, h } from './dom.js';
 import { homeSection } from './settings-home.js';
 import { KEIRO_IDS, POPULAR_IDS, allEngines, engineById, findEngines, usableEngines } from '../shared/engines.js';
 
-const REPO = 'https://github.com/KumarRoushan9234/keirol-br';
+const REPO = 'https://github.com/KumarRoushan9234/Keiroid';
 const KEIROLABS = 'https://keirolabs.cloud';
 /** Keys and billing live on the KeiroLabs platform. */
 const PLATFORM = 'https://platform.keirolabs.cloud';

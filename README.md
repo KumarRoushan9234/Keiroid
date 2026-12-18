@@ -2,11 +2,11 @@
 
 # Keiroid
 
-[![CI](https://github.com/KumarRoushan9234/keirol-br/actions/workflows/ci.yml/badge.svg)](https://github.com/KumarRoushan9234/keirol-br/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/KumarRoushan9234/keirol-br)](https://github.com/KumarRoushan9234/keirol-br/releases/latest)
+[![CI](https://github.com/KumarRoushan9234/Keiroid/actions/workflows/ci.yml/badge.svg)](https://github.com/KumarRoushan9234/Keiroid/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/KumarRoushan9234/Keiroid)](https://github.com/KumarRoushan9234/Keiroid/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**[Download](https://github.com/KumarRoushan9234/keirol-br/releases/latest)** · **[Project page](https://kumarroushan9234.github.io/keirol-br/)** · **[Your data](https://kumarroushan9234.github.io/keirol-br/docs.html#data)** · **[Changelog](https://kumarroushan9234.github.io/keirol-br/changelog.html)** · by [<img src="src/ui/assets/logo.svg" alt="" width="14" height="14"> KeiroLabs](https://keirolabs.cloud)
+**[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Project page](https://kumarroushan9234.github.io/Keiroid/)** · **[Your data](https://kumarroushan9234.github.io/Keiroid/docs.html#data)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)** · by [<img src="src/ui/assets/logo.svg" alt="" width="14" height="14"> KeiroLabs](https://keirolabs.cloud)
 
 ![Keiroid's new tab](site/shots/newtab-dark.jpg)
 
@@ -17,22 +17,22 @@ Keiroid is an open source Chromium browser that AI tools can drive. Claude Code,
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/install.ps1 | iex
 ```
 
 macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/install.sh | sh
 ```
 
-The scripts download the latest [release](https://github.com/KumarRoushan9234/keirol-br/releases/latest), check it against `SHA256SUMS.txt`, and start the installer. Read them first if you like: they are `install.ps1` and `install.sh` in this repository. Or download an installer from the releases page yourself. Builds are unsigned for now, so Windows SmartScreen and macOS Gatekeeper will warn.
+The scripts download the latest [release](https://github.com/KumarRoushan9234/Keiroid/releases/latest), check it against `SHA256SUMS.txt`, and start the installer. Read them first if you like: they are `install.ps1` and `install.sh` in this repository. Or download an installer from the releases page yourself. Builds are unsigned for now, so Windows SmartScreen and macOS Gatekeeper will warn.
 
 From source:
 
 ```powershell
-git clone https://github.com/KumarRoushan9234/keirol-br
-cd keirol-br
+git clone https://github.com/KumarRoushan9234/Keiroid
+cd Keiroid
 npm install
 npm start
 ```
@@ -250,7 +250,7 @@ Memory saver (Settings, General, on by default) keeps tabs on the same site in o
 
 ## Your data
 
-Everything stays in one folder on your computer (`%APPDATA%\Keiroid` on Windows). Passwords and keys are encrypted with your system's keychain. Nothing is sent to KeiroLabs unless you use Keiro search, and that runs with zero data retention by default. Keiroid has no analytics, crash reporting or telemetry. The full list of what is stored and what leaves your computer is on the [data page](https://kumarroushan9234.github.io/keirol-br/docs.html#data) (`site/docs.html`).
+Everything stays in one folder on your computer (`%APPDATA%\Keiroid` on Windows). Passwords and keys are encrypted with your system's keychain. Nothing is sent to KeiroLabs unless you use Keiro search, and that runs with zero data retention by default. Keiroid has no analytics, crash reporting or telemetry. The full list of what is stored and what leaves your computer is on the [data page](https://kumarroushan9234.github.io/Keiroid/docs.html#data) (`site/docs.html`).
 
 ## Project page and plans
 

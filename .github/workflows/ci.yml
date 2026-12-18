@@ -1,10 +1,10 @@
-# Every pull request: run all checks.
-# Every push to main: run all checks, then release automatically:
-#   1. pick the next version from the commit messages since the last tag
-#      (feat: or a breaking change -> minor, anything else -> patch; package.json's version for the first release)
-#   2. create a draft GitHub Release with generated notes
-#   3. build the installers for Windows, macOS and Linux into it
-#   4. add SHA256SUMS.txt and publish it
+# Stage 1, every pull request and push: checks. All of them feed one job, "ci-ok", the name to require in branch protection.
+# Stage 2, every push to main once ci-ok passes: release automatically.
+#   version  pick the next version from the commit messages since the last tag
+#            (feat: or a breaking change -> minor, anything else -> patch; package.json's version for the first release)
+#            and create a draft GitHub Release with generated notes
+#   build    installers for Windows, macOS and Linux, uploaded into the draft
+#   publish  check that every installer and update file is there, add SHA256SUMS.txt, un-draft
 # Pushes that only change docs, the site or templates skip the release. To release anyway:
 # Actions -> CI -> Run workflow -> tick "force".
 #
@@ -28,7 +28,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # ---- Stage 1: checks ------------------------------------------------------------------------------------------
+
   check:
+    name: check (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -37,21 +40,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/node
       - run: npm run check
 
   site:
+    name: site
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node
         with:
-          node-version: 24
+          install: "false"
       - run: node scripts/site.mjs
       - name: Every local link and image exists
         run: |
@@ -63,23 +63,70 @@ jobs:
           done
           exit $fail
 
+  scripts:
+    name: install scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh
+        run: |
+          sh -n install.sh
+          shellcheck -S error install.sh
+      - name: install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }
+
+  # Advisory until it has run clean once: then drop continue-on-error so it gates the release.
+  workflows:
+    name: workflow files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
+
   audit:
+    name: npm audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/node
         with:
-          node-version: 24
+          install: "false"
       - run: npm audit --omit=dev --audit-level=high
 
+  ci-ok:
+    name: ci-ok
+    needs: [check, site, scripts, workflows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every check passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in *" failure "*|*" cancelled "*|*" skipped "*) exit 1;; esac
+
+  # ---- Stage 2: release (main only) -----------------------------------------------------------------------------
+
   version:
-    needs: [check, site]
+    needs: ci-ok
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
     outputs:
       version: ${{ steps.next.outputs.version }}
     steps:
@@ -116,6 +163,7 @@ jobs:
             || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Keiroid $VERSION" --generate-notes
 
   build:
+    name: build (${{ matrix.os }})
     needs: version
     if: needs.version.outputs.version != ''
     strategy:
@@ -134,11 +182,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/node
       # The version lives in the tag and the release; package.json is not committed back.
       - run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
       - name: Build and upload
@@ -160,6 +204,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.version.outputs.version }}
     steps:
+      - name: Every installer and update file is there
+        run: |
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          echo "$assets"
+          missing=0
+          for pattern in '^Keiroid-Setup-.*\.exe$' '^Keiroid-.*-mac-.*\.dmg$' '^Keiroid-.*-linux-.*\.AppImage$' '^latest\.yml$' '^latest-mac\.yml$' '^latest-linux\.yml$'; do
+            echo "$assets" | grep -qE "$pattern" || { echo "::error::the release has nothing matching $pattern"; missing=1; }
+          done
+          exit $missing
       - name: Checksums
         run: |
           mkdir files && cd files
