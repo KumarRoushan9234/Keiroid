@@ -49,7 +49,7 @@ try {
   });
   await check('a site that is not shared asks the user first', async () => {
     const asked = await Promise.race([call('open', { url: `${other}/who`, signed_in: true }), new Promise((resolve) => setTimeout(() => resolve('waiting'), 6000))]);
-    assert.equal(asked, 'waiting', 'it opened without asking');
+    assert.equal(asked, 'waiting', `it opened without asking: ${JSON.stringify(asked).slice(0, 400)}`);
   });
 } finally {
   await client.close().catch(() => {});

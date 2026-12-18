@@ -1,0 +1,2 @@
+# The install script runs on macOS and Linux: keep its line endings.
+*.sh text eol=lf
