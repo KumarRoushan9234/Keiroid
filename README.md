@@ -10,32 +10,132 @@
 
 ![Keiroid's new tab](site/shots/newtab-dark.jpg)
 
-Keiroid by KeiroLabs: an open source Chromium browser that AI tools can drive. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can browse, read, click and change settings, with the window on screen or with no window at all. Built-in ad and tracker blocking you control.
+Keiroid is an open source Chromium browser that AI tools can drive. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can open pages, read them, click, type and take screenshots, with the window on screen or with no window at all. It blocks ads and trackers, never types your passwords, and hands anything only a person should do back to you.
 
-Built on Electron, so it runs Chromium today. Blocking, agent and AI code is in separate modules that don't depend on Electron's shell, so they can move to a Chromium fork later.
+## Install
 
-## Run
-
-
+Windows (PowerShell):
 
 ```powershell
+irm https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.ps1 | iex
+```
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/keirol-br/main/install.sh | sh
+```
+
+The scripts download the latest [release](https://github.com/KumarRoushan9234/keirol-br/releases/latest), check it against `SHA256SUMS.txt`, and start the installer. Read them first if you like: they are `install.ps1` and `install.sh` in this repository. Or download an installer from the releases page yourself. Builds are unsigned for now, so Windows SmartScreen and macOS Gatekeeper will warn.
+
+From source:
+
+```powershell
+git clone https://github.com/KumarRoushan9234/keirol-br
+cd keirol-br
 npm install
 npm start
 ```
 
-Checks: `npm run check` (types and unit tests). With the browser running: `npm run e2e`.
+Uninstalling asks whether to delete your data (history, bookmarks, saved passwords, settings, sign-ins) or keep it for a later install. Updates never ask and never delete anything.
 
-The first start opens a short setup in a tab: import from Chrome, Edge or Brave, pick a search engine, shields level, look, and how much agents may do. Settings opens as a tab too (Ctrl+, or the menu), and so does `keiroid://settings#agents` typed in the address bar.
+## Use it from Claude Code
 
-## Install
+Settings, Agents & MCP has a Connect button for every coding app it finds. Or by hand:
 
 ```powershell
-npm run dist
+claude mcp add keiroid -- "<path to>\Keiroid.exe" "<path to>\resources\app.asar\bin\keiroid-mcp.js"
 ```
 
-Writes `dist\Keiroid-Setup-<version>.exe`. The installer asks where to install and whether it's for you or everyone. `npm run dist:dir` builds the app folder without the installer.
+(Settings shows the exact line for your install.) Then ask for things in plain words.
 
-Releases are automatic: every push to `main` is checked on Windows, macOS and Linux, and unless it only changes docs or the site, GitHub Actions picks the next version from the commit messages (`feat:` or a breaking change is a minor release, anything else a patch), builds the installers, adds `SHA256SUMS.txt` and publishes the release. Installed browsers download updates in the background (Settings, General, Updates, which also has Check now) and install on restart. Builds are unsigned for now, so Windows SmartScreen and macOS Gatekeeper warn, and macOS can't update itself.
+## Examples
+
+Real pages, browsing as if from New York, USA, driven through Keiroid's tools by a fixed script (no model) on 2026-12-18. Each clip is a recording of the run; the numbers are in [How it measures up](#how-it-measures-up).
+
+**"What's the forecast for New York City?"** Opens the National Weather Service page for Manhattan and reads the forecast: Overnight: Partly cloudy, with a low around 38. West wind around 5 mph.
+
+![Weather for New York City](docs/demo/nyc-weather.gif)
+
+**"How many people live in New York City?"** Opens the Wikipedia article and asks the page for only the passages about population (`read` with `find`), instead of reading the whole article: 8,584,629 people.
+
+![A fact from a long article](docs/demo/nyc-population.gif)
+
+**"What's the cheapest book in the Travel category?"** Opens a bookstore, goes into the category, reads the list and compares prices: The Road to Little ..., £23.21.
+
+![Cheapest book](docs/demo/bookstore.gif)
+
+**"Check my balance at the bank."** A sign-in needs a person. See the next section: Checking $2,418.07.
+
+## Sign-ins and handing a step to a person
+
+An agent never types a password, a card number or a one-time code. The field is refused, and the agent has three ways forward:
+
+1. **Hand it to you.** The agent says what it needs, then calls `handoff`. Keiroid shows you the tab, flashes the window, notifies you, and the agent waits. You sign in, click **Done** (or leave a note for the agent), and it carries on. `background: true` lets the agent keep working elsewhere while you do it.
+2. **Human checks** (Cloudflare, CAPTCHAs) are never solved by the agent. Keiroid brings the tab to you the same way.
+3. **Use a sign-in you already have.** With `signed_in: true` on `open`, an agent tab gets your cookies for that one site, after you say yes. Your history, bookmarks and saved passwords stay out of reach, and every other site stays signed out. Say Always and the site joins the list in Settings, Agents & MCP, Sign-ins agents may use, where you can remove it. Agents can't edit that list. (Sites that keep the login in page storage instead of cookies won't carry over.)
+
+![A handoff](docs/demo/bank-handoff.gif)
+
+The clip is the "bank" task: the agent types the username, is refused at the password field, asks for help, a person (played by the test script through the real page and the real Done button) signs in with a password and a code, and the agent reads the balance. [`site/shots/handoff.jpg`](site/shots/handoff.jpg) shows the bar.
+
+## How it measures up
+
+Agents pay for every tool Keiroid lists and everything its tools return, on every call. So Keiroid starts agents with the everyday tools and lists the rest only when asked (`more`), and returns less: a page is clean markdown plus the controls on screen, `find` returns only matching passages, and after a click it says what changed.
+
+![Tool list](docs/img/tool-list.svg)
+
+![First contact](docs/img/first-contact.svg)
+
+![Cost](docs/img/cost.svg)
+
+![Demo seconds](docs/img/demo-seconds.svg) ![Demo calls](docs/img/demo-calls.svg)
+
+![Memory](docs/img/memory.svg)
+
+How these were made, and what they don't show:
+
+- **No model was used.** `npm run bench -- --script` plays the same fixed plan through Keiroid and [Playwright MCP](https://github.com/microsoft/playwright-mcp) on four pages served from this computer, and counts what each tool returned. Cost is worked out from that, at Sonnet 5.5 list prices without caching ($2 and $10 per million tokens), with about 4 characters to a token. A real model may take more or fewer steps, so read these as a comparison, not a bill. `npm run bench -- --model claude-sonnet-5-5` runs the real thing if you have a key.
+- **Keiroid is not smaller everywhere.** On the single-page app the tool returns more than Playwright on first contact (157 against 82 tokens) because Keiroid waits for the page to settle and shows it; Playwright's first snapshot was still empty. The big gap is the long page (about 5,000 against 66,000 tokens).
+- **Memory:** a fresh Keiroid on Windows with a throwaway profile, from `node scripts/measure.mjs`. The five-page figure (11 processes) was taken while heavy news and code sites were still loading.
+- **Real-site runs** are one run each, on one day, from one connection. The "New York" part is the time zone, location and language the tab reports, not a VPN.
+- Charts are drawn by `node scripts/charts.mjs` from the JSON in `docs/bench` and `docs/demo`; clips by `node scripts/demo/run.mjs` and `python scripts/demo/make-video.py`.
+
+## Dual use
+
+The same abilities that let an agent do your chores can be pointed at things you wouldn't want done: scraping a site that forbids it, trying stolen passwords, posting at scale, reading an account you shouldn't have, getting around a site's bot protection. Keiroid is a tool, and what it is used for is the person's responsibility: follow the terms of the sites you use and the law where you are.
+
+What Keiroid does to make misuse harder, and to keep you in charge:
+
+- **It never types passwords, cards or codes, and never solves a human check.** Both always go back to a person.
+- **Your sign-ins stay yours.** Agents work in a separate profile with none of your logins. Sharing one site's sign-in is a question you answer each time, until you say Always for that site.
+- **Web pages can't give it orders.** Text a person can't see is removed, text that reads like instructions to an AI is flagged, and a page can't forge or redirect a click.
+- **It won't reach your private network.** `crawl` and `extract` refuse private and local addresses, including after redirects and DNS tricks.
+- **Local only.** The agent server listens on `127.0.0.1`, needs a token kept in a file only you can read, and refuses requests from web pages.
+- **You can see and stop it.** Every call is in a timeline (time, site, how long); Pause stops all agents at once; site rules can block, ask or allow per site; no `file:` URLs, no downloads by agents.
+
+What it can't do: stop you from asking an agent to do something harmful with your own accounts. Report a weakness in [SECURITY.md](SECURITY.md).
+
+## Develop, build and release
+
+```powershell
+npm install
+npm start               # run the browser
+npm run check           # types, unit tests, brand and design checks
+npm run dist            # Windows installer in dist\Keiroid-Setup-<version>.exe
+npm run dist:dir        # the app folder without the installer
+```
+
+`npm run e2e` drives a built browser through the MCP bridge and needs throwaway folders so it never touches your own profile: set `KEIRO_E2E_EXE` to `dist\win-unpacked\Keiroid.exe`, and `KEIRO_DATA_DIR`, `KEIRO_PROFILES_ROOT`, `KEIRO_CONNECT_HOME` and `KEIRO_DOWNLOADS_DIR` to empty temp folders (it refuses to run without `KEIRO_DATA_DIR`). `npm run e2e:signin` tests shared sign-ins the same way.
+
+**Releases are automatic.** Every push and pull request is checked on Windows, macOS and Linux. A push to `main` that changes more than docs or the site then:
+
+1. picks the next version from the commit messages since the last tag (`feat:` or a breaking change is a minor release, anything else a patch; the first release uses `package.json`),
+2. makes a draft GitHub release with generated notes,
+3. builds the installers for Windows, macOS and Linux into it,
+4. adds `SHA256SUMS.txt` and publishes it.
+
+Use Actions, CI, Run workflow with "force" to release a docs-only change. Installed browsers download updates in the background (Settings, General, Updates, which also has Check now) and install on restart. Builds are unsigned until the signing secrets in `.github/workflows/ci.yml` exist, and macOS can't update itself while unsigned.
 
 Coming from Wayline or Keiro Browser: the profile folder moves to `%APPDATA%\Keiroid` on first start, and Connect replaces the old `wayline`, `keiro-browser` and `keiro` MCP entries with `keiroid`.
 
@@ -51,7 +151,9 @@ Installed builds run the bridge with the browser itself, so Node isn't needed; S
 
 If Keiroid isn't running, the bridge starts it with no window and waits for it, so an MCP client works from a cold start. Set `KEIRO_NO_LAUNCH=1` to turn that off.
 
-Tools: `search`, `extract`, `crawl`, `tabs`, `open`, `read`, `click`, `type`, `choose`, `press`, `scroll`, `navigate`, `screenshot`, `console`, `network`, `har`, `run_js`, `close`, `save`, `shields`, plus `hover`, `drag`, `upload`, `dialog`, `wait`, `pdf`, `handoff`, `devtools`, `newtab`, plus `browser`, `settings`, `usage`, `history`, `downloads`.
+Everyday tools: `search`, `extract`, `crawl`, `tabs`, `open`, `read`, `click`, `type`, `choose`, `press`, `act` (up to 20 steps in one call), `scroll`, `navigate`, `hover`, `wait`, `handoff`, `dialog`, `screenshot`, `run_js`, `close`. Optional tools are off until the agent calls `more` (or you choose All under Settings, Agents & MCP, Tools agents see): `console`, `network`, `har`, `devtools`, `upload`, `pdf`, `drag`, `save`, `shields`, `newtab`, `browser`, `settings`, `usage`, `history`, `downloads`.
+
+`read` takes `find="text"` (only matching passages), `all=true` (every control) and `mode="changes"` (only what changed since the last read). `open` takes `signed_in` and `name`.
 
 - `browser`: status, show or hide the window, switch to a tab, open a URL in your tabs.
 - `settings`: read settings; with full control, change theme, accent, background, search engine, shields, toolbar, startup and more.
