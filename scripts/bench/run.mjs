@@ -1,5 +1,6 @@
 // Benchmark: the same tasks, the same model and the same prompt through Keiroid and Playwright MCP.
 //   npm run bench -- --dry                    what each tool returns on first contact with each page (no model, free)
+//   npm run bench -- --script                 a fixed plan instead of a model: real calls, real results, cost worked out (free)
 //   npm run bench -- --model claude-sonnet-5-5 --servers keiroid,playwright --runs 1
 // Needs for a real run: Claude credentials (ANTHROPIC_API_KEY, or `ant auth login`), a built Keiroid (dist/win-unpacked),
 // and Edge or Chrome for Playwright. It uses throwaway data folders and never touches your own Keiroid profile.
@@ -11,12 +12,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TASKS, startSite } from './site.mjs';
+import { runScript } from './script.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', '..');
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i < 0 ? fallback : argv[i + 1] ?? true; };
 const DRY = argv.includes('--dry');
+const SCRIPT = argv.includes('--script');
+// Sonnet 5.5 list prices, dollars per million tokens, no caching.
+const PRICE = { input: 2, output: 10 };
 const MODEL = String(flag('model', 'claude-sonnet-5-5'));
 const SERVERS = String(flag('servers', 'keiroid,playwright')).split(',');
 const RUNS = Number(flag('runs', 1));
@@ -41,7 +46,7 @@ const SERVER_SPECS = {
   },
   playwright() {
     const browser = process.env.BENCH_PLAYWRIGHT_BROWSER ?? 'msedge';
-    return { open: 'browser_navigate', read: 'browser_snapshot', transport: new StdioClientTransport({ command: process.platform === 'win32' ? 'npx.cmd' : 'npx', args: ['-y', '@playwright/mcp@latest', '--headless', '--isolated', '--browser', browser], env: /** @type {any} */ (process.env) }) };
+    return { open: 'browser_navigate', read: 'browser_snapshot', transport: new StdioClientTransport({ command: process.platform === 'win32' ? 'npx.cmd' : 'npx', args: ['-y', '@playwright/mcp@latest', '--headless', '--isolated', '--browser', browser], cwd: fs.mkdtempSync(path.join(os.tmpdir(), 'playwright-bench-')), env: /** @type {any} */ (process.env) }) };
   },
 };
 
@@ -69,6 +74,30 @@ async function dry(site) {
       sizes[task.id] = textOf(result).length + (snapshot ? textOf(snapshot).length : 0);
     }
     rows.push({ server: name, tools: tools.length, toolDefinitionTokens: approxTokens(toolChars), firstContactTokens: Object.fromEntries(Object.entries(sizes).map(([k, v]) => [k, approxTokens(v)])) });
+    await client.close().catch(() => {});
+  }
+  return rows;
+}
+
+/** Runs each task with the fixed plan and works out what a model would have been billed: every call re-sends the tools, the task and all results so far. */
+async function scripted(site) {
+  const rows = [];
+  for (const name of SERVERS) for (const task of TASKS.filter((t) => ONLY.includes(t.id))) {
+    Object.assign(site.state, { order: null, cart: [], resolved: [] });
+    const { client, tools } = await connect(name);
+    const defs = approxTokens(tools.reduce((n, t) => n + (t.description?.length ?? 0) + JSON.stringify(t.inputSchema).length, 0));
+    const prompt = approxTokens(SYSTEM.length + task.prompt(site.base).length);
+    let error = '', result = { log: /** @type {{ chars: number }[]} */ ([]), answer: '' };
+    const log = result.log;
+    try {
+      result = await runScript(name, task.id, site.base, async (n, a) => textOf(/** @type {any} */ (await client.callTool({ name: n, arguments: a }))), log);
+    } catch (e) { error = String(e.message ?? e).slice(0, 400); }
+    if (task.id === 'long-page') console.log(name, 'answer:', JSON.stringify(result.answer));
+    let input = 0, output = 0, held = 0;
+    for (const call of result.log) { input += defs + prompt + held; output += 40; held += approxTokens(call.chars) + 40; }
+    input += defs + prompt + held; output += 30;
+    const ok = !error && task.ok(site.state, result.answer);
+    rows.push({ server: name, task: task.id, ok, calls: result.log.length, results: approxTokens(result.log.reduce((n, c) => n + c.chars, 0)), input, output, dollars: Math.round((input * PRICE.input + output * PRICE.output) / 1e4) / 100, error });
     await client.close().catch(() => {});
   }
   return rows;
@@ -110,6 +139,11 @@ try {
     const rows = await dry(site);
     console.log('\nTokens (about 4 characters each) a model reads before and when it first opens each page:\n');
     console.table(rows.map((r) => ({ server: r.server, tools: r.tools, 'tool definitions': r.toolDefinitionTokens, ...r.firstContactTokens })));
+  } else if (SCRIPT) {
+    const rows = await scripted(site);
+    console.log('\nSame plan through each tool. results = tokens the tool returned; input and output = tokens a model would be billed (about 4 characters each, no caching); dollars at Sonnet 5.5 list price:\n');
+    console.table(rows.map((r) => ({ server: r.server, task: r.task, ok: r.ok ? 'yes' : 'NO', calls: r.calls, results: r.results, input: r.input, output: r.output, dollars: r.dollars, error: r.error })));
+    console.table(SERVERS.map((s) => { const rs = rows.filter((r) => r.server === s); const sum = (k) => rs.reduce((n, r) => n + r[k], 0); return { server: s, success: `${rs.filter((r) => r.ok).length}/${rs.length}`, calls: sum('calls'), results: sum('results'), input: sum('input'), output: sum('output'), dollars: Math.round(sum('dollars') * 100) / 100 }; }));
   } else {
     const anthropic = new Anthropic();
     const results = [];

@@ -130,8 +130,8 @@
     const html = /** @type {HTMLElement} */ (el);
     const text = (html.innerText || '').replace(/\s+/g, ' ').trim();
     const placeholder = el.getAttribute('placeholder') || '';
-    let labelFor = '';
-    if (el.id) labelFor = document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent?.trim() || '';
+    // The browser knows every label of a control: for= or wrapping it.
+    const labelFor = /** @type {HTMLInputElement} */ (el).labels?.[0]?.textContent?.replace(/\s+/g, ' ').trim() || '';
     return (aria || text || labelFor || placeholder || el.getAttribute('name') || '').slice(0, 80);
   }
 

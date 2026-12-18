@@ -86,12 +86,17 @@ export function passagesWith(markdown, needle) {
   const wanted = needle.trim().toLowerCase();
   if (!wanted) return markdown;
   const found = [];
-  for (const block of markdown.split(/\n\s*\n/)) {
-    const at = block.toLowerCase().indexOf(wanted);
+  const blocks = markdown.split(/\n\s*\n/);
+  // Short blocks around a match come with it: a table cell or a list label means little without the cell beside it.
+  const SHORT = 120;
+  for (let i = 0; i < blocks.length && found.length < 8; i++) {
+    const at = blocks[i].toLowerCase().indexOf(wanted);
     if (at < 0) continue;
+    const start0 = i;
     const start = Math.max(0, at - 300);
-    found.push(`${start ? '…' : ''}${block.slice(start, start + 800)}${start + 800 < block.length ? '…' : ''}`);
-    if (found.length >= 8) break;
+    let text = `${start ? '…' : ''}${blocks[i].slice(start, start + 800)}${start + 800 < blocks[i].length ? '…' : ''}`;
+    for (let next = i + 1; next < blocks.length && next <= start0 + 3 && blocks[next - 1].length <= SHORT && blocks[next].length <= SHORT; next++, i++) text += `\n\n${blocks[next]}`;
+    found.push(text);
   }
   return found.length ? found.join('\n\n') : `(no text on the page contains "${needle}")`;
 }
