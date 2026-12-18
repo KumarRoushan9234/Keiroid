@@ -1,7 +1,7 @@
 ; Extra installer steps, picked up by electron-builder (nsis.include).
 ;
 ; Registers Keiroid as a web browser so Windows lists it under Settings > Default apps. It never makes Keiroid the
-; default: Windows makes the person choose. Everything it writes is removed again on uninstall.
+; default: Windows makes the person choose. Everything it writes is removed again on uninstall. The uninstaller also asks whether to delete the person's data (it keeps it unless they say yes).
 ;
 ; Keys (SHCTX is the current user, since the install is per user):
 ;   Software\Classes\KeiroURL and KeiroHTML       what a link or a web file opens with
@@ -39,4 +39,12 @@
   DeleteRegKey SHCTX "Software\Clients\StartMenuInternet\Keiroid"
   DeleteRegKey SHCTX "Software\Classes\KeiroURL"
   DeleteRegKey SHCTX "Software\Classes\KeiroHTML"
+
+  ; Ask whether to keep the person's data (history, bookmarks, saved passwords, settings, sign-ins, profiles). Never during an
+  ; update, which reinstalls over it, and a silent uninstall keeps it. The default button is No.
+  ${ifNot} ${isUpdated}
+    MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your Keiroid data?$\r$\n$\r$\nThis removes history, bookmarks, saved passwords, settings and sign-ins on this computer, in every profile. It can't be undone.$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keepKeiroidData
+    RMDir /r "$APPDATA\Keiroid"
+    keepKeiroidData:
+  ${endIf}
 !macroend
