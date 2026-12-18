@@ -1,0 +1,27 @@
+{
+  "at": "2026-12-18",
+  "data": [
+    {
+      "server": "keiroid",
+      "tools": 21,
+      "toolDefinitionTokens": 2953,
+      "firstContactTokens": {
+        "form": 107,
+        "compare": 274,
+        "long-page": 5067,
+        "app": 157
+      }
+    },
+    {
+      "server": "playwright",
+      "tools": 25,
+      "toolDefinitionTokens": 4407,
+      "firstContactTokens": {
+        "form": 260,
+        "compare": 490,
+        "long-page": 66325,
+        "app": 82
+      }
+    }
+  ]
+}

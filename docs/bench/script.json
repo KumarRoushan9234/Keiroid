@@ -1,0 +1,93 @@
+{
+  "at": "2026-12-18",
+  "data": [
+    {
+      "server": "keiroid",
+      "task": "form",
+      "ok": true,
+      "calls": 6,
+      "results": 393,
+      "input": 23192,
+      "output": 270,
+      "dollars": 0.05,
+      "error": ""
+    },
+    {
+      "server": "keiroid",
+      "task": "compare",
+      "ok": true,
+      "calls": 2,
+      "results": 290,
+      "input": 9762,
+      "output": 110,
+      "dollars": 0.02,
+      "error": ""
+    },
+    {
+      "server": "keiroid",
+      "task": "long-page",
+      "ok": true,
+      "calls": 2,
+      "results": 5142,
+      "input": 19401,
+      "output": 110,
+      "dollars": 0.04,
+      "error": ""
+    },
+    {
+      "server": "keiroid",
+      "task": "app",
+      "ok": true,
+      "calls": 4,
+      "results": 508,
+      "input": 16921,
+      "output": 190,
+      "dollars": 0.04,
+      "error": ""
+    },
+    {
+      "server": "playwright",
+      "task": "form",
+      "ok": true,
+      "calls": 8,
+      "results": 930,
+      "input": 45805,
+      "output": 350,
+      "dollars": 0.1,
+      "error": ""
+    },
+    {
+      "server": "playwright",
+      "task": "compare",
+      "ok": true,
+      "calls": 3,
+      "results": 586,
+      "input": 19348,
+      "output": 150,
+      "dollars": 0.04,
+      "error": ""
+    },
+    {
+      "server": "playwright",
+      "task": "long-page",
+      "ok": true,
+      "calls": 2,
+      "results": 66296,
+      "input": 79940,
+      "output": 110,
+      "dollars": 0.16,
+      "error": ""
+    },
+    {
+      "server": "playwright",
+      "task": "app",
+      "ok": true,
+      "calls": 8,
+      "results": 566,
+      "input": 44143,
+      "output": 350,
+      "dollars": 0.09,
+      "error": ""
+    }
+  ]
+}

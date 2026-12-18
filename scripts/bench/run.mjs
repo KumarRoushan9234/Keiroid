@@ -133,14 +133,23 @@ async function runTask(anthropic, name, task, site) {
   return { server: name, task: task.id, ok: !error && task.ok(site.state, answer), calls, inputTokens, outputTokens, seconds: Math.round((Date.now() - started) / 100) / 10, error };
 }
 
+/** The numbers the README charts are drawn from (scripts/charts.mjs). */
+function saveJson(name, data) {
+  const file = path.join(root, 'docs', 'bench', name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ at: new Date().toISOString().slice(0, 10), data }, null, 2));
+}
+
 const site = await startSite();
 try {
   if (DRY) {
     const rows = await dry(site);
+    saveJson('dry.json', rows);
     console.log('\nTokens (about 4 characters each) a model reads before and when it first opens each page:\n');
     console.table(rows.map((r) => ({ server: r.server, tools: r.tools, 'tool definitions': r.toolDefinitionTokens, ...r.firstContactTokens })));
   } else if (SCRIPT) {
     const rows = await scripted(site);
+    saveJson('script.json', rows);
     console.log('\nSame plan through each tool. results = tokens the tool returned; input and output = tokens a model would be billed (about 4 characters each, no caching); dollars at Sonnet 5.5 list price:\n');
     console.table(rows.map((r) => ({ server: r.server, task: r.task, ok: r.ok ? 'yes' : 'NO', calls: r.calls, results: r.results, input: r.input, output: r.output, dollars: r.dollars, error: r.error })));
     console.table(SERVERS.map((s) => { const rs = rows.filter((r) => r.server === s); const sum = (k) => rs.reduce((n, r) => n + r[k], 0); return { server: s, success: `${rs.filter((r) => r.ok).length}/${rs.length}`, calls: sum('calls'), results: sum('results'), input: sum('input'), output: sum('output'), dollars: Math.round(sum('dollars') * 100) / 100 }; }));

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 394" width="920" height="394" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="920" height="394" rx="14" fill="#fff" stroke="#e3e8ef"/>
+<text x="24" y="38" font-size="20" font-weight="600" fill="#1b2330">What each tool returns when it first opens a page</text>
+<text x="24" y="60" font-size="13" fill="#5d6878">Tokens the model reads on first contact, on pages served from this computer. Lower is better.</text>
+<rect x="596" y="24" width="12" height="12" rx="3" fill="#4f5bd5"/><text x="614" y="35" font-size="13" fill="#1b2330">Keiroid</text>
+<rect x="746" y="24" width="12" height="12" rx="3" fill="#9aa5b5"/><text x="764" y="35" font-size="13" fill="#1b2330">Playwright MCP</text>
+<text x="266" y="120" font-size="14" fill="#1b2330" text-anchor="end">Fill and submit a form</text>
+<rect x="280" y="92" width="231.5" height="20" rx="4" fill="#4f5bd5"/>
+<text x="519.4881353212686" y="107" font-size="13" fill="#1b2330">107</text>
+<rect x="280" y="118" width="275.5" height="20" rx="4" fill="#9aa5b5"/>
+<text x="563.4716398738462" y="133" font-size="13" fill="#1b2330">260</text>
+<text x="266" y="188" font-size="14" fill="#1b2330" text-anchor="end">Pick the cheapest rated lamp</text>
+<rect x="280" y="160" width="278.1" height="20" rx="4" fill="#4f5bd5"/>
+<text x="566.0697955560372" y="175" font-size="13" fill="#1b2330">274</text>
+<rect x="280" y="186" width="306.9" height="20" rx="4" fill="#9aa5b5"/>
+<text x="594.8657989001551" y="201" font-size="13" fill="#1b2330">490</text>
+<text x="266" y="256" font-size="14" fill="#1b2330" text-anchor="end">One fact in a very long page</text>
+<rect x="280" y="228" width="422.6" height="20" rx="4" fill="#4f5bd5"/>
+<text x="710.5942318521181" y="243" font-size="13" fill="#1b2330">5,067</text>
+<rect x="280" y="254" width="550.0" height="20" rx="4" fill="#9aa5b5"/>
+<text x="838" y="269" font-size="13" fill="#1b2330">66,325</text>
+<text x="266" y="324" font-size="14" fill="#1b2330" text-anchor="end">Resolve a ticket in a web app</text>
+<rect x="280" y="296" width="250.5" height="20" rx="4" fill="#4f5bd5"/>
+<text x="538.4822998381554" y="311" font-size="13" fill="#1b2330">157</text>
+<rect x="280" y="322" width="218.3" height="20" rx="4" fill="#9aa5b5"/>
+<text x="506.3052830675778" y="337" font-size="13" fill="#1b2330">82</text>
+<text x="896" y="384" font-size="11" fill="#5d6878" text-anchor="end">log scale</text>
+</svg>

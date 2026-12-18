@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 206" width="920" height="206" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="920" height="206" rx="14" fill="#fff" stroke="#e3e8ef"/>
+<text x="24" y="38" font-size="20" font-weight="600" fill="#1b2330">Memory of a fresh Keiroid</text>
+<text x="24" y="60" font-size="13" fill="#5d6878">Private memory of the whole process tree, Windows, throwaway profile. Lower is better.</text>
+<rect x="746" y="24" width="12" height="12" rx="3" fill="#4f5bd5"/><text x="764" y="35" font-size="13" fill="#1b2330">Memory</text>
+<text x="266" y="107" font-size="14" fill="#1b2330" text-anchor="end">Idle (5 processes)</text>
+<rect x="280" y="92" width="219.3" height="20" rx="4" fill="#4f5bd5"/>
+<text x="507.28571428571433" y="107" font-size="13" fill="#1b2330">307 MB</text>
+<text x="266" y="149" font-size="14" fill="#1b2330" text-anchor="end">Five real pages open (11 processes)</text>
+<rect x="280" y="134" width="550.0" height="20" rx="4" fill="#4f5bd5"/>
+<text x="838" y="149" font-size="13" fill="#1b2330">770 MB</text>
+</svg>

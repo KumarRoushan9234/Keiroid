@@ -1,0 +1,87 @@
+{
+  "at": "2026-12-18",
+  "location": "New York, USA",
+  "results": [
+    {
+      "id": "nyc-weather",
+      "title": "Weather for New York City",
+      "human": false,
+      "ok": true,
+      "answer": "Overnight: Partly cloudy, with a low around 38. West wind around 5 mph.",
+      "error": "",
+      "steps": 2,
+      "toolCalls": 2,
+      "seconds": 11.1,
+      "returnedTokens": 1440,
+      "inputTokens": 11439,
+      "outputTokens": 110,
+      "dollars": 0.02,
+      "captions": [
+        "Open the National Weather Service forecast for Manhattan",
+        "Read the forecast"
+      ]
+    },
+    {
+      "id": "nyc-population",
+      "title": "A fact from a long article",
+      "human": false,
+      "ok": true,
+      "answer": "8,584,629 people",
+      "error": "",
+      "steps": 2,
+      "toolCalls": 2,
+      "seconds": 6.2,
+      "returnedTokens": 1667,
+      "inputTokens": 11780,
+      "outputTokens": 110,
+      "dollars": 0.02,
+      "captions": [
+        "Open the New York City article on Wikipedia",
+        "Ask the page for the passages about population"
+      ]
+    },
+    {
+      "id": "bookstore",
+      "title": "Find the cheapest well-rated book in a category",
+      "human": false,
+      "ok": true,
+      "answer": "The Road to Little ..., £23.21",
+      "error": "",
+      "steps": 3,
+      "toolCalls": 4,
+      "seconds": 7.8,
+      "returnedTokens": 4171,
+      "inputTokens": 26093,
+      "outputTokens": 190,
+      "dollars": 0.05,
+      "captions": [
+        "Open the bookstore",
+        "Open the Travel category",
+        "Read the whole category"
+      ]
+    },
+    {
+      "id": "bank-handoff",
+      "title": "A sign-in that needs a person (password and a code)",
+      "human": true,
+      "ok": true,
+      "answer": "Checking $2,418.07",
+      "error": "",
+      "steps": 6,
+      "toolCalls": 7,
+      "seconds": 9,
+      "returnedTokens": 316,
+      "inputTokens": 26808,
+      "outputTokens": 310,
+      "dollars": 0.06,
+      "captions": [
+        "Open the bank sign-in page",
+        "Type the username (allowed)",
+        "Try the password field: refused, it is protected",
+        "Ask the person to sign in: the browser shows the tab and waits",
+        "The person clicks Done; the agent carries on",
+        "Read the accounts"
+      ]
+    }
+  ]
+}
