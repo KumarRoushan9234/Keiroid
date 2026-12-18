@@ -24,7 +24,9 @@ const MAX_NAME = 180;
 
 /** A file name that is safe on every OS. @param {string} name */
 export function safeName(name) {
-  const base = path.basename(String(name || '')).replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
+  // Both separators on every OS: path.basename only knows the current one, so a Windows path would survive on Linux.
+  const last = String(name || '').split(/[\\/]/).pop() ?? '';
+  const base = last.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
   const clean = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(base) ? `_${base}` : base;
   if (!clean) return 'download';
   if (clean.length <= MAX_NAME) return clean;
