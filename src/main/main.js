@@ -38,6 +38,8 @@ import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
 import { summarize } from '../shared/stats.js';
 import { chromiumSwitches } from '../shared/switches.js';
+import { EXTRA_SHORTCUTS, tabForNumber } from '../shared/shortcuts.js';
+import { PAGE_SCROLLBAR_CSS, wantsPageScrollbar } from '../shared/scrollbar.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(here, '..');
@@ -641,7 +643,12 @@ async function start() {
     if (wc.isDestroyed() || !(wc.getURL().startsWith('keiroid:') || isSettings(wc))) return;
     wc.setZoomFactor(TEXT_ZOOM[store.settings.textSize] ?? 1);
   };
-  app.on('web-contents-created', (_e, wc) => wc.on('dom-ready', () => applyTextZoom(wc)));
+  // Web pages get one thin scrollbar, whatever the site or Chromium's Windows default draws.
+  const thinScrollbar = (/** @type {Electron.WebContents} */ wc) => {
+    if (wc.isDestroyed() || !wantsPageScrollbar(wc.getURL())) return;
+    wc.insertCSS(PAGE_SCROLLBAR_CSS, { cssOrigin: 'user' }).catch(() => {});
+  };
+  app.on('web-contents-created', (_e, wc) => wc.on('dom-ready', () => { applyTextZoom(wc); thinScrollbar(wc); }));
   /** Apply a settings change from the UI or an agent with full control. @param {Record<string, unknown>} changes */
   const applySettings = async (changes) => {
     const before = store.settings;
@@ -1182,6 +1189,32 @@ async function start() {
           { label: 'Actual size', accelerator: 'CmdOrCtrl+0', click: run['zoom-reset'] },
           { type: 'separator' },
           { role: 'quit' },
+        ],
+      },
+      {
+        // The keys every browser has, with no menu entry of their own (hidden items still answer their keys).
+        label: 'Shortcuts',
+        visible: false,
+        submenu: [
+          ...EXTRA_SHORTCUTS.map(({ accelerator, action }) => ({
+            label: action, accelerator,
+            click: () => {
+              const tab = tabs.active;
+              if (action === 'reload') tab?.wc.reload();
+              else if (action === 'hard-reload') tab?.wc.reloadIgnoringCache();
+              else if (action === 'address') focusAddress();
+              else if (action === 'next-tab') tabs.cycle(1);
+              else if (action === 'previous-tab') tabs.cycle(-1);
+              else if (action === 'close-tab') run['close-tab']();
+              else if (action === 'zoom-in') run['zoom-in']();
+              else if (action === 'clear-data') tabs.create('keiroid://history');
+              else if (action === 'home') void tab?.wc.loadURL(NEW_TAB);
+            },
+          })),
+          ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+            label: `tab ${n}`, accelerator: `CmdOrCtrl+${n}`,
+            click: () => { const id = tabForNumber(tabs.ordered().map((t) => t.id), n); if (id !== undefined) tabs.activate(id); },
+          })),
         ],
       },
       { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },

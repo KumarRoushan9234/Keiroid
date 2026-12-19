@@ -1,7 +1,7 @@
 # Keiroid roadmap: 0.2 to 1.0
 
-Inputs: the other agent's audit (measured on the installed app), my own audit of the code, the OSS-Railway release
-setup, and what other agent browsers offer as of December 2026. Nothing here is built yet.
+Where Keiroid is headed, from measuring the installed app, reading the code and looking at what other agent browsers offer
+as of December 2026. Items are ticked off in the release notes as they ship.
 
 ## Where Keiroid stands
 
@@ -107,7 +107,7 @@ Ordered by severity. File references are where the fix goes.
 25. One release path (tag) only; no automatic versions or changelog; Linux and macOS have never been built.
 26. No benchmark, so no claim can be checked.
 
-## Releases: automatic, like OSS-Railway
+## Releases: automatic
 
 - **Push to `main`**: checks on Windows, Linux and macOS; a `version` job picks the next version from commit messages
   since the last tag (`feat:` or a breaking change bumps the minor, anything else the patch; first one `v0.2.0`);
@@ -125,7 +125,7 @@ Ordered by severity. File references are where the fix goes.
 | macOS arm64, x64 | `.dmg`, `.zip` | only when signed |
 
 No MSI: electron-updater can't update one. Linux arm64 builds natively on `ubuntu-24.04-arm`. Each installer is about
-110 MB because it carries Chromium; that can't shrink to OSS-Railway's 3 to 5 MB.
+110 MB because it carries Chromium, which cannot shrink much.
 
 **Pages timeline**: `pages.yml` also runs after each release (`workflow_run`). New `site/changelog.html` lists every
 release from the GitHub API (already allowed by the CSP) with date, notes and the right file for your system. Download
@@ -204,7 +204,7 @@ Target: one agent tab plus the hidden window under 350 MB.
 
 1. **Command line**: `keiroid <tool> --arg value` on the same bridge, JSON out; `keiroid record`, `keiroid bench`.
 2. **Server mode**: no-window Linux build in a Docker image (`ghcr.io/.../keiroid`), MCP over HTTP with the token,
-   for CI and servers. Same release job as OSS-Railway's image.
+   for CI and servers. Same release job as the desktop builds.
 3. **Connect**: ready configs for Claude Code, Cursor, Codex, OpenCode, VS Code, Windsurf, Zed, Claude Desktop;
    each checked against the app's current format in a test.
 4. **Several agents at once**: each connected agent gets its own colour and its own tab set in the Agents panel;

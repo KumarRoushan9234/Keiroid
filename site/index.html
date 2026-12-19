@@ -5,9 +5,9 @@
 <meta property="og:image" content="__PAGES_URL__/shots/newtab-dark.jpg"><meta name="twitter:card" content="summary_large_image">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="logo.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css">
-<script type="module" src="download.js"></script><script type="module" src="jelly.js"></script></head><body><nav class="top" aria-label="Main"><div class="wrap">
+<script type="module" src="download.js"></script><script type="module" src="jelly.js"></script><script type="module" src="compare.js"></script></head><body><nav class="top" aria-label="Main"><div class="wrap">
 <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">Keiroid</a>
-<div class="links"><a href="./#demos">Demos</a><a href="./#agents">Agents</a><a href="./#shots">Screenshots</a><a href="docs.html#data">Your data</a><a href="docs.html">Docs</a><a href="changelog.html">Changelog</a></div>
+<div class="links"><a href="./#demos">Demos</a><a href="./#compare">Compare</a><a href="./#agents">Agents</a><a href="./#shots">Screenshots</a><a href="docs.html#data">Your data</a><a href="docs.html">Docs</a><a href="changelog.html">Changelog</a></div>
 <a class="btn sm hot" href="https://github.com/__REPO__">GitHub</a></div></nav>
 <header class="hero"><canvas id="jelly" aria-hidden="true"></canvas><div class="wrap">
 <p class="eyebrow">Open source · Windows, macOS, Linux</p>
@@ -18,14 +18,17 @@
 <p class="meta" id="meta">Windows, macOS and Linux</p>
 <ul class="others" id="others" aria-label="Other downloads" hidden></ul>
 <p class="note">Builds are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper ask you to confirm the first time. <a href="docs.html#install">How</a>. Every release has SHA-256 checksums.</p>
-<img class="shot hero-shot" src="shots/newtab-dark.jpg" alt="Keiroid's new tab with shortcuts, a search box and widgets" width="1280" height="800">
+<video class="shot hero-shot" src="demo/landing.mp4" poster="demo/landing.jpg" controls muted loop playsinline preload="metadata" width="1280" height="836" aria-label="Keiroid on Amazon.in with delivery set to Bengaluru: set the pin code, search, scroll the prices"></video>
 </div></header>
 
 <section class="proof" aria-label="Numbers"><div class="wrap">__STATS__<p class="fine">Measured, not guessed: a fixed script, no model, on this computer. <a href="https://github.com/__REPO__#how-it-measures-up">How, and what it does not show</a>.</p></div></section>
 
-<section class="block" id="demos"><div class="wrap"><h2>Watch it work.</h2><p class="sub">Real pages, as if from New York. A script plays the steps and the captions say what each one did. Nobody typed a password, and nothing was bought.</p>__CLIPS__</div></section>
+<section class="block" id="demos"><div class="wrap"><h2>Watch it work.</h2><p class="sub">Real pages, as if from New York. A script plays the steps and the captions say what each one did. Nobody typed a password, and nothing was bought.</p>
+<div class="clips tour"><figure><video src="demo/tour.mp4" poster="demo/tour.jpg" controls muted playsinline preload="none" width="1280" height="836" aria-label="A tour of Keiroid: shields, opening a file, view source, connecting coding apps and an agent working in its own tab"></video><figcaption>The tour, 87 seconds: shields, files, view source, connecting coding apps, and an agent working in its own tab while yours stay put. Recorded in the real window.</figcaption></figure></div>
+__CLIPS__</div></section>
 
 <section class="block alt" id="measured"><div class="wrap"><h2>Cheaper for your agent.</h2><p class="sub">Every tool an agent can see, and everything a tool returns, is paid for in tokens on every call. So Keiroid lists fewer tools and returns less. It is not smaller everywhere: on the single-page app it says more, because it waits for the page to settle.</p>__CHARTS__</div></section>
+<section class="block" id="compare"><div class="wrap"><h2>How it stacks up.</h2><p class="sub">Pick the tools you are weighing Keiroid against and see where it leads and where it does not. Rows we could measure use this repository's benchmark; the rest come from each project's own docs.</p>__COMPARE__</div></section>
 
 <section class="block" id="why"><div class="wrap">
 <h2>What you get.</h2>

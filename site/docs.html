@@ -11,10 +11,10 @@
 <a class="btn sm hot" href="https://github.com/__REPO__">GitHub</a></div></nav>
 <main class="doc"><div class="wrap narrow">
 <h1>Docs</h1>
-<p class="toc"><a href="#install">Install</a> · <a href="#update">Updates</a> · <a href="#connect">Connect agents</a> · <a href="#data">Your data</a> · <a href="#network">What leaves your computer</a> · <a href="#agents-data">Agents and your data</a></p>
+<p class="toc"><a href="#install">Install</a> · <a href="#update">Updates</a> · <a href="#connect">Connect agents</a> · <a href="#files">Open files</a> · <a href="#data">Your data</a> · <a href="#network">What leaves your computer</a> · <a href="#agents-data">Agents and your data</a></p>
 
 <h2 id="install">Install</h2>
-<ul><li><b>Windows:</b> run <code>Keiroid-Setup-&lt;version&gt;.exe</code>. SmartScreen says "Windows protected your PC": More info, then Run anyway. It registers Keiroid as a browser but never makes itself the default; Settings → General → Default browser opens Windows' Default apps.</li>
+<ul><li><b>Windows:</b> run <code>Keiroid-Setup-&lt;version&gt;.exe</code>. Windows may say "Unknown publisher" for now: choose More info, then Run anyway. We have not bought a signing certificate yet. It registers Keiroid as a browser but never makes itself the default; Settings → General → Default browser opens Windows' Default apps.</li>
 <li><b>macOS:</b> open the .dmg, drag Keiroid to Applications, then right-click it and choose Open the first time.</li>
 <li><b>Linux:</b> <code>chmod +x Keiroid-*.AppImage &amp;&amp; ./Keiroid-*.AppImage</code>, or unpack the .tar.gz.</li></ul>
 <p>Check a download against <code>SHA256SUMS.txt</code> on the release page.</p>
@@ -24,6 +24,9 @@
 
 <h2 id="connect">Connect agents</h2>
 <p>Settings → Agents &amp; MCP → Connect lists the coding apps found on your computer. Pick one and Keiroid writes its config for you. For any other MCP client, the same page shows the exact config to copy (a stdio server that starts Keiroid). Choose the control level there: Ask, Full control or Autonomous. "No stops for agents" removes Allow and Deny prompts; passwords, private tabs, <code>file:</code> pages and your blocked sites stay protected.</p>
+
+<h2 id="files">Open files</h2>
+<p>Keiroid opens what Chromium can show: web pages, PDFs, images, text, video. Press Ctrl+O and pick one or several, paste a path into the address bar (quotes from "Copy as path" are fine), or drop files on the tab strip. Ctrl+U shows a page's source. "Save page as" is in the menu and keeps the images with it. Agents never open files on your computer; that stays a thing only you do.</p>
 
 <h2 id="data">Your data</h2>
 <p>Keiroid keeps everything in one folder per user, and has no server of its own. Where it is: Windows <code>%APPDATA%\Keiroid</code>, macOS <code>~/Library/Application Support/Keiroid</code>, Linux <code>~/.config/Keiroid</code>.</p>

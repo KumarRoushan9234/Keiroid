@@ -159,8 +159,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.next.outputs.version }}
         run: |
+          # GitHub's generated notes list pull requests only; this project lands commits, so write the notes from them.
+          node scripts/release-notes.mjs "$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)" "$VERSION" > notes.md
           gh release view "v$VERSION" >/dev/null 2>&1 \
-            || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Keiroid $VERSION" --generate-notes
+            || gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Keiroid $VERSION" --notes-file notes.md
 
   build:
     name: build (${{ matrix.os }})

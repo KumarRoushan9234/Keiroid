@@ -12,9 +12,16 @@ function el(tag, text = '', attrs = {}) {
   return node;
 }
 
-/** Release notes as a list of lines: bullets and plain lines, headings and blanks dropped. @param {string} body */
+/**
+ * Release notes as headings and bullets. The download table, the diff link and HTML wrappers are left out:
+ * this page already shows the files, and nothing from a release is ever turned into markup.
+ * @param {string} body
+ * @returns {{ heading: boolean, text: string }[]}
+ */
 function lines(body) {
-  return body.split(/\r?\n/).map((l) => l.replace(/^\s*[*-]\s+/, '').trim()).filter((l) => l && !l.startsWith('#') && !/^\*\*Full Changelog/i.test(l));
+  const skip = /^(\||<|\*\*(Full Changelog|All changes)|Already running|small fixes)/i;
+  return body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !skip.test(l) && !/^#{1,2}\s/.test(l) && !/^###\s+get it/i.test(l))
+    .map((l) => (l.startsWith('###') ? { heading: true, text: l.replace(/^#+\s*/, '') } : { heading: false, text: l.replace(/^[*-]\s+/, '') }));
 }
 
 /** @param {{ tag_name: string, name: string, published_at: string, html_url: string, body: string, prerelease: boolean, assets: { name: string, size: number, browser_download_url: string }[] }} release */
@@ -27,9 +34,12 @@ function card(release) {
   section.append(el('p', `${when}${release.prerelease ? ' · pre-release' : ''}`));
   const notes = lines(release.body ?? '');
   if (notes.length) {
-    const ul = el('ul');
-    for (const line of notes.slice(0, 30)) ul.append(el('li', line));
-    section.append(ul);
+    let list = null;
+    for (const { heading, text } of notes.slice(0, 40)) {
+      if (heading) { section.append(el('h3', text)); list = null; continue; }
+      if (!list) { list = el('ul'); section.append(list); }
+      list.append(el('li', text));
+    }
   }
   const files = release.assets.filter((a) => /^Keiroid-/.test(a.name) && !a.name.endsWith('.blockmap'));
   if (files.length) {

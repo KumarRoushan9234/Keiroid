@@ -8,9 +8,23 @@
 
 **[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Project page](https://kumarroushan9234.github.io/Keiroid/)** · **[Your data](https://kumarroushan9234.github.io/Keiroid/docs.html#data)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)** · by [<img src="src/ui/assets/logo.svg" alt="" width="14" height="14"> KeiroLabs](https://keirolabs.cloud)
 
-![Keiroid's new tab](site/shots/newtab-dark.jpg)
+[![Keiroid on Amazon.in with delivery set to Bengaluru. Click to play the 50 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
+
+*Recorded in the real browser, live on Amazon.in with delivery set to Bengaluru. Click to watch.*
+
+**[The 87 second tour](docs/demo/tour.mp4)**: shields, opening files, view source, connecting coding apps, and an agent working in its own tab while yours stay put.
 
 Keiroid is an open source Chromium browser that AI tools can drive. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can open pages, read them, click, type and take screenshots, with the window on screen or with no window at all. It blocks ads and trackers, never types your passwords, and hands anything only a person should do back to you.
+
+**In short**
+
+- **Yours and your agent's.** You browse as normal. Claude Code, Cursor, Codex or any MCP client works in tabs of its own, in a separate profile, and you can watch.
+- **Cheaper for the model.** A long page costs an agent about 13 times fewer tokens than with Playwright MCP, measured below.
+- **You stay in charge.** Sign-ins and CAPTCHAs go to you, per-site rules say what agents may touch, hidden text on pages is stripped before an agent reads it.
+- **Private.** No account, no analytics, ads and trackers blocked, and a search that keeps nothing.
+- **Free and open.** Apache-2.0, Windows, macOS and Linux.
+
+**Jump to:** [Install](#install) · [Examples](#examples) · [How it compares](#how-it-compares) · [How it measures up](#how-it-measures-up) · [Your data](#your-data) · [Develop](#develop-build-and-release)
 
 ## Install
 
@@ -92,6 +106,55 @@ An agent never types a password, a card number or a one-time code. The field is 
 ![A handoff](docs/demo/bank-handoff.gif)
 
 The clip is the "bank" task: the agent types the username, is refused at the password field, asks for help, a person (played by the test script through the real page and the real Done button) signs in with a password and a code, and the agent reads the balance. [`site/shots/handoff.jpg`](site/shots/handoff.jpg) shows the bar.
+
+## How it compares
+
+Playwright MCP is built for tests. Chrome DevTools MCP is DevTools for a coding agent. BrowserOS is an open source Chromium fork with its own agents. Comet, Dia and Atlas bring their own assistant. Keiroid is the one you browse in all day, which your own AI apps share with you. Pick tools to compare, filter rows and see the totals on the [project page](https://kumarroushan9234.github.io/Keiroid/#compare).
+
+<!-- compare:start -->
+
+✅ yes · ◐ partly · ❌ no · ❔ not checked, counted for nobody
+
+|  | **Keiroid** | Playwright MCP | Chrome DevTools MCP | BrowserOS | Comet, Dia, Atlas |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| **A browser you live in** | | | | | |
+| Your own browsing: history, bookmarks, passwords | ✅ | ❌ | ◐ | ✅ | ✅ |
+| Driven by the AI apps you already use, over MCP | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Search and page reading without opening a tab | ✅ | ❌ | ❌ | ❔ | ❔ |
+| **Trust and safety** | | | | | |
+| Agents get their own profile, apart from yours | ✅ | ✅ | ✅ | ❔ | ❔ |
+| Hands a sign-in or CAPTCHA to you mid-task | ✅ | ❌ | ❌ | ❔ | ❔ |
+| Allow, ask or block per site, for agents | ✅ | ❌ | ❌ | ❔ | ❔ |
+| Hidden prompt-injection text removed from what agents read | ✅ | ❌ | ❌ | ❔ | ❔ |
+| Ad and tracker blocking built in | ✅ | ❌ | ❌ | ◐ | ❔ |
+| No analytics, no account | ✅ | ✅ | ◐ | ❔ | ❌ |
+| **Openness** | | | | | |
+| Open source | ✅ | ✅ | ✅ | ✅ | ❌ |
+| **Where others are ahead** | | | | | |
+| Extensions | ❌ | ❌ | ✅ | ◐ | ❔ |
+| Firefox and WebKit as well as Chromium | ❌ | ✅ | ❌ | ❌ | ❌ |
+| Runs in CI and Docker | ❌ | ✅ | ✅ | ❔ | ❌ |
+| Scheduled tasks and memory | ❌ | ❌ | ❌ | ✅ | ◐ |
+| Built-in assistant, nothing to connect | ◐ | ❌ | ❌ | ✅ | ✅ |
+| **Measured against Playwright MCP** | | | | | |
+| Tokens to read a long page | 5,067 | 66,325 | _not measured_ | _not measured_ | _not measured_ |
+| Tokens to compare two pages | 274 | 490 | _not measured_ | _not measured_ | _not measured_ |
+| Tokens for the tool list, on every call | 2,953 | 4,407 | _not measured_ | _not measured_ | _not measured_ |
+| Cost to finish four sample tasks | $0.15 | $0.39 | _not measured_ | _not measured_ | _not measured_ |
+| Tokens for a first look at a single-page app | 157 | 82 | _not measured_ | _not measured_ | _not measured_ |
+
+**Row by row, how Keiroid compares**
+
+| Against | Keiroid ahead | Level | Keiroid behind |
+| --- | ---: | ---: | ---: |
+| Playwright MCP | 11 | 6 | 3 |
+| Chrome DevTools MCP | 8 | 5 | 2 |
+| BrowserOS | 1 | 4 | 3 |
+| Comet, Dia, Atlas | 3 | 3 | 2 |
+
+Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, scheduled tasks, and on the first look at a single-page app.
+
+<!-- compare:end -->
 
 ## How it measures up
 
@@ -322,7 +385,7 @@ Everything stays in one folder on your computer (`%APPDATA%\Keiroid` on Windows)
 
 ## Project page and plans
 
-`npm run site` builds and serves the project page (`site/`) on port 5186; GitHub Actions publishes it to GitHub Pages. `docs/ROADMAP.md` has the plan from 0.2 to 1.0 and `docs/agents-in-browser.md` the design of the Ask panel.
+`npm run site` builds and serves the project page (`site/`) on port 5186; GitHub Actions publishes it to GitHub Pages. `docs/ROADMAP.md` has the plan from 0.2 to 1.0.
 
 ## Not yet
 

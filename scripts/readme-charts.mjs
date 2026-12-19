@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RIVALS, compareRows, tally } from './compare-data.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
@@ -58,12 +59,37 @@ function charts() {
     '**The whole task** (list prices, no caching)', costTable, costChart, '**Real pages, no model**', demoTable, '**Memory**', memoryTable].join('\n\n');
 }
 
+const MARK = { yes: '✅', part: '◐', no: '❌', unknown: '❔' };
+
+/** The comparison with other tools, as a table. @returns {string} */
+function comparison() {
+  const rows = compareRows({ dry: read('docs/bench/dry.json').data, script: read('docs/bench/script.json').data });
+  const head = ['', '**Keiroid**', ...RIVALS.map((r) => r.name)];
+  const lines = [`| ${head.join(' | ')} |`, `| ${head.map((_, i) => (i ? ':---:' : '---')).join(' | ')} |`];
+  let group = '';
+  for (const row of rows) {
+    if (row.group !== group) { group = row.group; lines.push(`| **${group}** |${' |'.repeat(head.length - 1)}`); }
+    /** @param {string} id */
+    const cell = (id) => { const c = row.cells[id]; return c.kind === 'number' ? c.text : c.text ? `_${c.text}_` : MARK[c.kind]; };
+    lines.push(`| ${row.label} | ${['keiroid', ...RIVALS.map((r) => r.id)].map(cell).join(' | ')} |`);
+  }
+  const against = RIVALS.map((r) => { const t = tally(rows, [r.id]); return `| ${r.name} | ${t.ahead} | ${t.even} | ${t.behind} |`; });
+  return ['✅ yes · ◐ partly · ❌ no · ❔ not checked, counted for nobody', '', ...lines, '',
+    '**Row by row, how Keiroid compares**', '', '| Against | Keiroid ahead | Level | Keiroid behind |', '| --- | ---: | ---: | ---: |', ...against, '',
+    "Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, scheduled tasks, and on the first look at a single-page app."].join('\n');
+}
+
+/** @param {string} text @param {string} start @param {string} end @param {string} body @returns {string} */
+function fill(text, start, end, body) {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end);
+  if (from < 0 || to < from) throw new Error(`README.md needs ${start} and ${end}`);
+  return `${text.slice(0, from + start.length)}\n\n${body}\n\n${text.slice(to)}`;
+}
+
 const readme = path.join(root, 'README.md');
 const text = fs.readFileSync(readme, 'utf8');
-const from = text.indexOf(START);
-const to = text.indexOf(END);
-if (from < 0 || to < from) throw new Error(`README.md needs ${START} and ${END}`);
-const next = `${text.slice(0, from + START.length)}\n\n${charts()}\n\n${text.slice(to)}`;
+const next = fill(fill(text, START, END, charts()), '<!-- compare:start -->', '<!-- compare:end -->', comparison());
 if (process.argv.includes('--check')) {
   if (next !== text) { console.error('README numbers are out of date: run node scripts/readme-charts.mjs'); process.exit(1); }
   console.log('README numbers match the saved data');

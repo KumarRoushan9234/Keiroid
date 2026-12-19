@@ -36,7 +36,7 @@ function build() {
   fs.copyFileSync(path.join(root, 'src/ui/assets/logo.svg'), path.join(out, 'logo.svg'));
   // The clips the demo run recorded.
   fs.mkdirSync(path.join(out, 'demo'), { recursive: true });
-  for (const clip of fs.readdirSync(path.join(root, 'docs/demo')).filter((name) => name.endsWith('.mp4'))) fs.copyFileSync(path.join(root, 'docs/demo', clip), path.join(out, 'demo', clip));
+  for (const clip of fs.readdirSync(path.join(root, 'docs/demo')).filter((name) => /\.(mp4|jpg)$/.test(name))) fs.copyFileSync(path.join(root, 'docs/demo', clip), path.join(out, 'demo', clip));
   // Without this GitHub Pages runs Jekyll over the files.
   fs.writeFileSync(path.join(out, '.nojekyll'), '');
   const read = (file) => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));

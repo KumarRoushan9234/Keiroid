@@ -23,6 +23,7 @@ test-results/
 npm-debug.log*
 
 # Editors, tools and OS files
+.playwright-mcp/
 .vscode/
 .idea/
 .claude/
