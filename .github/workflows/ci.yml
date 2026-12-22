@@ -35,8 +35,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/node
+      - run: npm run check
+
+  # On its own: GitHub sometimes has no free Mac and gives up on the job after 15 minutes. ci-ok lets that pass, but not a
+  # check that ran and failed.
+  check-mac:
+    name: check (macos-latest)
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -104,23 +115,27 @@ jobs:
 
   ci-ok:
     name: ci-ok
-    needs: [check, site, scripts, workflows]
+    needs: [check, check-mac, site, scripts, workflows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: Every check passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ needs.check.result }} ${{ needs.site.result }} ${{ needs.scripts.result }} ${{ needs.workflows.result }}
+          MAC: ${{ needs.check-mac.result }}
         run: |
-          echo "results: $RESULTS"
-          case " $RESULTS " in *" failure "*|*" cancelled "*|*" skipped "*) exit 1;; esac
+          echo "results: $RESULTS, macOS: $MAC"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
+          [ "$MAC" != failure ] || exit 1
+          [ "$MAC" = success ] || echo "::warning::The macOS check did not run ($MAC)."
 
   # ---- Stage 2: release (main only) -----------------------------------------------------------------------------
 
   version:
     needs: ci-ok
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Without a status function here, a job that never ran (a Mac, see check-mac) would skip the release even when ci-ok passed.
+    if: ${{ !cancelled() && needs.ci-ok.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -167,7 +182,7 @@ jobs:
   build:
     name: build (${{ matrix.os }})
     needs: version
-    if: needs.version.outputs.version != ''
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.version != '' }}
     strategy:
       fail-fast: false
       matrix:
