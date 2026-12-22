@@ -33,7 +33,7 @@ tab = tabOf(r.text);
 report('http upgraded to https', (await urlOf(tab)).startsWith('https://example.com'), await urlOf(tab));
 await tool('close', { tab });
 
-r = await tool('open', { url: 'keiro://search?q=electron&e=github' });
+r = await tool('open', { url: 'keiroid://search?q=electron&e=github' });
 tab = tabOf(r.text);
 report('new tab chip redirects to the engine', (await urlOf(tab)).startsWith('https://github.com/search?q=electron'), await urlOf(tab));
 await tool('close', { tab });

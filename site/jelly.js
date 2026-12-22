@@ -24,7 +24,7 @@ function start(canvas) {
   let onScreen = true;
   let timer = 0;
   let last = 0;
-  let color = '#20b28c';
+  let color = '#ff7a3d';
   let scale = 1;
 
   function resize() {
@@ -33,7 +33,7 @@ function start(canvas) {
     canvas.width = Math.round(box.width * ratio);
     canvas.height = Math.round(box.height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.font = `${CELL_H - 1}px "Cascadia Mono", ui-monospace, Consolas, Menlo, monospace`;
+    ctx.font = `${CELL_H - 1}px "JetBrains Mono", ui-monospace, Consolas, Menlo, monospace`;
     ctx.textBaseline = 'top';
     cols = Math.ceil(box.width / CELL_W);
     rows = Math.ceil(box.height / CELL_H);

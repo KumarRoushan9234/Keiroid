@@ -18,6 +18,24 @@ test('connect: JSON configs keep other servers and settings', () => {
   assert.throws(() => mergeJson('{ broken', 'mcpServers', {}));
 });
 
+test('connect: commented JSONC configs (VS Code, Cursor, opencode.jsonc) parse and keep working', async () => {
+  const { parseJsonc, hasServer } = await import('../src/main/connect.js');
+  const jsonc = `{
+    // my editor settings
+    "mcpServers": {
+      "other": { "command": "x", "url": "https://example.com/a//b" }, /* block comment */
+    },
+  }`;
+  const parsed = parseJsonc(jsonc);
+  assert.equal(parsed.mcpServers.other.url, 'https://example.com/a//b');
+  const after = JSON.parse(mergeJson(jsonc, 'mcpServers', { command: 'k', args: [] }));
+  assert.deepEqual(after.mcpServers.other, { command: 'x', url: 'https://example.com/a//b' });
+  assert.deepEqual(after.mcpServers[SERVER_NAME], { command: 'k', args: [] });
+  const json = /** @type {any} */ ({ kind: 'json', key: 'servers' });
+  assert.equal(hasServer(json, '{\n // comment\n "servers": { "keiroid": { "command": "x" } }\n}'), true);
+  assert.throws(() => mergeJson('{ broken', 'mcpServers', {}));
+});
+
 test('connect: each app gets the entry shape it expects', () => {
   const vscode = targets().find((t) => t.id === 'vscode');
   const cursor = targets().find((t) => t.id === 'cursor');

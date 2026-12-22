@@ -29,7 +29,11 @@ function dataDir() {
 function discover() {
   try {
     const { url, token } = JSON.parse(fs.readFileSync(path.join(dataDir(), 'agent.json'), 'utf8'));
-    return typeof url === 'string' && typeof token === 'string' ? { url, token } : null;
+    if (typeof url !== 'string' || typeof token !== 'string') return null;
+    // Only talk to Keiroid's own loopback endpoint, so a tampered discovery file can't point the token at another host.
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname) || parsed.pathname !== '/mcp') return null;
+    return { url, token };
   } catch {
     return null;
   }
@@ -100,15 +104,20 @@ async function connect() {
   return client;
 }
 
-/** @template T @param {(client: Client) => Promise<T>} fn */
+/** Forget a dead connection so the next call reconnects. */
+async function reset() {
+  if (!browser) return;
+  await browser.close().catch(() => {});
+  browser = null;
+}
+
+/** Read-only calls can safely be retried after a reconnect (the browser may have restarted). @template T @param {(client: Client) => Promise<T>} fn */
 async function withBrowser(fn) {
   try {
     return await fn(await connect());
   } catch (error) {
-    // The browser may have restarted (old session gone): reconnect once.
     if (!browser) throw error;
-    await browser.close().catch(() => {});
-    browser = null;
+    await reset();
     return fn(await connect());
   }
 }
@@ -116,7 +125,15 @@ async function withBrowser(fn) {
 server.setRequestHandler(ListToolsRequestSchema, async () => withBrowser((c) => c.listTools()));
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   try {
-    return await withBrowser((c) => c.callTool(request.params));
+    // A tool call is never retried automatically: a click, submit or act step that ran but lost its answer must not run twice.
+    // Only the connection is (re)established; if the call itself fails, the error goes back to the client.
+    const client = await connect();
+    try {
+      return await client.callTool(request.params);
+    } catch (error) {
+      await reset();
+      throw error;
+    }
   } catch (error) {
     return { content: [{ type: 'text', text: error instanceof Error ? error.message : String(error) }], isError: true };
   }

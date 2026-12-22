@@ -174,13 +174,13 @@ body.has-bg .search, body.has-bg .tiles, body.has-bg .gear, body.has-bg footer a
  * @type {Record<string, { css: string, layers: number }>}
  */
 const DESIGNS = {
-  // One soft light from the top in the accent colour.
+  // One soft, colourless light from the top.
   silk: {
     layers: 1,
     css: `
 .bg { background: var(--bg); }
 .bg::after { display: none; }
-.bg i { inset: 0; background: radial-gradient(90% 60% at 50% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%); }`,
+.bg i { inset: 0; background: radial-gradient(90% 60% at 50% -10%, color-mix(in srgb, var(--fg) 6%, transparent), transparent 70%); }`,
   },
   // The theme's surface fading into its background, top to bottom.
   mist: {

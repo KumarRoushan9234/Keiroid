@@ -132,6 +132,9 @@ export function createRecorder(app, out) {
       const focus = "document.getElementById('address').focus()";
       await ui.evaluate(focus);
       await api.type(ui, address, 80, focus);
+      // Someone using the window while it films changes what was typed: that take is no good.
+      const typed = await ui.evaluate("document.getElementById('address').value");
+      if (typed !== address) throw new Error(`the address bar says "${typed}", not "${address}": film again without touching the window`);
       await wait(300);
       await api.enter(ui);
     },

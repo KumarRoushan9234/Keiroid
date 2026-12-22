@@ -1,6 +1,6 @@
 // Keiroid: the window, the UI's IPC, keyboard shortcuts. Everything else lives in its own module.
 import { execFile, spawn } from 'node:child_process';
-import { BaseWindow, Menu, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } from 'electron';
+import { BaseWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +19,7 @@ import { readSource, sources as importSources } from './import.js';
 import { Library } from './library.js';
 import { Menus } from './menus.js';
 import { Overlay } from './overlay.js';
-import { FULL_NAME } from '../shared/brand.js';
+import { FULL_NAME, REPO } from '../shared/brand.js';
 import { timelineMarkdown } from '../shared/timeline.js';
 import { Notices } from './notices.js';
 import { installedBrowsers, signInWith, toElectronCookie } from './google-signin.js';
@@ -29,6 +29,7 @@ import { chromiumUserAgent, isGoogleAccounts } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { MAX_CLOSED, cleanTab, loadSession, saveSession } from './session.js';
 import { SECRET_NAMES } from '../shared/settings.js';
+import { PANEL, clampPanel } from '../shared/panel.js';
 import { Shields } from './shields.js';
 import { Store } from './store.js';
 import { Tabs, isFailed } from './tabs.js';
@@ -51,12 +52,22 @@ const HOME_KEYS = /** @type {const} */ (['bgColors', 'bgAngle', 'widgets', 'shor
 const LOOK_KEYS = /** @type {const} */ (['theme', 'accent', 'textSize', 'fontStyle', 'fontCustom', 'corners']);
 const SESSION_SAVE_MS = 1000;
 const USER_SWITCH_WINS_MS = 2000;
-/** The tab strip's height (`--strip` in ui.css); the window buttons drawn by the OS match it. */
-const TITLE_BAR_HEIGHT = 36;
+/** The tab strip's height (`--strip-h` in ui.css); the window buttons drawn by the OS match it. */
+const TITLE_BAR_HEIGHT = 40;
+/** From a dragged point to the panel's side: half its grip and its margin (`#panel` in ui.css). */
+const PANEL_INSET = 8;
 
 app.setName(APP_NAME);
-// The id the installer gives the Start menu shortcut: without it Windows names notifications and the taskbar after Electron.
-if (app.isPackaged && process.platform === 'win32') app.setAppUserModelId('cloud.keirolabs.browser');
+/** The id the installer gives the Start menu shortcut: Windows groups the taskbar and names notifications by it. Runs from source get their own. */
+const APP_ID = app.isPackaged ? 'cloud.keirolabs.browser' : 'cloud.keirolabs.browser.dev';
+/** Fixed for good, so a click on a notification from an earlier run still finds Keiroid (build/installer.nsh removes it). */
+const TOAST_ID = app.isPackaged ? '{6F0D7C52-3B0E-4C57-9E53-2A6B1C1F8E41}' : '{B2A4E9D7-58C1-4F0B-8D36-7E90C4A5D213}';
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+  app.setToastActivatorCLSID(TOAST_ID);
+}
+/** The KeiroLabs logo. Windows picks the sharpest size out of the .ico; elsewhere one large image. */
+const APP_ICON = path.join(SRC, 'ui', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 // Profiles are separate folders, each run by its own browser process. KEIRO_DATA_DIR picks one folder directly;
 // KEIRO_PROFILES_ROOT moves all of them (tests use both, so they never touch real profiles).
 const BASE_DIR = process.env.KEIRO_PROFILES_ROOT || profilesRoot(app.getPath('appData'));
@@ -125,7 +136,7 @@ function prepareSession(s, kind) {
   s.setUserAgent(chromiumUserAgent(s.getUserAgent()));
   s.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
   s.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
-  s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, backgroundImage: featurePages.backgroundImage, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { library, home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
+  s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { backgroundImage: featurePages.backgroundImage, library, agentsCleared: (which) => featurePages.agentsCleared?.(which), home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
     // Chromium clears cookies and cache for all time only; the history page labels them that way.
     if (what.cookies) await s.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'filesystem', 'shadercache'] });
     if (what.cache) await s.clearCache();
@@ -168,9 +179,11 @@ async function start() {
     title: PROFILE === 'Default' ? APP_NAME : `${APP_NAME} - ${PROFILE}`,
     backgroundColor: currentTheme().vars.bg,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: currentTheme().vars.bg, symbolColor: currentTheme().vars.fg, height: TITLE_BAR_HEIGHT },
-    icon: path.join(SRC, 'ui', 'assets', 'icon.png'),
+    titleBarOverlay: { color: currentTheme().vars.strip, symbolColor: currentTheme().vars.fg, height: TITLE_BAR_HEIGHT },
+    icon: APP_ICON,
   });
+  // The taskbar button, and what pinning it keeps: our icon and name, whatever program file is running.
+  if (process.platform === 'win32') win.setAppDetails({ appId: APP_ID, appIconPath: app.isPackaged ? process.execPath : APP_ICON, appIconIndex: 0, relaunchDisplayName: APP_NAME, relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"` });
   const ui = new WebContentsView({
     webPreferences: { preload: path.join(SRC, 'preload', 'ui-preload.cjs'), spellcheck: false, sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
@@ -190,7 +203,7 @@ async function start() {
     const source = store.settings.theme === 'system' ? 'system' : theme.scheme;
     if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
     win.setBackgroundColor(theme.vars.bg);
-    if (process.platform !== 'darwin') win.setTitleBarOverlay({ color: theme.vars.bg, symbolColor: theme.vars.fg, height: TITLE_BAR_HEIGHT });
+    if (process.platform !== 'darwin') win.setTitleBarOverlay({ color: theme.vars.strip, symbolColor: theme.vars.fg, height: TITLE_BAR_HEIGHT });
   };
   applyTheme();
   nativeTheme.on('updated', () => {
@@ -215,6 +228,8 @@ async function start() {
     setting: () => store.settings.systemNotifications,
     bringBack: () => showWindow(),
     theme: () => currentTheme().vars,
+    // A test run's notifications would outlive it, and clicking one would start Keiroid on the real data.
+    system: !process.env.KEIRO_DATA_DIR && !process.env.KEIRO_PROFILES_ROOT,
   });
   // Menus are drawn by Keiroid too (the tray menu stays native).
   const menus = new Menus(win, overlay, {
@@ -263,8 +278,9 @@ async function start() {
     event.returnValue = store.settings.googleSignIn && isGoogleAccounts(event.sender.getURL() || '');
   });
   // ---------- running without a window (background mode) ----------
-  // Hidden means invisible, click-through and off the taskbar, but still "shown" to Chromium, so pages keep painting and
-  // agents can read, click and screenshot. Linux can't make a window transparent, so there it really hides.
+  // The window is hidden (off the taskbar, no focus). A hidden window draws no frames, which keeps CPU near zero, and
+  // agents still read, click and type through the DevTools protocol. Screenshots briefly show the window transparent
+  // (Tabs.beginCapture) so a frame is drawn, then hide it again.
   let background = false;
   let quitting = false;
   /** @type {Electron.Tray | null} */
@@ -272,7 +288,7 @@ async function start() {
   const syncTray = () => {
     const want = background || keepsRunning();
     if (want && !tray) {
-      tray = new Tray(path.join(SRC, 'ui', 'assets', 'icon.png'));
+      tray = new Tray(APP_ICON);
       tray.setToolTip('Keiroid');
       tray.on('click', () => setBackground(false, 'tray click'));
     }
@@ -291,18 +307,21 @@ async function start() {
   const setBackground = (on, why) => {
     if (on !== background) console.log(`Window ${on ? 'hidden' : 'shown'}: ${why}`);
     background = on;
-    if (process.platform === 'linux') {
-      if (on) win.hide();
-      else win.show();
+    // Invisible window: agent tabs stop painting shortly after each tool call (they were burning CPU compositing).
+    tabs.backgroundMode = on;
+    tabs.layout(false);
+    tabs.schedulePaintIdle();
+    if (on) {
+      win.hide();
     } else {
-      win.setOpacity(on ? 0 : 1);
-      win.setIgnoreMouseEvents(on);
-      win.setSkipTaskbar(on);
-      if (!on) {
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-      } else if (win.isMinimized()) win.restore();
+      // Back from hidden: undo what a capture left on the window, then show it normally.
+      tabs.captureDepth = 0;
+      win.setOpacity(1);
+      win.setIgnoreMouseEvents(false);
+      win.setSkipTaskbar(false);
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
     }
     syncTray();
     push();
@@ -313,6 +332,8 @@ async function start() {
     win.show();
     win.focus();
   };
+  // A notification left in Windows' list from before: its own click handler is gone, so just show the window.
+  if (process.platform === 'win32') Notification.handleActivation(() => showWindow());
   // Autonomous mode, or "keep running": closing the window hides it, and agents keep the browser.
   const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto';
   let toldHidden = false;
@@ -342,12 +363,12 @@ async function start() {
         notices.closeKey(`attention:${id}`);
         win.flashFrame(false);
       },
-      attention: (tabId, message, id) => {
+      attention: (tabId, message, id, title) => {
         // A person is needed: show the window on that tab, and say why if they're looking elsewhere.
         const away = background || win.isMinimized() || !win.isFocused();
         tabs.activate(tabId);
-        // Say so first (in the window and as a system notification), then bring the window back.
-        notices.show({ kind: 'attention', title: 'An agent needs you', body: message, key: `attention:${id}`, sticky: true,
+        // The bar under the toolbar says it in the window; the system notification says it everywhere else.
+        notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
           actions: [{ label: 'Show', run: () => {
             showWindow();
             // Windows can report a toast click as the user switches tabs; a switch just made wins.
@@ -380,6 +401,8 @@ async function start() {
   });
   const updater = new Updater();
   let panel = '';
+  /** The panel's width while its edge is dragged; saved when let go. @type {number | null} */
+  let panelDrag = null;
   // Memory and CPU, sampled every 5 s while the toolbar shows them or the task manager is open.
   let stats = summarize([], []);
   /** Every process, with tab titles for page processes and plain names for Keiroid's own. */
@@ -391,7 +414,7 @@ async function start() {
   const STATS_MS = 5000;
   const sampleStats = () => {
     if (!store.settings.toolbar.includes('stats') && panel !== 'stats') return;
-    if (win.isMinimized() || !win.isVisible()) return;
+    if (background || win.isMinimized() || !win.isVisible()) return;
     stats = measure();
     push();
   };
@@ -426,6 +449,7 @@ async function start() {
         dividers: tabs.dividers(),
         activeId: tabs.activeId,
         panel,
+        panelWidth: panelDrag ?? store.settings[panel === 'ask' ? 'askWidth' : 'panelWidth'],
         shields: { ...shields.stateFor(active?.id ?? -1, active?.wc.getURL() ?? ''), level: store.settings.shieldsLevel },
         agents: agents.state(panel === 'agents'),
         settings: store.settings,
@@ -439,6 +463,7 @@ async function start() {
         profile: PROFILE,
         version: app.getVersion(),
         update: updater.ready,
+        updating: updater.downloading ? { version: updater.downloading, percent: updater.percent } : null,
         downloads: { active: features.downloads.active, count: features.downloads.entries.length },
         fullscreen: tabs.fullscreenId !== null,
         background,
@@ -517,11 +542,20 @@ async function start() {
     shields.resetCount(tab.id);
     push();
   });
-  tabs.on('removed', (/** @type {number} */ id) => shields.resetCount(id));
+  tabs.on('removed', (/** @type {number} */ id) => {
+    shields.resetCount(id);
+    agents.forgetTab(id);
+  });
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
+  // Agent history: every action, kept in the library after the panel's own timeline has moved on.
+  if (!library.agentActions({}, 0, 1).total) for (const e of agents.log) library.agentAction(e);
+  agents.on('recorded', (/** @type {import('../shared/timeline.js').LogEntry} */ e) => library.agentAction(e));
+  agents.on('cleared', (which) => library.clearAgentHistory(which));
+  featurePages.agentsCleared = (which) => agents.clearLog(which);
   updater.on('change', push);
+  updater.on('ready', (version) => notices.show({ kind: 'success', title: `Keiroid ${version} is ready`, body: 'It installs when you close Keiroid.', key: 'update', sticky: true, actions: [{ label: 'Restart now', run: () => updater.install() }] }));
   ui.webContents.on('did-finish-load', push);
   tabs.on('internal-ready', push);
 
@@ -529,7 +563,7 @@ async function start() {
   /** @param {string} channel @param {(...args: any[]) => unknown} fn */
   const handle = (channel, fn) =>
     ipcMain.handle(channel, (event, ...args) => {
-      if (event.sender !== ui.webContents && event.sender !== overlay.wc && !isSettings(event.sender)) throw new Error('Not allowed');
+      if (event.sender !== ui.webContents && !overlay.owns(event.sender) && !isSettings(event.sender)) throw new Error('Not allowed');
       return fn(...args);
     });
 
@@ -615,6 +649,7 @@ async function start() {
     return notices.show({ body: str(o.body, 300), title: typeof o.title === 'string' ? o.title.slice(0, 80) : undefined, kind: /** @type {any} */ (o.kind) });
   });
   handle('notice:close', (id) => notices.close(num(id)));
+  handle('notice:clear', () => notices.clear());
   handle('notice:act', (id, index) => notices.act(num(id), num(index)));
   handle('menu:choose', (id) => menus.choose(num(id)));
   handle('menu:close', () => menus.close());
@@ -625,6 +660,7 @@ async function start() {
     if (st) tabs.close(st.id);
   });
 
+  handle('shields:blocked', () => { const t = tabs.active; return t ? shields.blockedHosts(t.id) : []; });
   handle('shields:site', (on) => {
     const tab = activeTab();
     const host = hostOf(tab.wc.getURL());
@@ -909,17 +945,40 @@ async function start() {
   // The agent timeline: screenshots on demand (they stay in main), export, clear.
   // Dragging a divider (split view, or a page's DevTools): the overlay covers the window so the drag keeps going
   // over the pages, and main remembers which divider moves.
-  /** @type {{ kind: 'split' | 'devtools', id: number } | null} */
+  /** @type {{ kind: 'split' | 'devtools', id: number } | { kind: 'panel' } | null} */
   let dragging = null;
+  /** @type {string | false} */
+  let dragAxis = false;
+  const sendDrag = () => {
+    const view = overlay.instance;
+    if (view && !view.webContents.isDestroyed()) view.webContents.send('split-drag', dragAxis);
+  };
+  // The first drag makes the overlay: it hears about it once loaded.
+  overlay.onLoad.push(sendDrag);
+  /** @param {number} width */
+  const setPanelWidth = (width) => applySettings({ [panel === 'ask' ? 'askWidth' : 'panelWidth']: clampPanel(width, win.getContentBounds().width) });
+  handle('panel:width', (width) => (Number.isFinite(width) ? setPanelWidth(width) : setPanelWidth(PANEL.normal)));
   handle('divider:drag', (kind, id) => {
-    const found = kind ? tabs.dividers().find((d) => d.kind === kind && d.kind !== 'screen' && d.id === num(id)) : undefined;
-    dragging = found && found.kind !== 'screen' ? { kind: found.kind, id: found.id } : null;
+    if (dragging?.kind === 'panel' && panelDrag !== null) {
+      const width = panelDrag;
+      panelDrag = null;
+      void setPanelWidth(width);
+    }
+    const found = kind === 'panel' ? (panel ? { kind: /** @type {const} */ ('panel'), axis: 'x', id: 0 } : undefined) : kind ? tabs.dividers().find((d) => d.kind === kind && d.kind !== 'screen' && d.id === num(id)) : undefined;
+    dragging = !found || found.kind === 'screen' ? null : found.kind === 'panel' ? { kind: 'panel' } : { kind: found.kind, id: found.id };
+    dragAxis = found ? found.axis : false;
     overlay.dragging = Boolean(dragging);
+    if (overlay.dragging) overlay.ensure();
     overlay.layout();
-    if (!overlay.wc.isDestroyed()) overlay.wc.send('split-drag', found ? found.axis : false);
+    sendDrag();
   });
   handle('divider:move', (x, y) => {
-    if (dragging && Number.isFinite(Number(x)) && Number.isFinite(Number(y))) tabs.moveDivider(dragging, Number(x), Number(y));
+    if (!dragging || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return;
+    if (dragging.kind !== 'panel') return tabs.moveDivider(dragging, Number(x), Number(y));
+    const { width } = win.getContentBounds();
+    const left = panel === 'ask' && store.settings.askSide === 'left';
+    panelDrag = clampPanel((left ? Number(x) : width - Number(x)) - PANEL_INSET, width);
+    push();
   });
   handle('devtools:share', (share) => tabs.setDevtoolsShare(Number(share)));
   handle('devtools:close', (id) => {
@@ -929,7 +988,18 @@ async function start() {
   // Screen modes for a tab with DevTools open (the screen bar, the palette): device, size, scheme, throttling, dock.
   handle('screen:set', (id, changes) => (changes && typeof changes === 'object' ? tabs.setScreen(num(id), /** @type {Record<string, unknown>} */ (changes)) : false));
   handle('agents:shot', (id) => agents.shots.get(num(id)) ?? '');
-  handle('agents:clear-log', () => agents.clearLog());
+  handle('agents:clear-log', (agent, from, to) => agents.clearLog({ agent: str(agent, 80), from: num(from), to: num(to) }));
+  handle('agents:clear-menu', (at) => {
+    const p = /** @type {{ x?: unknown, y?: unknown }} */ (at ?? {});
+    const since = (/** @type {number} */ hours) => () => agents.clearLog({ from: Date.now() - hours * 3_600_000 });
+    menus.show([
+      { label: 'Delete last hour', click: since(1) },
+      { label: 'Delete last 24 hours', click: since(24) },
+      { label: 'Delete last 7 days', click: since(24 * 7) },
+      { type: 'separator' },
+      { label: 'Delete all agent history', icon: 'trash', danger: true, click: () => agents.clearLog() },
+    ], { x: num(p.x), y: num(p.y), align: 'right' });
+  });
   /** @param {unknown} format */
   const exportTimeline = async (format) => {
     const asJson = format === 'json';
@@ -947,20 +1017,21 @@ async function start() {
   handle('agents:export-menu', (at) => {
     const p = /** @type {{ x?: unknown, y?: unknown }} */ (at ?? {});
     menus.show([
+      { label: 'Agent history', icon: 'history', click: () => tabs.create('keiroid://history/agents') },
+      { type: 'separator' },
       { label: 'Export as Markdown', icon: 'download', click: () => void exportTimeline('md') },
       { label: 'Export as JSON', icon: 'download', click: () => void exportTimeline('json') },
-      { type: 'separator' },
-      { label: 'Clear timeline', icon: 'trash', click: () => agents.clearLog() },
     ], { x: num(p.x), y: num(p.y), align: 'right' });
   });
   // "Always allow on <site>": remember it, then allow this request.
   handle('agents:always', async (id) => {
     const request = agents.pending.get(str(id, 100));
-    if (!request?.site) return;
+    if (!request?.site) return '';
     await applySettings(request.signin
       ? { signInSites: [...store.settings.signInSites, request.site] }
       : { siteRules: { ...store.settings.siteRules, [request.site]: 'allow' } });
     agents.answer(request.id, true);
+    return request.site;
   });
   handle('copy', (text) => clipboard.writeText(str(text, 10_000)));
 
@@ -1036,11 +1107,9 @@ async function start() {
   });
   handle('ai:layout', (at) => {
     const { askWidth, askSide } = store.settings;
-    const option = (/** @type {string} */ label, /** @type {Record<string, string>} */ change, /** @type {boolean} */ on) => ({ label, type: /** @type {const} */ ('checkbox'), checked: on, click: () => choose(change) });
+    const option = (/** @type {string} */ label, /** @type {Record<string, string | number>} */ change, /** @type {boolean} */ on) => ({ label, type: /** @type {const} */ ('checkbox'), checked: on, click: () => choose(change) });
     menus.show([
-      option('Normal width', { askWidth: 'normal' }, askWidth === 'normal'),
-      option('Wide', { askWidth: 'wide' }, askWidth === 'wide'),
-      option('Large', { askWidth: 'large' }, askWidth === 'large'),
+      ...[['Normal width', PANEL.normal], ['Wide', 480], ['Large', 640]].map(([label, px]) => option(String(label), { askWidth: px }, askWidth === px)),
       { type: /** @type {const} */ ('separator') },
       option('On the right', { askSide: 'right' }, askSide === 'right'),
       option('On the left', { askSide: 'left' }, askSide === 'left'),
@@ -1244,6 +1313,9 @@ async function start() {
     tabs.layout(false);
   }, 30_000);
   win.on('closed', () => clearInterval(sleepTimer));
+  const last = updater.lastOutcome();
+  if (last.outcome === 'installed') notices.show({ kind: 'success', title: `Updated to ${app.getVersion()}`, body: 'Keiroid is up to date.', actions: [{ label: 'What’s new', run: () => tabs.create(`${REPO}/releases/tag/v${app.getVersion()}`) }] });
+  if (last.outcome === 'failed') notices.show({ kind: 'error', title: `Keiroid ${last.version} didn’t install`, body: 'It downloads again by itself, or get it from the site.', sticky: true, actions: [{ label: 'Download', run: () => tabs.create(`${REPO}/releases/latest`) }] });
   updater.setEnabled(store.settings.autoUpdate);
   if (store.settings.agentsEnabled) agents.start().catch((error) => console.error('Agent server failed to start:', error));
   // Coding apps connected under the old name now point at a program that isn't there. Test runs have their own data

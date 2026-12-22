@@ -1,20 +1,64 @@
 // Agent input and screenshots through the DevTools protocol, which reaches tabs that are not on screen
 // (Electron's sendInputEvent and capturePage only work for the tab you are looking at).
 import { pageCall } from './reader.js';
+import { Inflight } from '../shared/readiness.js';
+import { SHOT, shotPlan } from '../shared/screenshot.js';
 
 const SCREENSHOT_TIMEOUT_MS = 10_000;
-const SHOT_MAX_WIDTH = 1280;
-const SHOT_MAX_FULL_HEIGHT = 8000;
-const SHOT_QUALITY = 60;
+
+/** Requests in flight per tab, fed by the Network domain, so readiness can wait for the network to go quiet. @type {WeakMap<Electron.WebContents, Inflight>} */
+const traffic = new WeakMap();
+/** Tabs whose debugger listener is installed. @type {WeakSet<Electron.WebContents>} */
+const listening = new WeakSet();
+/** @param {Electron.WebContents} wc */
+function trafficOf(wc) {
+  let t = traffic.get(wc);
+  if (!t) {
+    t = new Inflight();
+    traffic.set(wc, t);
+  }
+  return t;
+}
+
+/** @param {Electron.WebContents} wc */
+function watchTraffic(wc) {
+  if (listening.has(wc)) return;
+  listening.add(wc);
+  wc.debugger.on('message', (_e, method, params) => {
+    if (method.startsWith('Network.')) trafficOf(wc).event(method, params);
+  });
+  // The old page's requests never report an end once it is gone.
+  wc.on('did-navigate', () => trafficOf(wc).reset());
+  wc.on('render-process-gone', () => trafficOf(wc).reset());
+}
 
 /** @param {Electron.WebContents} wc @param {string} method @param {Record<string, unknown>} [params] */
 export async function send(wc, method, params = {}) {
   if (!wc.debugger.isAttached()) {
     wc.debugger.attach('1.3');
+    watchTraffic(wc);
     // A background tab is not focused; without this its first click is dropped and focus styles never apply.
     await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
   return wc.debugger.sendCommand(method, params);
+}
+
+const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait until no request is in flight for idleMs, or give up after capMs.
+ * @param {Electron.WebContents} wc @param {number} [idleMs] @param {number} [capMs]
+ * @returns {Promise<boolean>} Whether the network went quiet.
+ */
+export async function networkIdle(wc, idleMs = 250, capMs = 2500) {
+  const t = trafficOf(wc);
+  await send(wc, 'Network.enable').catch(() => {});
+  const until = Date.now() + capMs;
+  while (Date.now() < until) {
+    if (t.idle(Date.now(), idleMs)) return true;
+    await sleep(50);
+  }
+  return t.idle(Date.now(), idleMs);
 }
 
 const frame = () => new Promise((resolve) => setTimeout(resolve, 50));
@@ -152,25 +196,58 @@ export function insertText(wc, text) {
   return send(wc, 'Input.insertText', { text });
 }
 
-/** JPEG of the visible viewport, base64. @param {Electron.WebContents} wc */
-/** @param {Electron.WebContents} wc @param {{ scale?: number, full?: boolean }} [options]  scale 0.1 to 1 shrinks it further; full takes the whole page, up to 8000 px tall. */
-export async function screenshot(wc, { scale = 1, full = false } = {}) {
+/**
+ * JPEG of the visible viewport, base64, in CSS pixels: width is the page's CSS width (shrunk to fit maxWidth, and
+ * further by scale), never divided by the display's DPR. Full captures the whole page, up to maxFullHeight.
+ * @typedef {{ data: string, outWidth: number, outHeight: number, width: number, height: number }} Shot
+ * @param {Electron.WebContents} wc
+ * @param {{ scale?: number, full?: boolean, maxWidth?: number, maxFullHeight?: number, quality?: number }} [options]
+ * @returns {Promise<Shot>}
+ */
+export async function screenshot(wc, { scale = 1, full = false, maxWidth = SHOT.maxWidth, maxFullHeight = SHOT.maxFullHeight, quality = SHOT.quality } = {}) {
   const attempt = async () => {
-    // Sized in CSS pixels, never device pixels: a 2x screen would otherwise send four times the image for no more to read.
     const { cssVisualViewport: view, cssContentSize: content } = /** @type {any} */ (await send(wc, 'Page.getLayoutMetrics'));
-    const width = view.clientWidth;
-    const height = full ? Math.min(content.height, SHOT_MAX_FULL_HEIGHT) : view.clientHeight;
+    // Chromium multiplies the clip scale by the device pixel ratio; the plan divides it out so output stays CSS pixels.
     const dpr = Number(/** @type {any} */ (await send(wc, 'Runtime.evaluate', { expression: 'devicePixelRatio', returnByValue: true })).result?.value) || 1;
-    const fit = Math.min(1, SHOT_MAX_WIDTH / width) * Math.min(1, Math.max(0.1, scale));
+    const plan = shotPlan({ width: view.clientWidth, height: view.clientHeight, contentHeight: content.height, full, scale, dpr, maxWidth, maxFullHeight });
     const shot = send(wc, 'Page.captureScreenshot', {
-      format: 'jpeg', quality: SHOT_QUALITY, captureBeyondViewport: full,
-      clip: { x: full ? 0 : view.pageX, y: full ? 0 : view.pageY, width, height, scale: fit / dpr },
+      format: 'jpeg', quality, captureBeyondViewport: full,
+      clip: { x: full ? 0 : view.pageX, y: full ? 0 : view.pageY, width: plan.width, height: plan.height, scale: plan.scale },
     });
     // The capture waits for the next frame; a minimized window or a tab just drawn again only makes one when asked.
     setTimeout(() => { if (!wc.isDestroyed()) wc.invalidate(); }, 50);
     const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('The tab did not paint in time. Try again.')), SCREENSHOT_TIMEOUT_MS));
-    return /** @type {Promise<{ data: string }>} */ (Promise.race([shot, timeout]));
+    const { data } = /** @type {{ data: string }} */ (await Promise.race([shot, timeout]));
+    return { data, outWidth: plan.outWidth, outHeight: plan.outHeight, width: plan.width, height: plan.height };
   };
-  const { data } = await attempt().catch(attempt);
-  return data;
+  return attempt().catch(attempt);
+}
+
+/**
+ * Capture at a temporary CSS viewport (exact width/height, mobile and DPR if given), then put the tab back as it was.
+ * Used for responsive checks (375 phone, 768 tablet): the layout viewport really is that size while the shot is taken.
+ * @param {Electron.WebContents} wc
+ * @param {{ viewport: { width: number, height: number, dpr: number, mobile: boolean, ua?: string } | null, scale?: number, full?: boolean }} options
+ * @returns {Promise<Shot & { viewport: { width: number, height: number, dpr: number, mobile: boolean } | null }>}
+ */
+export async function screenshotAt(wc, { viewport, scale = 1, full = false }) {
+  if (!viewport) return { ...(await screenshot(wc, { scale, full })), viewport: null };
+  await send(wc, 'Emulation.setDeviceMetricsOverride', {
+    width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.dpr, mobile: viewport.mobile,
+    screenWidth: viewport.width, screenHeight: viewport.height,
+    screenOrientation: { type: viewport.width > viewport.height ? 'landscapePrimary' : 'portraitPrimary', angle: viewport.width > viewport.height ? 90 : 0 },
+  });
+  if (viewport.mobile) await send(wc, 'Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
+  if (viewport.ua) await send(wc, 'Emulation.setUserAgentOverride', { userAgent: viewport.ua }).catch(() => {});
+  try {
+    // Two frames so the new layout is painted before the capture.
+    await send(wc, 'Runtime.evaluate', { expression: 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))', awaitPromise: true, returnByValue: true }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const shot = await screenshot(wc, { scale, full });
+    return { ...shot, viewport: { width: viewport.width, height: viewport.height, dpr: viewport.dpr, mobile: viewport.mobile } };
+  } finally {
+    await send(wc, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+    if (viewport.mobile) await send(wc, 'Emulation.setTouchEmulationEnabled', { enabled: false }).catch(() => {});
+    if (viewport.ua) await send(wc, 'Emulation.setUserAgentOverride', { userAgent: wc.session.getUserAgent() }).catch(() => {});
+  }
 }

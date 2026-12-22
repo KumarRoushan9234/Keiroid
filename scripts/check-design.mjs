@@ -94,9 +94,13 @@ export function contrastProblems() {
   /** @type {string[]} */
   const out = [];
   for (const [id, t] of Object.entries(THEMES)) {
-    for (const back of /** @type {const} */ (['bg', 'surface', 'raised'])) {
+    for (const back of /** @type {const} */ (['strip', 'bg', 'surface', 'raised'])) {
       if (contrast(t.fg, t[back]) < 4.5) out.push(`theme ${id}: fg on ${back} is ${contrast(t.fg, t[back]).toFixed(2)}:1, needs 4.5`);
       if (contrast(t.muted, t[back]) < 3) out.push(`theme ${id}: muted on ${back} is ${contrast(t.muted, t[back]).toFixed(2)}:1, needs 3`);
+      if (contrast(t.danger, t[back]) < 4.5) out.push(`theme ${id}: danger on ${back} is ${contrast(t.danger, t[back]).toFixed(2)}:1, needs 4.5`);
+      for (const name of /** @type {const} */ (['accent', 'agent', 'good'])) {
+        if (contrast(t[name], t[back]) < 3) out.push(`theme ${id}: ${name} on ${back} is ${contrast(t[name], t[back]).toFixed(2)}:1, needs 3`);
+      }
     }
   }
   return out;

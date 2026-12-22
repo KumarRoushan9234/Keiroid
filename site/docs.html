@@ -20,7 +20,7 @@
 <p>Check a download against <code>SHA256SUMS.txt</code> on the release page.</p>
 
 <h2 id="update">Updates</h2>
-<p>Settings → General → Updates. "Download new versions automatically" checks GitHub Releases every six hours; a new version installs when you restart. "Check now" looks right away. You can also download any release by hand. Unsigned macOS builds cannot update themselves.</p>
+<p>Settings → General → Updates. "Download new versions automatically" checks GitHub Releases every six hours; a new version installs when you restart. "Check now" looks right away. If an update did not go in, Keiroid says so on the next start. You can also download any release by hand. Unsigned macOS builds cannot update themselves.</p>
 
 <h2 id="connect">Connect agents</h2>
 <p>Settings → Agents &amp; MCP → Connect lists the coding apps found on your computer. Pick one and Keiroid writes its config for you. For any other MCP client, the same page shows the exact config to copy (a stdio server that starts Keiroid). Choose the control level there: Ask, Full control or Autonomous. "No stops for agents" removes Allow and Deny prompts; passwords, private tabs, <code>file:</code> pages and your blocked sites stay protected.</p>
@@ -37,17 +37,17 @@
 <tr><td>Cookies and site storage</td><td>In your profile's Partitions folder. Your tabs use one profile; agent tabs use a separate one, so agents never see your logins unless you give them a tab.</td></tr>
 <tr><td>Open tabs</td><td>A session file, so Keiroid can reopen them. Web pages only, never private tabs.</td></tr>
 <tr><td>Ask panel chats</td><td>A local file. Delete a chat to delete it.</td></tr>
-<tr><td>Agent actions</td><td>The last 1000 actions (time, site, duration) in a local log, and every page an agent tab visited on the Agent history page. Screenshots from agent actions stay in memory only. Both can be cleared.</td></tr>
+<tr><td>Agent actions</td><td>On the Agent history page: the last 20,000 actions (time, page address and title, the control used, duration, why it failed) and every page an agent tab visited. What an agent typed is not kept. Screenshots from agent actions stay in memory only. All of it can be cleared.</td></tr>
 <tr><td>Private tabs</td><td>In memory only. Closed means gone: no history, no cookies, no saved passwords.</td></tr>
 </tbody></table>
-<p>Uninstalling does not delete this folder. To remove everything, delete it.</p>
+<p>On Windows the uninstaller asks whether to delete this folder and keeps it unless you say yes. It also takes Keiroid out of the coding apps you connected. Elsewhere, delete the folder yourself.</p>
 
 <h2 id="network">What leaves your computer</h2>
 <p>No analytics, no telemetry, no crash reports, no account. These are the only connections Keiroid makes besides the sites you visit:</p>
 <table><thead><tr><th>To</th><th>Why</th><th>You can turn it off</th></tr></thead><tbody>
 <tr><td>KeiroLabs (<code>api.keirolabs.cloud</code>)</td><td>Keiro search and agent search/extract, with zero data retention unless you turn that off. Without a key, a few searches a day per address.</td><td>Pick another search engine</td></tr>
 <tr><td>GitHub Releases</td><td>Checking for and downloading updates.</td><td>Settings → General → Updates</td></tr>
-<tr><td>Filter list hosts</td><td>The ad and tracker lists the blocker downloads and caches.</td><td>Shields off</td></tr>
+<tr><td>Filter list hosts (jsDelivr, GitHub)</td><td>The ad and tracker lists the blocker downloads and caches.</td><td>Shields off</td></tr>
 <tr><td>The sites you visit</td><td>Fetching their icons once a day for your new tab tiles and history.</td><td>Clear history</td></tr>
 <tr><td>The AI provider you choose</td><td>Only when you use the Ask panel: Anthropic, an OpenAI-compatible server, or one on your computer.</td><td>Don't use Ask</td></tr>
 </tbody></table>

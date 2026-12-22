@@ -20,7 +20,7 @@ const EXPECTED = {
 /** sha256 of each logo, with text files' line endings normalised so a Windows checkout gives the same hash. */
 const LOGO_HASHES = {
   'src/ui/assets/logo.svg': '191dab755e1f6e752b3989b359fb841eacbcadbffd18940c89fdf8b4e4805229',
-  'build/icon.png': '585c653ff1d02b0cd5b27ea5d395c23c960e81493a4a3e8ce6f7f92c5e78d42b',
+  'build/icon.png': '76ceadc0e8c3f6bc3b14990b487d63dcf60d40be5b3d4a9d890ff2786ca313a6',
 };
 
 /** @param {string} file */

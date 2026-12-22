@@ -1,6 +1,7 @@
 // Settings shape, defaults and validation. Pure: no Electron, so tests can import it.
 import { RENAMED_ENGINES, cleanCustomEngines, engineById } from './engines.js';
 import { DEFAULT_WIDGETS, MAX_HIDDEN, cleanShortcuts, cleanWidgets } from './home.js';
+import { PANEL, clampPanel } from './panel.js';
 import { themeId } from './themes.js';
 import { BACKGROUND_IDS, PALETTE_IDS, RENAMED_BACKGROUNDS } from './backgrounds.js';
 import { CLAUDE_MODELS, RUNNER_IDS } from './runners.js';
@@ -41,7 +42,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {boolean} autoUpdate  Download new versions from GitHub Releases; they install on restart.
  * @property {string} searchEngine      Engine id from engines.js, or `custom:<keyword>`.
  * @property {import('./engines.js').Engine[]} customEngines
- * @property {boolean} agentLiberal  No Allow/Deny asking for agents, uploads included. Passwords, the block list and agents' own permissions still hold.
+ * @property {boolean} agentLiberal  No Allow/Deny asking for agents, except uploads. Passwords, the block list and agents' own permissions still hold.
  * @property {string[]} bgColors  The Custom background's colours (2 or 3 #rrggbb).
  * @property {number} bgAngle  The Custom background's direction in degrees.
  * @property {boolean} keiroZdr  Ask KeiroLabs for zero data retention on every search. On by default, also once a key is set.
@@ -55,7 +56,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {import('./home.js').Widget['size']} shortcutSize
  * @property {import('./home.js').Widget[]} widgets  The new tab's widgets.
  * @property {'small' | 'default' | 'large' | 'larger' | 'largest'} textSize  Text in the browser and in Keiroid's own pages.
- * @property {'system' | 'sans' | 'serif' | 'mono'} fontStyle
+ * @property {'system' | 'os' | 'sans' | 'serif' | 'mono'} fontStyle  'system' is Keiroid's own font (the id is older than the font); 'os' is the computer's.
  * @property {string} fontCustom  An installed font's name; wins over fontStyle when set.
  * @property {string} accent  A #rrggbb colour for buttons and highlights, or '' for the theme's own.
  * @property {'sharp' | 'normal' | 'round'} corners
@@ -71,7 +72,8 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {'core' | 'all'} agentTools  core: agents start with the everyday tools (every tool costs tokens on every call) and ask for the rest with `more`. all: every tool is listed.
  * @property {import('./runners.js').RunnerId} agentRunner  The agent the Ask panel commands.
  * @property {string} claudeModel  Claude Code's model in the Ask panel, from CLAUDE_MODELS.
- * @property {'normal' | 'wide' | 'large'} askWidth
+ * @property {number} panelWidth  The side panel's width in px (clampPanel).
+ * @property {number} askWidth  The Ask sidebar's width in px (clampPanel).
  * @property {'right' | 'left'} askSide
  * @property {'show' | 'tray'} agentLaunch  When an agent's app starts Keiroid: show the window, or stay in the tray.
  * @property {string[]} toolbar     Optional toolbar items shown, from TOOLBAR_ITEMS.
@@ -87,6 +89,17 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
 
 /** Optional toolbar items, in toolbar order. */
 export const TOOLBAR_ITEMS = /** @type {const} */ (['stats', 'shields', 'agents', 'dev', 'ask']);
+
+/** Ask's widths from before it could be dragged. */
+const OLD_ASK_WIDTHS = /** @type {Record<string, number>} */ ({ normal: 340, wide: 480, large: 640 });
+
+/**
+ * What an agent with full control may change through its tools: looks and layout. Everything else (protection, passwords,
+ * updates, notifications, AI endpoints, agents' own permissions) is the user's, and so is any setting added later.
+ */
+export const AGENT_SETTINGS = new Set(['theme', 'accent', 'textSize', 'fontStyle', 'fontCustom', 'corners', 'background', 'bgEffect', 'bgPalette', 'bgCell',
+  'bgSpeed', 'bgMouse', 'bgHud', 'bgColors', 'bgAngle', 'tabLayout', 'sidebarCollapsed', 'startup', 'searchEngine', 'shortcuts', 'hiddenSites', 'topSites',
+  'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize', 'widgets', 'toolbar', 'panelWidth', 'askWidth', 'askSide', 'sleepAfterMin']);
 
 /** @type {Settings} */
 export const DEFAULTS = Object.freeze({
@@ -149,7 +162,8 @@ export const DEFAULTS = Object.freeze({
   agentTools: 'core',
   agentRunner: 'model',
   claudeModel: '',
-  askWidth: 'normal',
+  panelWidth: PANEL.normal,
+  askWidth: PANEL.normal,
   askSide: 'right',
   toolbar: ['shields', 'agents', 'dev'],
   keepRunning: false,
@@ -257,7 +271,7 @@ export function cleanSettings(input, current = DEFAULTS) {
   }
   if (input.shortcutSize === 'small' || input.shortcutSize === 'medium' || input.shortcutSize === 'large') s.shortcutSize = input.shortcutSize;
   if (['small', 'default', 'large', 'larger', 'largest'].includes(/** @type {string} */ (input.textSize))) s.textSize = /** @type {any} */ (input.textSize);
-  if (['system', 'sans', 'serif', 'mono'].includes(/** @type {string} */ (input.fontStyle))) s.fontStyle = /** @type {any} */ (input.fontStyle);
+  if (['system', 'os', 'sans', 'serif', 'mono'].includes(/** @type {string} */ (input.fontStyle))) s.fontStyle = /** @type {any} */ (input.fontStyle);
   if (typeof input.fontCustom === 'string') s.fontCustom = /^[\p{L}\p{N} _-]{1,40}$/u.test(input.fontCustom.trim()) ? input.fontCustom.trim() : '';
   if (typeof input.accent === 'string') s.accent = /^#[0-9a-f]{6}$/i.test(input.accent.trim()) ? input.accent.trim().toLowerCase() : '';
   if (input.corners === 'sharp' || input.corners === 'normal' || input.corners === 'round') s.corners = input.corners;
@@ -270,7 +284,10 @@ export function cleanSettings(input, current = DEFAULTS) {
   if (input.agentTools === 'core' || input.agentTools === 'all') s.agentTools = input.agentTools;
   if (input.agentLaunch === 'show' || input.agentLaunch === 'tray') s.agentLaunch = input.agentLaunch;
   if (CLAUDE_MODELS.includes(/** @type {any} */ (input.claudeModel))) s.claudeModel = /** @type {any} */ (input.claudeModel);
-  if (input.askWidth === 'normal' || input.askWidth === 'wide' || input.askWidth === 'large') s.askWidth = input.askWidth;
+  for (const key of /** @type {const} */ (['panelWidth', 'askWidth'])) {
+    const value = OLD_ASK_WIDTHS[/** @type {string} */ (input[key])] ?? input[key];
+    if (typeof value === 'number' && Number.isFinite(value)) s[key] = clampPanel(value);
+  }
   if (input.askSide === 'right' || input.askSide === 'left') s.askSide = input.askSide;
   if (RUNNER_IDS.includes(/** @type {any} */ (input.agentRunner))) s.agentRunner = /** @type {any} */ (input.agentRunner);
   if (input.systemNotifications === 'all' || input.systemNotifications === 'important' || input.systemNotifications === 'off') s.systemNotifications = input.systemNotifications;

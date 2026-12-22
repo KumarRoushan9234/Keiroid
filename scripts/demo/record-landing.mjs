@@ -13,12 +13,15 @@ const out = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'keiroid-land
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(out, 'frames'), { recursive: true });
 
-const app = await launch();
+const app = await launch({ savedLists: true });
+await app.shieldsReady();
 const { ui } = app;
 const frames = [], cursor = [], clicks = [], captions = [];
 let t0 = 0, recording = false, here = { x: 0, y: 0 }, scene = '';
 const now = () => Date.now() - t0;
 
+/** Amazon's header shows the pincode we set. */
+const DELIVERED = "/560001|Bengaluru/.test(document.querySelector('#nav-global-location-popover-link')?.innerText ?? '')";
 const contentRect = () => ui.evaluate("(() => { const r = document.getElementById('content').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, iw: innerWidth, ih: innerHeight }; })()");
 
 /**
@@ -71,14 +74,21 @@ try {
   const rect = await contentRect();
   const pageCenter = (r) => ({ x: rect.x + r.x + r.width / 2, y: rect.y + r.y + r.height / 2 });
   const elementRect = (target, selector) => target.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
-  async function clickPage(selector, label) {
-    for (let i = 0; i < 40; i++) {
+  /** Waits until the page says yes, up to `ms`. The page may be reloading, which counts as no. */
+  async function until(expression, ms) {
+    for (const end = Date.now() + ms; Date.now() < end; await wait(250)) if (await page.evaluate(expression).catch(() => false)) return true;
+    return false;
+  }
+  async function clickPage(selector, label, tries = 40) {
+    for (let i = 0; i < tries; i++) {
       const r = await elementRect(page, selector);
       if (r && r.width > 0) {
         const c = pageCenter(r);
         await glide(c.x, c.y, 800);
         clicks.push(now());
-        const at = { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        // Popovers move while they load: click where it is now, not where it was before the glide.
+        const n = (await elementRect(page, selector)) ?? r;
+        const at = { x: n.x + n.width / 2, y: n.y + n.height / 2 };
         for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
         await wait(350);
         return true;
@@ -115,18 +125,23 @@ try {
   scene = 'pincode';
   caption('Set delivery to Bengaluru', 3600);
   if (await clickPage('#nav-global-location-popover-link', 'deliver to')) {
-    await wait(1200);
+    // The first click can land before Amazon's scripts are ready.
+    const open = "document.querySelector('#GLUXZipUpdateInput')?.getBoundingClientRect().width > 0";
+    for (let i = 0; i < 4 && !(await until(open, 2500)); i++) await clickPage('#nav-global-location-popover-link', 'deliver to');
     if (await clickPage('#GLUXZipUpdateInput', 'pin code box')) {
       await type(page, '560001');
       await wait(400);
       await clickPage('#GLUXZipUpdate input, #GLUXZipUpdate .a-button-input', 'apply');
-      await wait(2200);
-      await clickPage('#GLUXConfirmClose, .a-popover-footer .a-button-input, button[name="glowDoneButton"]', 'done').catch(() => {});
-      await wait(2500);
+      await wait(1500);
+      // Amazon shows Done, or reloads the page by itself.
+      if (!(await until(DELIVERED, 1500))) await clickPage('#GLUXConfirmClose, .a-popover-footer .a-button-input, button[name="glowDoneButton"]', 'done', 12).catch(() => {});
+      await until(DELIVERED, 15_000);
+      await wait(1500);
     }
   }
-  const place = await page.evaluate("(document.querySelector('#glow-ingress-line2') || {}).innerText || ''");
+  const place = await page.evaluate("(document.querySelector('#nav-global-location-popover-link') || {}).innerText || ''");
   console.log('delivery shows:', place);
+  if (!/560001|Bengaluru/.test(place)) { console.log('Delivery was not set: film again.'); process.exitCode = 1; }
 
   // 4. Search.
   scene = 'search';

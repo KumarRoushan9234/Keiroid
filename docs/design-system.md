@@ -1,6 +1,7 @@
-# Keiro design system
+# Keiroid design system
 
-One page. Anything new in the browser's own UI (toolbar, panels, menus, notices, Settings, keiro:// pages) follows it.
+One page. Anything new in the browser's own UI (toolbar, panels, menus, notices, Settings, keiroid:// pages) follows it.
+Neutral greys and ink, with very little colour, and small mono labels. The project page (`site/site.css`) uses the same fonts and its own warmer colours.
 `npm run check` enforces the parts a script can check (`scripts/check-design.mjs`); `npm run shots` is how you look at the rest.
 
 ## Principles
@@ -15,46 +16,51 @@ allowed for shadows. Gradients only in the logo and the new tab backgrounds.
 
 | Token | Role |
 |---|---|
-| `--bg` | Window, tab strip |
-| `--surface` | Toolbar, active tab, panels, cards |
-| `--raised` | Inputs, code, menus, segmented control track |
+| `--strip` | Tab strip and the window buttons |
+| `--bg` | Page background: Settings, the new tab, history |
+| `--surface` | Toolbar, active tab, panels, cards, menus, notices |
+| `--raised` | Inputs, code, chips, segmented control track, the chosen row |
 | `--line` | Borders and separators (1px) |
-| `--fg` | Text |
+| `--fg` / `--bg` | Text; swapped (ink with paper text) for the main button |
 | `--muted` | Secondary text, idle icons (3:1 at least on every background) |
-| `--accent` / `--accent-fg` | Primary action, focus ring, selection |
-| `--agent` | Anything an agent did or wants |
+| `--on` / `--on-fg` | State: on, chosen, focused. Ink, or the accent colour the user picked |
+| `--accent` / `--accent-fg` | Links, progress, drop marks, the bookmark star. Nothing else is orange |
+| `--agent` | Anything an agent did or wants (the logo's blue) |
 | `--good` / `--danger` | Shields and success / errors and destructive actions |
-| `--hover` / `--press` | Row and button states (fg at 6% / 10%) |
+| `--hover` / `--press` | Row and button states (fg at 8% / 12%) |
 
 ## Spacing
 4px grid: **4, 8, 12, 16, 24, 32** (plus 20, 40, 48, 64 for big layout). 1 and 2px are hairlines only.
 Older CSS has some off-scale values, counted in `scripts/design-baseline.json`; the count may only go down.
 
 ## Type
-Geist for UI, Geist Mono for shortcuts, code and numbers in tables, Instrument Serif only for the new tab title.
+Instrument Sans for text (`--sans`), Bricolage Grotesque for titles and big numbers (`--display`), JetBrains Mono for
+labels, shortcuts and code (`--mono`). All three ship in `src/ui/assets/fonts` (OFL). A font chosen in Settings replaces
+the first two.
 
-| Size | Use |
+| Token or size | Use |
 |---|---|
-| 11 | Section labels (600, uppercase, 0.06em), shortcuts in menus |
-| 12 | Small secondary text, chips, segmented control |
-| 13 | Default UI text |
-| 14 | Settings rows |
-| 16 | New tab search |
-| 20 | Settings page titles |
-| 28 | Setup steps |
-| 44 | New tab title |
+| `--label` (11 mono, 0.06em; section labels uppercase) | Section labels, shortcuts, times |
+| `--fs-xs` 11 | Hints under a row |
+| `--fs-sm` 12 | Secondary text, chips |
+| `--fs` 13 | Default UI text |
+| 16 display | Panel titles, the brand name |
+| 28 to 32 display, -0.035em | Page and step titles, big numbers |
+| 40 display | Welcome, reader titles |
 
-Weights: 400 body, 500 buttons and labels, 600 titles.
+Use the tokens, not px, for 11 to 13, so the Text size setting moves them. Weights: 400 body, 500 buttons and labels,
+600 to 700 titles.
 
 ## Shape and elevation
-Radius: `--r-sm` 6 (small buttons, chips in rows), `--radius` 8 (buttons, rows, inputs), `--r-lg` 12 (menus, notices,
-cards), `--r-xl` 16 (panels, sheets). Pills use 999.
+Few and small corners: `--r-sm` and `--radius` 4 (buttons, rows, inputs, switches, badges), `--r-lg` and `--r-xl` 8 (menus,
+notices, panels, cards). Every curve is continuous (G2, `corner-shape: squircle` in `ui.css` and `pages.js`). Only status
+dots are true circles. No pills.
 
 | Level | Recipe |
 |---|---|
 | Flat | No border, sits on its parent |
 | Raised | `--raised` background, or a 1px `--line` border |
-| Pop | `--shadow-pop` (inset highlight, soft drop, 1px line ring), for menus, popovers, panels, the palette |
+| Pop | `--shadow-pop` (soft drop, 1px line ring), for menus, popovers, panels, the palette |
 
 ## Motion
 Tokens in `ui.css`: `--ease` (out-expo, things arriving), `--spring` (toggles), `--t-fast` 120ms (hover, press),
@@ -62,17 +68,22 @@ Tokens in `ui.css`: `--ease` (out-expo, things arriving), `--spring` (toggles), 
 Press is `scale(.96)` (`.98` for big tiles). Everything stops under `prefers-reduced-motion`.
 
 ## Recipes
-- **Row**: 32px (menus) or 40–48px (panels, Settings), 8px radius, 12px side padding, hover `--hover`.
-- **Card / group**: `--surface`, `--r-lg`, rows inside separated by 1px `--line`.
+- **Row**: 32px (menus) or 36–48px (panels, Settings), 4px radius, 8–16px side padding, hover `--hover`.
+- **Card / group**: `--surface`, `--r-xl`, rows inside separated by 1px `--line`.
 - **Toggle**: the `switchButton()` in `controls.js`.
 - **Segmented control**: `.seg`: `--raised` track with 2px padding, the chosen item on `--surface` with a ring.
-- **Buttons**: `.btn` (neutral), `.btn.primary` (accent), `.btn.danger`; `.icon` for 32px icon buttons; `.pill` for toolbar status.
+- **Buttons**: 32px. `.btn` (outline), `.btn.primary` (ink), one per view, `.btn.danger`; `.icon` for 32px icon buttons.
+- **Toolbar status**: `#status > .pill`: a plain 32px icon button. The icon's colour is the state (`--good` protecting,
+  `--agent` connected, `--danger` page errors), a mono count beside it, a small blinking dot while an agent acts.
 - **Menu**: `src/main/menus.js` + `src/ui/menu.*`. Build items like an Electron template (label, icon, accelerator,
   enabled, checked, danger, submenu, click) and call `menus.show(items, point)`. Never `Menu.popup()`; only the tray
   menu stays native.
 - **Popover / palette**: pop elevation, `--r-lg`, `pop` entrance.
-- **Panel (sheet)**: `#panel`: inset 8px from the window, `--r-xl`, pop elevation, `slide-in`.
-- **Notice**: `Notices.show()`; kinds info, success, error, attention.
+- **Panel (sheet)**: `#panel`: inset 4px from the window, `--r-xl`, pop elevation, `slide-in`.
+- **Notice**: `Notices.show()`; kinds info, success, error, attention. A tinted 32px tile says the kind, title over body, one
+  filled action. The same `key` changes the card in place. `quiet` when the window already shows it (the agent bar).
+- **Agent bar**: what is needed on the first line, who and where under it, then time left, note and buttons; the line along
+  the bottom runs out with the time.
 - **Badge**: `badge(text, kind)` in Settings.
 - **Empty state**: one short line in `--muted`, centred; no illustration.
 

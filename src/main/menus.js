@@ -21,10 +21,12 @@ export class Menus {
     win.on('blur', () => this.close());
     // Something inside the window took focus while a menu is open (a page finishing a load, say): keep the keyboard on
     // the menu. Clicks elsewhere already land on this view and close it; leaving the window closes it too.
-    overlay.wc.on('blur', () => {
-      setTimeout(() => {
-        if (this.open && !this.wc.isDestroyed()) this.wc.focus();
-      }, 0);
+    overlay.onView((wc) => {
+      wc.on('blur', () => {
+        setTimeout(() => {
+          if (this.open && !this.wc.isDestroyed()) this.wc.focus();
+        }, 0);
+      });
     });
   }
 
@@ -46,10 +48,15 @@ export class Menus {
     this.returnTo = options.returnTo ?? null;
     this.open = true;
     this.overlay.menuOpen = true;
+    this.overlay.ensure();
     this.overlay.layout();
     const point = { x: Math.round(Number(at.x) || 0), y: Math.round(Number(at.y) || 0), align: at.align === 'right' ? 'right' : 'left' };
-    this.wc.send('menu', { model, at: point }, this.options.theme());
-    this.wc.focus();
+    // The overlay view is made on first use: send the menu once its page is loaded.
+    this.overlay.whenLoaded(() => {
+      if (!this.open || !this.overlay.owns(this.wc)) return;
+      this.wc.send('menu', { model, at: point }, this.options.theme());
+      this.wc.focus();
+    });
   }
 
   /** The user picked an item: close, then run it. @param {number} id */

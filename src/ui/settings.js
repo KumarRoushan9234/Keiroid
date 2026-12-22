@@ -76,6 +76,7 @@ function general(s) {
         e.currentTarget.disabled = true;
         call('update:check').then((message) => toast(message), fail).finally(() => (e.currentTarget.disabled = false));
       })),
+      state.updating ? row(`Downloading ${state.updating.version}`, h('progress', { max: 100, value: state.updating.percent, 'aria-label': 'Download' }), h('span', { class: 'mono' }, `${state.updating.percent}%`)) : null,
       state.update ? row(`Version ${state.update} is ready`, button('Restart', () => call('update:install'), 'primary')) : null,
       row('All releases', button('GitHub', () => call('open-url', `${REPO}/releases`)))),
   ];
@@ -85,7 +86,7 @@ function general(s) {
 const MODES = /** @type {[string, string][]} */ ([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]);
 
 const TEXT_SIZES = [['small', 'Small'], ['default', 'Default'], ['large', 'Large'], ['larger', 'Larger'], ['largest', 'Largest']];
-const FONTS = [['system', 'System'], ['sans', 'Sans'], ['serif', 'Serif'], ['mono', 'Mono']];
+const FONTS = [['system', 'Keiroid'], ['os', 'System'], ['sans', 'Sans'], ['serif', 'Serif'], ['mono', 'Mono']];
 const ACCENTS = ['#20b28c', '#3b82f6', '#8b5cf6', '#ec4899', '#ef4444', '#f59e0b'];
 
 /** Text size, font, accent colour and corners. */
@@ -97,7 +98,7 @@ function look(s) {
         onchange: (e) => set({ fontCustom: e.target.value }) }), 'Wins over the choice above')),
     group('Colour and shape',
       row('Accent', h('div', { class: 'swatches' }, h('button', { class: `swatch none${s.accent ? '' : ' on'}`, title: 'Theme colour', 'aria-label': 'Theme colour', 'aria-pressed': String(!s.accent), onclick: () => set({ accent: '' }) }),
-        ...ACCENTS.map(swatch), h('input', { type: 'color', class: 'swatch pick', value: s.accent || '#20b28c', title: 'Any colour', 'aria-label': 'Any colour', onchange: (e) => set({ accent: e.target.value }) }))),
+        ...ACCENTS.map(swatch), h('input', { type: 'color', class: 'swatch pick', value: s.accent || '#ff7a3d', title: 'Any colour', 'aria-label': 'Any colour', onchange: (e) => set({ accent: e.target.value }) }))),
       row('Corners', seg('corners', [['sharp', 'Sharp'], ['normal', 'Normal'], ['round', 'Round']]))),
   ];
 }
@@ -326,10 +327,11 @@ function controlCards(s, onPick) {
   return h('div', { class: 'levels' },
     card('off', 'power', 'Off', 'No agent server'),
     card('ask', 'hand', 'Ask first', 'Own tabs; asks for yours'),
-    card('full', 'zap', 'Full control', 'Every tab, window and setting'),
+    card('full', 'zap', 'Full control', 'Every tab and window (not private or Settings)'),
     card('auto', 'infinity', 'Autonomous', 'Keeps going with the window closed'));
 }
-const pickControl = (id) => set(id === 'off' ? { agentsEnabled: false } : { agentsEnabled: true, agentControl: id, askBeforeActing: id === 'ask' });
+// Picking Ask first also turns off "No stops", or nothing would actually ask.
+const pickControl = (id) => set(id === 'off' ? { agentsEnabled: false } : { agentsEnabled: true, agentControl: id, askBeforeActing: id === 'ask', ...(id === 'ask' ? { agentLiberal: false } : {}) });
 
 // Per-site rules for agents: allow (never ask), ask (every action), block.
 function sites(s) {
@@ -338,8 +340,9 @@ function sites(s) {
   const input = h('input', { class: 'text', placeholder: 'example.com', 'aria-label': 'Site', spellcheck: 'false',
     onkeydown: (e) => { if (e.key === 'Enter') add(); } });
   const add = () => {
-    const host = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
-    if (!/^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(host)) return fail(new Error('Enter a site like example.com'));
+    // Rules cover the whole site, every port: keep just the host.
+    const host = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '').replace(/:\d+$/, '');
+    if (!/^[a-z0-9.-]{1,253}$/.test(host) || host.startsWith('.') || host.endsWith('.')) return fail(new Error('Enter a site like example.com'));
     put({ ...s.siteRules, [host]: 'ask' });
   };
   const choice = (host) => h('div', { class: 'choice' }, ...[['allow', 'Allow'], ['ask', 'Ask'], ['block', 'Block']].map(([value, label]) =>
@@ -358,9 +361,9 @@ function signIns(s) {
   const put = (list) => set({ signInSites: list });
   const input = h('input', { class: 'text', placeholder: 'amazon.in', 'aria-label': 'Site', spellcheck: 'false', onkeydown: (e) => { if (e.key === 'Enter') add(); } });
   const add = () => {
-    const host = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
-    if (!/^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(host)) return fail(new Error('Enter a site like example.com'));
-    put([...s.signInSites, host]);
+    const host = input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '').replace(/:\d+$/, '');
+    if (!/^[a-z0-9.-]{1,253}$/.test(host) || host.startsWith('.') || host.endsWith('.')) return fail(new Error('Enter a site like example.com'));
+    if (!s.signInSites.includes(host)) put([...s.signInSites, host]);
   };
   return group('Sign-ins agents may use',
     ...s.signInSites.map((host) => h('div', { class: 'row site' }, h('div', { class: 'label selectable' }, host),
@@ -381,7 +384,7 @@ function agents(s) {
         button(a.paused ? 'Resume' : 'Stop', () => call('agents:pause', !a.paused), a.paused ? 'primary' : 'danger')) : null,
       a.enabled && !a.connected.length && a.paused ? row('Paused', button('Resume', () => call('agents:pause', false), 'primary')) : null),
     a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), row(h('div', { class: 'label' }, 'Tools agents see', h('div', { class: 'sub' }, 'Fewer tools cost less on every call. Agents ask for the rest')), seg('agentTools', [['core', 'Everyday'], ['all', 'All']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
-      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'No Allow or Deny, uploads included. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
+      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
     a.enabled ? sites(s) : null,
     a.enabled ? signIns(s) : null,
     a.enabled ? group('Connect apps', connectApps()) : null,
@@ -547,7 +550,7 @@ function applyTheme(theme) {
 }
 
 /** Only what Settings shows: tab and page changes don't rebuild (and refetch) the open section. */
-const renderKey = () => JSON.stringify([current, setup.step, state.settings, state.secrets, state.theme, state.version, state.update,
+const renderKey = () => JSON.stringify([current, setup.step, state.settings, state.secrets, state.theme, state.version, state.update, state.updating,
   state.agents.enabled, state.agents.paused, state.agents.connected, state.agents.url]);
 
 function render(force = false) {

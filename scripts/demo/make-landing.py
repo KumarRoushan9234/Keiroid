@@ -18,11 +18,18 @@ first = Image.open(raw / "frames" / f"{frames[0]['name']}-ui.jpg")
 iw = frames[0]["rect"]["iw"]
 S = W / iw
 H = round(first.height * W / first.width) // 2 * 2
-BG = (14, 16, 21)
-ACCENT = (124, 156, 255)
+BG = (15, 14, 11)
+ACCENT = (255, 122, 61)
+FONTS = Path(__file__).resolve().parents[2] / "src" / "ui" / "assets" / "fonts"
 
 
 def font(size, bold=False):
+    try:
+        f = ImageFont.truetype(str(FONTS / ("bricolage-grotesque.woff2" if bold else "instrument-sans.woff2")), size)
+        f.set_variation_by_axes([{b"Weight": 700 if bold else 400, b"Optical Size": 40}.get(a["name"], a["default"]) for a in f.get_variation_axes()])
+        return f
+    except OSError:
+        pass
     for name in (("segoeuib.ttf", "arialbd.ttf") if bold else ("segoeui.ttf", "arial.ttf")):
         try:
             return ImageFont.truetype(name, size)
@@ -77,8 +84,8 @@ def draw_caption(canvas, text, alpha):
     x0, y0 = (W - tw) / 2 - pad, H - 96
     layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     ld = ImageDraw.Draw(layer)
-    ld.rounded_rectangle((x0, y0, x0 + tw + 2 * pad, y0 + th + 2 * 14 + 6), radius=18, fill=(12, 14, 19, int(225 * alpha)))
-    ld.text((x0 + pad, y0 + 12), text, font=f, fill=(245, 247, 250, int(255 * alpha)))
+    ld.rounded_rectangle((x0, y0, x0 + tw + 2 * pad, y0 + th + 2 * 14 + 6), radius=18, fill=BG + (int(230 * alpha),))
+    ld.text((x0 + pad, y0 + 12), text, font=f, fill=(242, 236, 224, int(255 * alpha)))
     canvas.paste(layer, (0, 0), layer)
 
 
@@ -87,7 +94,7 @@ def card(title, line, small=""):
     d = ImageDraw.Draw(image)
     logo = Image.open(icon).convert("RGBA").resize((120, 120))
     image.paste(logo, ((W - 120) // 2, H // 2 - 190), logo)
-    for text, f, y, fill in ((title, font(64, True), H // 2 - 50, (245, 247, 250)), (line, font(28), H // 2 + 40, (170, 178, 192)), (small, font(20), H // 2 + 100, (124, 156, 255))):
+    for text, f, y, fill in ((title, font(64, True), H // 2 - 50, (242, 236, 224)), (line, font(28), H // 2 + 40, (163, 155, 138)), (small, font(20), H // 2 + 100, ACCENT)):
         if not text:
             continue
         box = d.textbbox((0, 0), text, font=f)

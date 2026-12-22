@@ -20,6 +20,7 @@ out/
 test-results/
 /shots/
 *.log
+/docs/bench/measure*.json
 npm-debug.log*
 
 # Editors, tools and OS files
@@ -40,3 +41,13 @@ desktop.ini
 
 # Frames the demo run saves for the videos (rebuilt by scripts/demo/run.mjs)
 docs/demo/*/
+
+# Local data, backups and archives
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.orig
+*.tmp
+*.zip
+*.reg

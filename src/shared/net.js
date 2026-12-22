@@ -68,3 +68,24 @@ export function isPrivateHost(host) {
   if (isIP(name.replace(/^\[|\]$/g, ''))) return isPrivateAddress(name);
   return name === 'localhost' || !name.includes('.') || /\.(localhost|local|internal|lan|home|corp|intranet)$/.test(name);
 }
+
+// Cloud metadata services and link-local endpoints: never reachable by an agent, even where localhost dev is allowed.
+const METADATA_NAMES = new Set(['metadata.google.internal', 'metadata.goog', 'instance-data', 'metadata.azure.com']);
+
+/**
+ * True for cloud instance metadata / link-local endpoints (169.254.0.0/16, fe80::/10, fd00:ec2::254 and their DNS names).
+ * These are the addresses an agent steered by a page must never read, even on a machine where localhost is fine.
+ * @param {string} host
+ */
+export function isMetadataHost(host) {
+  const raw = host.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!raw) return false;
+  if (METADATA_NAMES.has(raw) || raw.endsWith('.metadata.google.internal')) return true;
+  const four = v4Bytes(raw);
+  if (four) return four[0] === 169 && four[1] === 254;
+  const b = v6Bytes(raw);
+  if (!b) return false;
+  if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true; // fe80::/10 link-local
+  // AWS IMDS IPv6: fd00:ec2::254
+  return b[0] === 0xfd && b[1] === 0x00 && b[2] === 0x0e && b[3] === 0xc2 && b.slice(4, 14).every((x) => x === 0) && b[14] === 0x02 && b[15] === 0x54;
+}

@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 const MAX_HISTORY = 100_000;
 /** Agent visits kept: newest first, the rest dropped. */
 export const MAX_AGENT_VISITS = 5000;
+const VISIT_LEAD_MS = 30_000;
+/** Actions kept in agent history. */
+const MAX_AGENT_ACTIONS = 20_000;
 const DAY_MS = 86_400_000;
 
 /** @typedef {{ url: string, title: string, visits: number, lastAt: number }} HistoryEntry */
@@ -52,7 +55,12 @@ export class Library {
       CREATE TABLE IF NOT EXISTS icons (host TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_visits (id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS agent_visits_at ON agent_visits(at);
+      CREATE TABLE IF NOT EXISTS agent_actions (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+        target TEXT NOT NULL DEFAULT '', result TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', ms INTEGER, site TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '');
+      CREATE INDEX IF NOT EXISTS agent_actions_at ON agent_actions(at);
     `);
+    /** @type {import('node:sqlite').StatementSync | undefined} */
+    this.actionStmt = undefined;
     this.visitStmt = this.db.prepare(`INSERT INTO history (url, title, visits, last_at) VALUES (?, ?, 1, ?)
       ON CONFLICT(url) DO UPDATE SET visits = visits + 1, last_at = excluded.last_at, title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END`);
   }
@@ -88,9 +96,58 @@ export class Library {
     return rows.map((r) => ({ id: Number(r.id), url: String(r.url), title: String(r.title), agent: String(r.agent), at: Number(r.at) }));
   }
 
-  /** @returns {number} how many went */
-  clearAgentVisits() {
-    return Number(this.db.prepare('DELETE FROM agent_visits').run().changes);
+  /** Everything an agent did, kept with the pages it saw (agent history). @param {import('../shared/timeline.js').LogEntry} e */
+  agentAction(e) {
+    this.actionStmt ??= this.db.prepare('INSERT INTO agent_actions (at, agent, tool, detail, target, result, note, ms, site, url, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const id = Number(this.actionStmt.run(e.at, e.agent.slice(0, 80), e.tool, e.detail, e.target ?? '', e.result, e.note ?? '', e.ms ?? null, e.site ?? '', e.url ?? '', e.title ?? '').lastInsertRowid);
+    // Row ids only go up, so trimming now and then is enough.
+    if (id % 200 === 0) this.db.prepare('DELETE FROM agent_actions WHERE id <= ?').run(id - MAX_AGENT_ACTIONS);
+  }
+
+  /**
+   * Agent actions, newest first. @param {{ q?: string, agent?: string, problems?: boolean }} [f] @param {number} [offset] @param {number} [limit]
+   * @returns {{ entries: import('../shared/timeline.js').LogEntry[], total: number }}
+   */
+  agentActions(f = {}, offset = 0, limit = 300) {
+    /** @type {string[]} */
+    const parts = [];
+    /** @type {string[]} */
+    const params = [];
+    const q = (f.q ?? '').trim();
+    if (q) {
+      const columns = ['tool', 'detail', 'target', 'note', 'url', 'title', 'agent'];
+      parts.push(`(${columns.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(' OR ')})`);
+      params.push(...columns.map(() => like(q)));
+    }
+    if (f.agent) { parts.push('agent = ?'); params.push(f.agent); }
+    if (f.problems) parts.push("result <> 'ok'");
+    const where = parts.length ? `WHERE ${parts.join(' AND ')}` : '';
+    const total = Number(this.db.prepare(`SELECT count(*) AS n FROM agent_actions ${where}`).get(...params)?.n ?? 0);
+    const rows = this.db.prepare(`SELECT * FROM agent_actions ${where} ORDER BY at DESC, id DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    return {
+      total,
+      entries: rows.map((r) => ({
+        id: Number(r.id), at: Number(r.at), agent: String(r.agent), tool: String(r.tool), detail: String(r.detail), result: /** @type {'ok' | 'denied' | 'error'} */ (r.result),
+        target: String(r.target), note: String(r.note), site: String(r.site), url: String(r.url), title: String(r.title), ...(r.ms === null ? {} : { ms: Number(r.ms) }),
+      })),
+    };
+  }
+
+  /** Each agent with how much it did and how much went wrong, busiest first. @returns {{ agent: string, actions: number, problems: number, sites: number }[]} */
+  agentTotals() {
+    return this.db.prepare("SELECT agent, count(*) AS actions, sum(result <> 'ok') AS problems, count(DISTINCT nullif(site, '')) AS sites FROM agent_actions GROUP BY agent ORDER BY actions DESC").all()
+      .map((r) => ({ agent: String(r.agent), actions: Number(r.actions), problems: Number(r.problems), sites: Number(r.sites) }));
+  }
+
+  /**
+   * Forget what agents did and where they went: all of it, or one agent's or a stretch of time.
+   * @param {import('../shared/timeline.js').Which} [which] @returns {number} how many actions went
+   */
+  clearAgentHistory({ agent = '', from = 0, to = Number.MAX_SAFE_INTEGER } = {}) {
+    // A page is visited a moment before the action that opened it is written down.
+    const lead = from ? VISIT_LEAD_MS : 0;
+    this.db.prepare("DELETE FROM agent_visits WHERE (? = '' OR agent = ?) AND at BETWEEN ? AND ?").run(agent, agent, from - lead, to);
+    return Number(this.db.prepare("DELETE FROM agent_actions WHERE (? = '' OR agent = ?) AND at BETWEEN ? AND ?").run(agent, agent, from, to).changes);
   }
 
   /** Pages change their title after loading. @param {string} url @param {string} title */

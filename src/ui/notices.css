@@ -5,37 +5,37 @@ body.overlay { display: block; }
 #stack { position: fixed; right: 0; bottom: 0; width: 100%; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding: 2px; }
 body.full #stack, body.dragging #stack { right: 12px; bottom: 12px; width: min(380px, calc(100% - 24px)); }
 .notice {
-  position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 2px 12px; align-items: start;
-  padding: 12px 12px 12px 16px; border-radius: var(--r-lg); overflow: hidden;
-  background: var(--raised);
+  position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) 24px; gap: 0 12px; align-items: start;
+  padding: 12px; border-radius: var(--r-lg); overflow: hidden;
+  background: var(--surface);
   box-shadow: var(--shadow-pop);
   animation: notice-in var(--t-slow) var(--ease);
-  transition: transform var(--t) var(--ease);
 }
 .notice.out { animation: notice-out var(--t) var(--ease) forwards; }
-.notice .glyph { grid-row: span 2; display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; color: var(--muted); }
+.notice.again { animation: none; }
+/* What kind it is, at a glance: a tinted tile. */
+.notice { --kind: var(--muted); }
+.notice.success { --kind: var(--good); }
+.notice.error { --kind: var(--danger); }
+.notice.attention { --kind: var(--agent); }
+.notice .glyph { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius); background: color-mix(in srgb, var(--kind) 14%, transparent); color: var(--kind); }
 .notice .glyph svg { width: 18px; height: 18px; }
-.notice.success .glyph { color: var(--good); }
-.notice.error .glyph { color: var(--danger); }
-.notice.attention .glyph { color: var(--agent); }
-.notice .text { min-width: 0; grid-row: span 2; display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
-.notice .title { font-weight: 600; }
+.notice .text { min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.notice .title { font-weight: 600; overflow-wrap: anywhere; }
 .notice .body { color: var(--fg); overflow-wrap: anywhere; }
-.notice .title + .body { color: var(--muted); }
-.notice .count { margin-left: 8px; padding: 0 8px; border-radius: 99px; background: var(--hover); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.notice .close { grid-row: span 2; width: 24px; height: 24px; margin: -4px -4px 0 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity var(--t-fast), background var(--t-fast); }
-.notice:hover .close, .notice .close:focus-visible { opacity: 1; }
+.notice .title + .body { color: var(--muted); font-size: var(--fs-sm); }
+.notice .count { margin-left: 8px; padding: 0 4px; border-radius: var(--r-sm); background: var(--hover); color: var(--muted); font: 500 var(--fs-xs)/1.4 var(--mono); }
+.notice .close { width: 24px; height: 24px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: background var(--t-fast), color var(--t-fast); }
 .notice .close:hover { background: var(--hover); color: var(--fg); }
 .notice .close svg { width: 14px; height: 14px; }
-.notice .actions { grid-column: 2 / -1; display: flex; gap: 8px; margin-top: 8px; }
-.notice .actions button { height: 24px; padding: 0 12px; border: 0; border-radius: var(--radius); background: var(--hover); cursor: pointer; transition: background var(--t-fast), transform var(--t-fast) var(--ease); }
-.notice .actions button:first-child { background: var(--accent); color: var(--accent-fg); }
-.notice .actions button:hover { background: var(--press); }
-.notice .actions button:first-child:hover { background: color-mix(in srgb, var(--accent) 88%, var(--fg)); }
-.notice .actions button:active { transform: scale(0.96); }
-.notice .timer { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; transform-origin: left; background: color-mix(in srgb, var(--fg) 14%, transparent); animation: notice-timer linear forwards; }
-.notice.attention::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--agent); }
-.notice.error::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--danger); }
+.notice .actions { grid-column: 2 / -1; display: flex; gap: 8px; margin-top: 12px; }
+.notice .actions button { height: 32px; font-weight: 500; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: none; cursor: pointer; }
+.notice .actions button:first-child { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: 600; }
+.notice .actions button:hover { background: var(--hover); }
+.notice .actions button:first-child:hover { background: color-mix(in srgb, var(--fg) 86%, var(--bg)); }
+.notice .timer { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; transform-origin: left; background: var(--kind); opacity: 0.5; animation: notice-timer linear forwards; }
+.clear-all { align-self: flex-end; height: 28px; padding: 0 12px; border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-pop); color: var(--muted); font-size: var(--fs-sm); font-weight: 500; }
+.clear-all:hover { color: var(--fg); }
 #stack:hover .timer { animation-play-state: paused; }
 @keyframes notice-in { from { opacity: 0; transform: translateY(12px) scale(0.97); } }
 @keyframes notice-out { to { opacity: 0; transform: translateX(24px) scale(0.98); } }

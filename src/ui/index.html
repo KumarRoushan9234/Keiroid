@@ -9,7 +9,7 @@
   <body>
     <header>
       <div id="strip" class="drag">
-        <div id="tabs"></div>
+        <div id="tabs" role="tablist" aria-label="Tabs"></div>
         <button id="new-tab" class="icon" title="New tab (Ctrl+T)"></button>
       </div>
       <nav>
@@ -24,8 +24,8 @@
           <button id="dev-btn" class="pill" data-panel="dev" title="Developer (F12)" hidden></button>
           <button id="downloads-btn" class="pill" data-panel="downloads" title="Downloads (Ctrl+Shift+J)" hidden></button>
           <button id="stats-btn" class="pill usage" data-panel="stats" title="Task manager (Shift+Esc)" hidden></button>
+          <button id="ask-btn" class="pill" data-panel="ask" title="Ask (Ctrl+J)" aria-pressed="false" hidden></button>
         </div>
-        <button id="ask-btn" class="icon" data-panel="ask" title="Ask (Ctrl+J)" hidden></button>
         <button id="menu-btn" class="icon" title="Menu"></button>
       </nav>
       <div id="agent-bar" hidden></div>
@@ -35,6 +35,7 @@
     <div id="body">
       <aside id="sidebar" hidden><div id="side-top"><button id="side-fold" class="icon" title="Fold sidebar (Ctrl+Shift+B)"></button></div></aside>
       <div id="content"></div>
+      <div id="panel-grip" role="separator" aria-orientation="vertical" aria-label="Resize panel" tabindex="0" hidden></div>
       <aside id="panel" hidden></aside>
     </div>
     <div id="palette" hidden></div>

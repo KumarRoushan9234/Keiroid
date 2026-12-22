@@ -5,7 +5,9 @@ import { $, call, h } from './dom.js';
 
 const GLYPH = { info: 'info', success: 'check', error: 'warning', attention: 'hand' };
 const stack = $('stack');
-/** @type {Map<number, { el: HTMLElement, left: number, started: number, timer: number }>} */
+/** Two or more that can go: one click clears them. */
+const clear = h('button', { class: 'clear-all', onclick: () => call('notice:clear') }, 'Clear all');
+/** @type {Map<number, { el: HTMLElement, key: string, left: number, started: number, timer: number }>} */
 const shown = new Map();
 let hovered = false;
 
@@ -41,6 +43,16 @@ function draw(list, vars) {
     if (ids.has(id)) continue;
     clearTimeout(entry.timer);
     shown.delete(id);
+    // The same notice again (its count, or its next step): changed in place, without leaving and coming back.
+    const next = list.find((n) => n.key === entry.key && !shown.has(n.id));
+    if (next) {
+      const again = { el: card(next), key: next.key, left: next.ms, started: 0, timer: 0 };
+      again.el.classList.add('again');
+      entry.el.replaceWith(again.el);
+      shown.set(next.id, again);
+      arm(next.id, again);
+      continue;
+    }
     entry.el.classList.add('out');
     const gone = () => { entry.el.remove(); report(); };
     entry.el.addEventListener('animationend', gone, { once: true });
@@ -48,15 +60,16 @@ function draw(list, vars) {
   }
   for (const n of list) {
     if (shown.has(n.id)) continue;
-    const entry = { el: card(n), left: n.ms, started: 0, timer: 0 };
+    const entry = { el: card(n), key: n.key, left: n.ms, started: 0, timer: 0 };
     shown.set(n.id, entry);
     stack.append(entry.el);
     arm(n.id, entry);
   }
+  if (list.filter((n) => n.kind !== 'attention').length > 1) stack.prepend(clear); else clear.remove();
   report();
 }
 
-stack.addEventListener('mouseenter', () => {
+const pause = () => {
   hovered = true;
   for (const entry of shown.values()) {
     if (!entry.timer) continue;
@@ -64,10 +77,15 @@ stack.addEventListener('mouseenter', () => {
     entry.timer = 0;
     entry.left = Math.max(800, entry.left - (Date.now() - entry.started));
   }
-});
-stack.addEventListener('mouseleave', () => {
+};
+const resume = () => {
   hovered = false;
   for (const [id, entry] of shown) arm(id, entry);
-});
+};
+// A notice's timer also pauses while the keyboard is on it, so there is time to read and act.
+stack.addEventListener('mouseenter', pause);
+stack.addEventListener('mouseleave', (e) => { if (!stack.contains(document.activeElement)) resume(); });
+stack.addEventListener('focusin', pause);
+stack.addEventListener('focusout', (e) => { if (!stack.contains(e.relatedTarget) && !stack.matches(':hover')) resume(); });
 new ResizeObserver(report).observe(stack);
 window.keiroid.on('notices', draw);

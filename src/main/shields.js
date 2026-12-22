@@ -9,14 +9,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ipcMain, webContents } from 'electron';
 import { hostOf } from '../shared/address.js';
+import { listFetch } from '../shared/list-fetch.js';
 import { chromeBrands, httpsUpgrade, isGoogleAccounts, isHumanCheckHost, isSignInHost, isThirdParty, originOnly, stripTracking } from '../shared/privacy.js';
 import { ruleLines } from '../shared/settings.js';
 
+const fetchList = listFetch(fetch);
+/** With nothing to block with yet, start with the lists that have arrived, this often. */
+const PARTIAL_EVERY_MS = 4000;
 const MAX_COUNTED_PER_PAGE = 10_000;
 const STATS_SAVE_MS = 30_000;
 /** Filter lists change daily; the cached engine is rebuilt from fresh lists once it is this old. */
 const LISTS_MAX_AGE_MS = 4 * 24 * 60 * 60 * 1000;
 const LISTS_CHECK_MS = 6 * 60 * 60 * 1000;
+/** With no lists at all, try again after these waits, then keep to the last: until they load nothing is blocked. */
+const RETRY_MS = [5_000, 15_000, 60_000, 5 * 60_000];
 /** "Continue on http" links work for this long. */
 const HTTP_TOKEN_MS = 10 * 60_000;
 const PRELOADS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'preload');
@@ -47,6 +53,9 @@ export class Shields extends EventEmitter {
     /** Distinct blocked URLs per tab (webContents id), reset when the tab loads a new page.
      * Distinct, because some sites retry blocked requests in a loop. @type {Map<number, Set<string>>} */
     this.blocked = new Map();
+    /** Filter lists downloaded so far, until all are in. @type {Map<string, string>} */
+    this.arrived = new Map();
+    this.complete = false;
     this.totalBlocked = 0;
     /** Sites that served a Cloudflare challenge this run: no fingerprint noise there. @type {Set<string>} */
     this.challenged = new Set();
@@ -99,10 +108,58 @@ export class Shields extends EventEmitter {
     this.applyFingerprinting();
     const timer = setInterval(() => void this.saveStats(), STATS_SAVE_MS);
     timer.unref();
-    await this.build();
+    await this.startWithSaved();
+    this.startPartly();
+    void this.buildUntilReady();
     // A browser left running for days (tray, agents) still picks up new lists.
     const refresh = setInterval(() => void this.listsStale().then((stale) => (stale ? this.build() : undefined)).catch((error) => console.error('Shields refresh failed:', error)), LISTS_CHECK_MS);
     refresh.unref();
+  }
+
+  /** Saved lists that are due for a refresh still block while the fresh ones download. */
+  async startWithSaved() {
+    if (!(await this.listsStale())) return;
+    const saved = await fs.readFile(this.cacheFile()).catch(() => null);
+    if (!saved) return;
+    try {
+      const blocker = ElectronBlocker.deserialize(saved);
+      if (!this.blocker) this.use(blocker);
+    } catch {
+      // saved by an older engine version: the fresh lists replace it
+    }
+  }
+
+  /** A list, kept until every one is in: a retry only asks for what is missing. @param {string} url */
+  async fetchKept(url) {
+    const kept = this.arrived.get(url) ?? await (await fetchList(url)).text();
+    this.arrived.set(url, kept);
+    return new Response(kept);
+  }
+
+  /** On a slow connection, block with the lists that are here already instead of waiting for the last one. */
+  startPartly() {
+    let used = 0;
+    const timer = setInterval(() => {
+      if (this.complete) return clearInterval(timer);
+      const texts = [...this.arrived].filter(([url]) => url.endsWith('.txt')).map(([, text]) => text);
+      // An engine from an earlier run is already complete: nothing partial is better than it.
+      if (texts.length === used || (this.blocker && !used)) return;
+      used = texts.length;
+      this.use(ElectronBlocker.parse(texts.join('\n'), { enableCompression: true }));
+    }, PARTIAL_EVERY_MS);
+    timer.unref();
+  }
+
+  /** Build from the lists, trying again while the network says no. */
+  async buildUntilReady() {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await this.build();
+      } catch (error) {
+        console.error('Shields could not load filter lists, trying again:', error);
+      }
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]).unref());
+    }
   }
 
   /** The cached engine file for the current level. */
@@ -216,12 +273,13 @@ export class Shields extends EventEmitter {
     const file = this.cacheFile();
     // The older shields-standard.bin is never read again.
     void fs.rm(path.join(this.cacheDir, 'shields-standard.bin'), { force: true }).catch(() => {});
+    const lists = /** @type {typeof fetch} */ (/** @type {unknown} */ ((/** @type {string} */ url) => this.fetchKept(url)));
     /** @param {(file: string) => Promise<Buffer>} read */
     const load = (read) => {
       const caching = { path: file, read, write: fs.writeFile };
       return level === 'strict'
-        ? ElectronBlocker.fromPrebuiltFull(fetch, caching)
-        : ElectronBlocker.fromLists(fetch, STANDARD_LISTS, { enableCompression: true }, caching);
+        ? ElectronBlocker.fromPrebuiltFull(lists, caching)
+        : ElectronBlocker.fromLists(lists, STANDARD_LISTS, { enableCompression: true }, caching);
     };
     // Ghostery reads the cache whenever it exists and never refetches. Once it's old, fetch fresh lists (skipping the
     // read); offline, keep blocking with the old cache.
@@ -232,6 +290,13 @@ export class Shields extends EventEmitter {
         return load(fs.readFile);
       })
       : await load(fs.readFile);
+    this.complete = true;
+    this.arrived.clear();
+    this.use(blocker);
+  }
+
+  /** Block with this engine from now on. @param {ElectronBlocker} blocker */
+  use(blocker) {
     this.wrap(blocker);
     if (this.blocker) for (const s of this.sessions) this.blocker.disableBlockingInSession(s);
     this.blocker = blocker;
@@ -330,5 +395,16 @@ export class Shields extends EventEmitter {
   stateFor(tabId, url) {
     const host = hostOf(url);
     return { host, off: this.isOff(host), blocked: this.blocked.get(tabId)?.size ?? 0, total: this.totalBlocked, today: { ...this.stats }, ready: Boolean(this.blocker) };
+  }
+
+  /** What was blocked on a tab's page, by host, most first. @param {number} tabId @returns {{ host: string, count: number }[]} */
+  blockedHosts(tabId) {
+    /** @type {Map<string, number>} */
+    const hosts = new Map();
+    for (const url of this.blocked.get(tabId) ?? []) {
+      const host = hostOf(url);
+      if (host) hosts.set(host, (hosts.get(host) ?? 0) + 1);
+    }
+    return [...hosts].map(([host, count]) => ({ host, count })).sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
   }
 }

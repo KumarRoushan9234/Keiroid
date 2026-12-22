@@ -10,7 +10,8 @@ import { askPanel } from './ask.js';
 import { switchButton } from './controls.js';
 import { foldConsole } from '../shared/devlog.js';
 import { formatMemory } from '../shared/stats.js';
-import { sessions } from '../shared/timeline.js';
+import { PANEL } from '../shared/panel.js';
+import { describeAction, duration, sessions } from '../shared/timeline.js';
 import { stripOrder } from '../shared/groups.js';
 import { DEVICES, THROTTLE, screenSize } from '../shared/devices.js';
 
@@ -27,7 +28,6 @@ initPalette(() => state);
 window.addEventListener('keiro-chip', (e) => { $('address').focus(); setChip(e.detail); $('address').value = ''; });
 $('back').innerHTML = svg('back');
 $('forward').innerHTML = svg('forward');
-$('ask-btn').innerHTML = svg('ask');
 $('menu-btn').innerHTML = svg('menu');
 $('menu-btn').onclick = () => {
   const r = $('menu-btn').getBoundingClientRect();
@@ -46,6 +46,24 @@ $('reload').onclick = () => call('nav:reload');
 for (const button of document.querySelectorAll('[data-panel]')) {
   button.onclick = () => call('panel', state?.panel === button.dataset.panel ? '' : button.dataset.panel);
 }
+// The panel's inner edge: drag it, use the arrow keys, or double-click for the usual width. Main keeps the drag going over the page.
+const grip = $('panel-grip');
+grip.onpointerdown = (e) => {
+  if (e.button !== 0) return;
+  grip.setPointerCapture(e.pointerId);
+  grip.classList.add('dragging');
+  call('divider:drag', 'panel');
+};
+grip.onpointermove = (e) => { if (grip.hasPointerCapture(e.pointerId)) call('divider:move', e.clientX, e.clientY); };
+grip.onpointerup = () => call('divider:drag', null);
+grip.onlostpointercapture = () => grip.classList.remove('dragging');
+grip.ondblclick = () => call('panel:width');
+grip.onkeydown = (e) => {
+  const step = { ArrowLeft: 1, ArrowRight: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  call('panel:width', state.panelWidth + step * (grip.classList.contains('left') ? -1 : 1) * PANEL_NUDGE);
+};
 // Keyword chip: type an engine keyword ("gh") and press Tab to search with it.
 let chipEngine = null;
 function setChip(engine) {
@@ -451,6 +469,17 @@ function renderTabs() {
   $('tabs').querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
+// Keyboard: arrow keys move between user tabs, Home and End jump to the ends.
+$('tabs').addEventListener('keydown', (e) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const list = [...$('tabs').querySelectorAll('.tab[role="tab"]')];
+  const at = list.indexOf(document.activeElement);
+  if (at < 0) return;
+  e.preventDefault();
+  const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length;
+  list[next].focus();
+});
+
 // ---------- tab groups ----------
 let renamingGroup = null;
 
@@ -491,7 +520,11 @@ function tabEl(t, fresh, g) {
         class: `tab${fresh(t) ? ' new' : ''}${t.id === state.activeId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${t.pinned ? ' pinned' : ''}${t.private ? ' private' : ''}${g ? ' grouped' : ''}${t.split ? ' split' : ''}${state.agents.pending.some((p) => p.kind === 'handoff' && p.tabId === t.id) ? ' waiting' : ''}`,
         style: g ? `--group: var(--${g.color})` : undefined,
         title: t.private ? `${t.title} (private)` : t.title,
+        role: 'tab',
+        'aria-selected': String(t.id === state.activeId),
+        tabIndex: t.id === state.activeId ? 0 : -1,
         onmousedown: (e) => { if (e.button === 0) call('tab:activate', t.id); },
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); call('tab:activate', t.id); } },
         onauxclick: (e) => { if (e.button === 1) call('tab:close', t.id); },
         oncontextmenu: (e) => { e.preventDefault(); call('tab:menu', t.id, { x: e.clientX, y: e.clientY }); },
       },
@@ -528,7 +561,7 @@ function renderNav() {
   const dl = state.downloads;
   const dlBtn = $('downloads-btn');
   dlBtn.hidden = !dl.count && state.panel !== 'downloads';
-  dlBtn.replaceChildren(h('span', { icon: 'download' }), dl.active ? h('span', { class: 'count' }, String(dl.active)) : '');
+  dlBtn.replaceChildren(glyph('fetch'), dl.active ? h('span', { class: 'count' }, String(dl.active)) : '');
   dlBtn.className = `pill${dl.active ? ' live' : ''}`;
   document.documentElement.classList.toggle('incognito', Boolean(tab?.private));
   $('address-form').classList.toggle('keyed', Boolean(state.logins));
@@ -541,26 +574,34 @@ function renderNav() {
   const st = state.stats;
   const statsBtn = $('stats-btn');
   statsBtn.hidden = !shown.has('stats') && state.panel !== 'stats';
-  statsBtn.replaceChildren(h('span', { icon: 'activity' }), h('span', { class: 'count' }, st.memory ? `${formatMemory(st.memory)} · ${st.cpu}%` : '…'));
+  statsBtn.replaceChildren(glyph('usage'), h('span', { class: 'count' }, st.memory ? `${formatMemory(st.memory)} · ${st.cpu}%` : '…'));
   statsBtn.title = st.memory ? `Keiroid is using ${formatMemory(st.memory)} of memory and ${st.cpu}% CPU (Shift+Esc)` : 'Task manager (Shift+Esc)';
   $('shields-btn').hidden = !shown.has('shields') && state.panel !== 'shields';
-  $('ask-btn').hidden = !shown.has('ask') && state.panel !== 'ask';
+  const ask = $('ask-btn');
+  const liveAgent = state.agents.connected.length > 0 && !state.agents.paused;
+  ask.hidden = !shown.has('ask') && state.panel !== 'ask';
+  ask.replaceChildren(glyph('ask'));
+  ask.classList.toggle('agents-live', liveAgent);
+  ask.setAttribute('aria-pressed', String(state.panel === 'ask'));
+  ask.title = liveAgent ? `Ask · ${state.agents.connected.join(', ')} connected` : 'Ask (Ctrl+J)';
 
   const s = state.shields;
   const shields = $('shields-btn');
-  shields.replaceChildren(h('span', { icon: 'shield' }), s.host ? h('span', { class: 'count' }, String(s.blocked)) : '');
-  shields.className = `pill ${s.host && !s.off ? 'on' : 'off'}`;
-  shields.title = !s.host ? 'Shields' : s.off ? `Shields off for ${s.host}` : `${s.blocked} blocked on ${s.host}`;
+  // Green only while it blocks: a first run still has to download its lists.
+  const blocking = Boolean(s.host) && !s.off && s.ready;
+  shields.replaceChildren(glyph(s.host && s.off ? 'guardOff' : 'guard'), blocking && s.blocked ? h('span', { class: 'count' }, compact(s.blocked)) : '');
+  shields.className = `pill${blocking ? ' on' : ''}`;
+  shields.title = !s.host ? 'Shields' : s.off ? `Shields off for ${s.host}` : !s.ready ? 'Getting filter lists' : `${s.blocked} blocked on ${s.host}`;
 
   $('update-btn').hidden = !state.update;
   $('update-btn').title = state.update ? `Restart to update to ${state.update}` : '';
   const dev = $('dev-btn');
-  // Developer: when chosen, on local dev servers, and while this tab's DevTools are open.
+  // Developer: when chosen, on local dev servers, and while this tab's DevTools are open. Local pages read as Inspect.
   dev.hidden = !shown.has('dev') && !tab?.local && !tab?.devtools && state.panel !== 'dev';
   const issues = tab ? tab.errors + tab.failed : 0;
-  dev.replaceChildren(h('span', { icon: 'code' }), issues ? h('span', { class: 'count' }, String(issues)) : '');
+  dev.replaceChildren(glyph('dev'), issues ? h('span', { class: 'count' }, compact(issues)) : '');
   dev.className = `pill${issues ? ' bad' : ''}${tab?.devtools ? ' on-dev' : ''}`;
-  dev.title = issues ? `${tab.errors} errors, ${tab.failed} failed requests` : 'Developer (F12)';
+  dev.title = issues ? `${tab.errors} errors, ${tab.failed} failed requests — inspect (F12)` : tab?.local ? 'Inspect this page (F12)' : 'Developer (F12)';
 
   const a = state.agents;
   const agents = $('agents-btn');
@@ -568,12 +609,25 @@ function renderNav() {
   agents.hidden = !shown.has('agents') && !a.connected.length && state.panel !== 'agents';
   const agentTabs = state.tabs.filter((t) => t.owner === 'agent').length;
   const live = a.connected.length > 0 && !a.paused;
-  agents.replaceChildren(h('span', { icon: 'agent' }), live || agentTabs ? h('span', { class: 'count' }, String(agentTabs || a.connected.length)) : '');
-  agents.className = `pill${live ? ' agents-live' : ''}${a.paused ? ' paused' : ''}`;
+  // Working: a tool call in the last few seconds, not just a connection.
+  const working = live && state.tabs.some((t) => t.activity && Date.now() - (t.activity.at ?? 0) < WORKING_MS);
+  agents.replaceChildren(glyph(a.paused ? 'pause' : 'agent'), live || agentTabs ? h('span', { class: 'count' }, String(agentTabs || a.connected.length)) : '');
+  agents.className = `pill${live ? ' agents-live' : ''}${working ? ' working' : ''}`;
   agents.title = a.paused ? 'Agents paused' : a.connected.length ? `${a.connected.join(', ')} · ${agentTabs} tab${agentTabs === 1 ? '' : 's'}` : 'Agents';
 
-  for (const b of document.querySelectorAll('[data-panel]')) b.classList.toggle('active', b.dataset.panel === state.panel);
+  for (const b of document.querySelectorAll('[data-panel]')) {
+    b.classList.toggle('active', b.dataset.panel === state.panel);
+    b.setAttribute('aria-expanded', String(b.dataset.panel === state.panel));
+    b.setAttribute('aria-label', b.title);
+  }
 }
+
+/** A toolbar status icon; its colour carries the state. */
+const glyph = (icon) => h('span', { class: 'glyph', icon });
+/** A count that stays short: 999, then 1.2k. @param {number} n */
+const compact = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`);
+const WORKING_MS = 4000;
+const PANEL_NUDGE = 24;
 
 function renderLoginBar() {
   const bar = $('login-bar');
@@ -590,11 +644,18 @@ function renderLoginBar() {
   ].filter(Boolean));
 }
 
+let approvalClock = 0;
+function stopApprovalClock() {
+  clearInterval(approvalClock);
+  approvalClock = 0;
+}
+
 function renderAgentBar() {
   const bar = $('agent-bar');
   const tab = activeTab();
   const request = state.agents.pending.find((p) => p.tabId === tab?.id) ?? state.agents.pending[0];
   bar.classList.toggle('handoff', request?.kind === 'handoff');
+  stopApprovalClock();
   if (request?.kind === 'handoff') {
     bar.hidden = false;
     renderHandoff(bar, request, request.tabId === tab?.id);
@@ -604,12 +665,27 @@ function renderAgentBar() {
   delete bar.dataset.id;
   if (request) {
     bar.hidden = false;
+    const others = state.agents.pending.length - 1;
+    const what = `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`;
     bar.replaceChildren(
-      h('span', { class: 'what' }, h('span', { class: 'who' }, request.agent), ` wants to ${request.action}`),
+      h('span', { class: 'hand', icon: 'hand' }),
+      h('span', { class: 'what' }, h('span', { class: 'task', title: what }, what),
+        h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), [request.site, others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join(''))),
+      h('span', { class: 'left', role: 'timer', title: 'Auto-denies when the time runs out' }),
       h('button', { class: 'btn primary', onclick: () => call('agents:answer', request.id, true) }, 'Allow'),
-      request.site ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id) }, 'Always') : null,
+      request.site ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id).then((site) => site && toast(`Always allowed on ${site}`)) }, 'Always') : null,
       h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false) }, 'Deny'),
     );
+    // Countdown to the automatic denial, so the user knows how long the request stays open.
+    const tick = () => {
+      const left = bar.querySelector('.left');
+      if (!left || !request.until) return;
+      const ms = Math.max(0, request.until - Date.now());
+      left.textContent = timeLeft(ms);
+      runDown(bar, ms, request);
+    };
+    tick();
+    approvalClock = setInterval(tick, 1000);
     return;
   }
   bar.hidden = true;
@@ -620,7 +696,13 @@ const timeLeft = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-const HANDOFF_LOW_MS = 30_000;
+const LOW_MS = 30_000;
+/** The line along the bottom of the bar: the share of the time still left. */
+const runDown = (bar, ms, request) => {
+  const whole = request.until - (request.started ?? request.until - 1);
+  bar.style.setProperty('--left', String(Math.min(1, Math.max(0, ms / whole))));
+  bar.classList.toggle('low', ms < LOW_MS);
+};
 const HANDOFF_MAX_MS = 15 * 60_000;
 let handoffClock = 0;
 function stopHandoffClock() {
@@ -640,7 +722,8 @@ function renderHandoff(bar, request, here) {
       onkeydown: (e) => { if (e.key === 'Enter') call('agents:answer', request.id, true, note.value); } });
     bar.replaceChildren(
       h('span', { class: 'hand', icon: 'handWave' }),
-      h('span', { class: 'what' }, h('span', { class: 'who' }, request.agent), h('span', { class: 'task' }, request.action)),
+      h('span', { class: 'what' }, h('span', { class: 'task', title: request.action }, `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`),
+        h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), h('span', { class: 'where' }))),
       h('span', { class: 'left', role: 'timer', title: 'Time left' }),
       note,
       h('button', { class: 'btn more', title: 'Three more minutes', onclick: () => call('agents:extend', request.id) }, 'More time'),
@@ -649,6 +732,8 @@ function renderHandoff(bar, request, here) {
     );
     if (here) note.focus({ preventScroll: true });
   }
+  const others = state.agents.pending.length - 1;
+  bar.querySelector('.where').textContent = [request.site, request.auto ? 'continues by itself when done' : '', others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join('');
   const go = bar.querySelector('.go');
   go.textContent = here ? 'Done' : 'Show tab';
   go.onclick = here ? () => call('agents:answer', request.id, true, bar.querySelector('.note').value) : () => call('tab:activate', request.tabId);
@@ -658,7 +743,7 @@ function renderHandoff(bar, request, here) {
     if (!left || !request.until) return;
     const ms = request.until - Date.now();
     left.textContent = timeLeft(ms);
-    left.classList.toggle('low', ms < HANDOFF_LOW_MS);
+    runDown(bar, ms, request);
   };
   tick();
   stopHandoffClock();
@@ -669,9 +754,13 @@ function renderHandoff(bar, request, here) {
 let panelShown = '';
 function renderPanel() {
   const panel = $('panel');
-  document.documentElement.dataset.askWidth = state.settings.askWidth;
-  document.documentElement.dataset.askSide = state.settings.askSide;
+  const left = state.panel === 'ask' && state.settings.askSide === 'left';
+  document.documentElement.style.setProperty('--panel', `${state.panelWidth}px`);
+  panel.classList.toggle('left', left);
+  grip.classList.toggle('left', left);
+  Object.entries({ valuenow: state.panelWidth, valuemin: PANEL.min, valuemax: PANEL.max }).forEach(([k, v]) => grip.setAttribute(`aria-${k}`, String(v)));
   panel.hidden = !state.panel;
+  grip.hidden = !state.panel;
   if (!state.panel) {
     panelShown = '';
     return;
@@ -686,14 +775,22 @@ function renderPanel() {
   }
   if (panelShown === state.panel && panel.contains(document.activeElement) && document.activeElement.matches('input, textarea, select')) return;
   panelShown = state.panel;
-  const seg = h('div', { class: 'seg' },
-    ...[['shields', 'Shields'], ['agents', 'Agents'], ['dev', 'Dev'], ...(state.downloads.count || state.panel === 'downloads' ? [['downloads', 'Downloads']] : []), ['stats', 'Usage']].map(([id, label]) =>
-      h('button', { class: id === state.panel ? 'on' : '', onclick: () => call('panel', id) }, label)),
-  );
+  // Icons for the other panels, the open one with its name.
+  const head = h('div', { class: 'panel-head', role: 'tablist', 'aria-label': 'Panels' },
+    ...[['shields', 'Shields', 'guard'], ['agents', 'Agents', 'agent'], ['dev', 'Developer', 'dev'], ...(state.downloads.count || state.panel === 'downloads' ? [['downloads', 'Downloads', 'fetch']] : []), ['stats', 'Usage', 'usage']].map(([id, label, icon]) => {
+      const on = id === state.panel;
+      const button = h('button', { class: `tab-i${on ? ' on' : ''}`, role: 'tab', title: label, 'aria-label': label, 'aria-selected': String(on), onclick: () => call('panel', id) });
+      button.innerHTML = svg(icon);
+      if (on) button.append(h('span', {}, label));
+      return button;
+    }),
+    h('button', { class: 'icon', icon: 'x', title: 'Close', 'aria-label': 'Close', onclick: () => call('panel', '') }));
   const body = { shields: shieldsPanel, agents: agentsPanel, dev: devPanel, stats: statsPanel, downloads: () => downloadsPanel(toast, state.settings.askWhereToSave) }[state.panel]();
-  panel.replaceChildren(seg, body);
+  panel.replaceChildren(head, body);
 }
 
+/** Whether the list of blocked hosts is unfolded. */
+let blockedOpen = false;
 function shieldsPanel() {
   const s = state.shields;
   const set = state.settings;
@@ -704,11 +801,13 @@ function shieldsPanel() {
     s.host
       ? h('div', { class: 'row' }, h('span', { class: 'big' }, s.host), switchButton(!s.off, () => call('shields:site', s.off), s.off ? 'Turn shields on' : 'Turn shields off'))
       : null,
+    s.ready ? null : h('div', { class: 'row muted' }, 'Getting filter lists'),
     h('div', { class: 'stats' },
       s.host ? stat(s.blocked, 'on this page') : null,
       stat(t.blocked, 'blocked today'),
       stat(t.cookies, 'cookies stopped'),
       stat(t.params + t.upgrades, 'links cleaned')),
+    blockedList(s),
     h('div', { class: 'section' }, h('h3', {}, 'Level'),
       h('div', { class: 'choice' },
         ...['standard', 'strict'].map((level) => h('button', { class: s.level === level ? 'on' : '',
@@ -720,8 +819,8 @@ function shieldsPanel() {
       toggle('blockThirdPartyCookies', 'Block third-party cookies'),
       toggle('trimReferrers', 'Hide where you came from'),
       toggle('blockFingerprinting', 'Block fingerprinting')),
-    h('label', { class: 'field' }, 'Your rules',
-      h('textarea', { rows: 6, spellcheck: false, placeholder: '||ads.example.com^\nexample.com##.banner', value: set.customRules,
+    h('div', { class: 'section' }, h('h3', {}, 'Your rules'),
+      h('textarea', { rows: 4, spellcheck: false, placeholder: '||ads.example.com^\nexample.com##.banner', 'aria-label': 'Your rules', value: set.customRules,
         onchange: (e) => call('settings:set', { customRules: e.target.value }) })),
     set.shieldsOff.length
       ? h('div', { class: 'section' }, h('h3', {}, 'Off for'), ...set.shieldsOff.map((host) =>
@@ -730,21 +829,35 @@ function shieldsPanel() {
   );
 }
 
+/** What was blocked on this page, by host. Nothing when nothing was. */
+function blockedList(s) {
+  if (!s.host || s.off || !s.blocked) return null;
+  const rows = h('div', { class: 'blocked-list' });
+  const el = h('details', { class: 'blocked', open: blockedOpen, ontoggle: (e) => { blockedOpen = e.currentTarget.open; } },
+    h('summary', {}, h('span', { class: 'chev', icon: 'right' }), h('span', {}, 'Blocked on this page')), rows);
+  void call('shields:blocked').then((list) => rows.replaceChildren(...list.map(({ host, count }) =>
+    h('div', { class: 'line' }, h('span', { class: 'host', title: host }, host), h('span', { class: 'n' }, String(count))))));
+  return el;
+}
+
 function agentsPanel() {
   const a = state.agents;
   const tab = activeTab();
-  const time = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const liberal = Boolean(state.settings.agentLiberal);
+  const hasAgentTabs = state.tabs.some((t) => t.owner === 'agent');
+  // One line for what agents may do. Without stops, "Ask first" would be untrue: they keep to their own and shared tabs.
+  const mode = ({ full: 'Full control', auto: 'Autonomous' })[state.settings.agentControl] ?? (liberal ? 'Shared tabs' : 'Ask first');
   return h('div', { class: 'scroll' },
     h('div', { class: 'row' }, h('span', { class: 'big' }, 'Agent server'), switchButton(a.enabled, () => call('settings:set', { agentsEnabled: !a.enabled }))),
-    a.enabled ? h('div', { class: 'row' }, h('span', {}, ({ full: 'Full control', auto: 'Autonomous' })[state.settings.agentControl] ?? 'Ask first'),
+    a.enabled ? h('div', { class: 'row' }, h('span', { title: liberal ? 'Only uploads ask; blocked sites and protected fields still stop agents' : 'Agents ask before acting on your tabs' }, liberal ? `${mode}, no stops` : mode),
       h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Change')) : null,
     a.enabled && a.connected.length ? h('div', { class: 'row' }, h('span', {}, a.connected.join(', ')),
       h('button', { class: `btn${a.paused ? ' primary' : ' danger'}`, onclick: () => call('agents:pause', !a.paused) }, a.paused ? 'Resume' : 'Stop')) : null,
     a.enabled && !a.connected.length && a.paused ? h('div', { class: 'row' }, 'Paused', h('button', { class: 'btn primary', onclick: () => call('agents:pause', false) }, 'Resume')) : null,
     tab && tab.owner === 'user' && /^https?:/.test(tab.url) && state.settings.agentControl === 'ask'
-      ? h('div', { class: 'row' }, h('span', {}, 'Share this tab'), switchButton(tab.shared, () => call('tab:share', tab.id, !tab.shared)))
-      : null,
-    a.enabled ? h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Connect apps') : null,
+      ? h('div', { class: 'row' }, h('span', {}, 'Share this tab'), switchButton(tab.shared, () => call('tab:share', tab.id, !tab.shared))) : null,
+    a.enabled && !a.connected.length && !hasAgentTabs ? h('div', { class: 'empty' }, 'No agents connected') : null,
+    a.enabled && !a.connected.length ? h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Connect apps') : null,
     agentTabRows(),
     timeline(),
   );
@@ -757,16 +870,18 @@ const openShots = new Set();
 const shotCache = new Map();
 /** Steps already drawn once: only new ones animate in. */
 const seenSteps = new Set();
-const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const clock = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 function timeline() {
   const log = state.agents.log;
-  if (!log.length) return null;
+  if (!log.length) return h('div', { class: 'section' }, h('h3', {}, 'Timeline'), h('div', { class: 'empty' }, 'No agent activity yet.'));
   const groups = sessions(log);
-  const more = h('button', { class: 'icon', icon: 'menu', title: 'Export or clear', 'aria-label': 'Export or clear',
-    onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('agents:export-menu', { x: r.right, y: r.bottom + 4 }); } });
+  const more = h('button', { class: 'icon', icon: 'menu', title: 'More', 'aria-label': 'More',
+    onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('agents:export-menu', { x: Math.round(r.right), y: Math.round(r.bottom + 4) }); } });
+  const wipe = h('button', { class: 'icon', icon: 'trash', title: 'Delete history', 'aria-label': 'Delete history',
+    onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('agents:clear-menu', { x: Math.round(r.right), y: Math.round(r.bottom + 4) }); } });
   return h('div', { class: 'section timeline' },
-    h('div', { class: 'head' }, h('h3', {}, 'Timeline'), more),
+    h('div', { class: 'head' }, h('h3', {}, 'Timeline'), h('span', { class: 'icons' }, wipe, more)),
     ...groups.map((g, i) => {
       const key = `${g.agent}:${g.start}`;
       const open = openSessions.has(key) || (i === 0 && !openSessions.has(`closed:${key}`));
@@ -779,7 +894,8 @@ function timeline() {
           h('span', { class: 'chev', icon: 'right' }),
           h('span', { class: 'who' }, g.agent),
           h('span', { class: 'meta' }, `${g.entries.length} · ${clock(g.start).slice(0, 5)}`),
-          g.denied + g.errors ? h('span', { class: 'bad' }, String(g.denied + g.errors)) : null),
+          g.denied + g.errors ? h('span', { class: 'bad' }, String(g.denied + g.errors)) : null,
+          h('button', { class: 'icon', icon: 'trash', title: 'Delete this session', 'aria-label': 'Delete this session', onclick: (e) => { e.preventDefault(); call('agents:clear-log', g.agent, g.start, g.end); } })),
         h('ol', { class: 'steps' }, ...g.entries.slice().reverse().map(step)));
     }));
 }
@@ -798,14 +914,17 @@ function step(e) {
   };
   const fresh = !seenSteps.has(e.id);
   seenSteps.add(e.id);
+  const { verb, object, icon } = describeAction(e);
+  const bad = e.result === 'ok' ? '' : e.result === 'denied' ? 'Not done' : 'Failed';
   return h('li', { class: `step ${e.result}${fresh ? ' new' : ''}` },
-    h('span', { class: 'dot' }),
+    h('span', { class: 'what', icon }),
     h('div', { class: 'body' },
       h('div', { class: 'line' },
-        h('b', { class: 'tool' }, e.tool),
-        h('span', { class: 'detail' }, e.detail),
+        h('b', { class: 'tool' }, verb),
+        h('span', { class: 'detail', title: object }, object),
         e.shot ? h('button', { class: 'icon small', icon: 'image', title: 'Screenshot', 'aria-label': 'Screenshot', 'aria-pressed': String(openShots.has(e.id)), onclick: toggle }) : null),
-      h('div', { class: 'sub' }, [clock(e.at), e.site, e.ms !== undefined ? `${e.ms < 1000 ? `${e.ms} ms` : `${(e.ms / 1000).toFixed(1)} s`}` : '', e.result !== 'ok' ? (e.result === 'denied' ? 'refused' : 'failed') : ''].filter(Boolean).join(' · ')),
+      h('div', { class: 'sub' }, [clock(e.at), e.site, e.ms === undefined ? '' : duration(e.ms)].filter(Boolean).join(' · ')),
+      bad || e.note ? h('div', { class: 'why' }, bad ? h('b', {}, bad) : null, e.note ?? '') : null,
       img));
 }
 
@@ -816,7 +935,11 @@ function agentTabRows() {
   return h('div', { class: 'section' }, h('h3', {}, 'Agent tabs'),
     h('div', { class: 'list' }, ...list.map((t) => h('div', { class: `item${t.id === state.activeId ? ' on' : ''}` },
       tabIcon(t),
-      h('div', { class: 'text' }, h('div', { class: 'name' }, t.title), h('div', { class: 'muted small' }, `${t.agent} · ${t.display}`)),
+      h('div', { class: 'text' },
+        h('div', { class: 'name' }, t.title),
+        // Live work: what the agent is doing in this tab right now, not just where it is.
+        t.activity ? h('div', { class: 'activity', title: t.activity.text }, t.activity.text) : null,
+        h('div', { class: 'muted small' }, `${t.agent} · ${t.display}`)),
       h('button', { class: 'btn', onclick: () => (t.id === state.activeId ? backToYourTab() : call('tab:activate', t.id)) }, t.id === state.activeId ? 'Back' : 'View'),
       lastUserTab !== null && !t.split ? h('button', { class: 'icon', icon: 'split', title: 'Beside your tab', 'aria-label': 'Show beside your tab', onclick: () => call('split:open', lastUserTab, t.id) }) : null,
       h('button', { class: 'icon', icon: 'x', title: 'Close', onclick: () => call('tab:close', t.id) })))));
@@ -839,6 +962,8 @@ function statsPanel() {
 
 /** Which console messages the Dev panel shows. @type {'all' | 'error' | 'warning'} */
 let devLevel = 'all';
+/** The element picker is waiting for a click (the Inspect toggle stays on until it finishes). */
+let picking = false;
 
 /** One folded console row: the first line, and the whole message with its source when opened. @param {import('../shared/devlog.js').LogRow} row */
 const logRow = (row) => h('details', { class: `entry ${row.level}` },
@@ -865,12 +990,29 @@ function devPanel() {
     ].filter((el) => el !== null));
   });
   void draw();
+  // Inspect: a real toggle. On while the element picker is waiting for a click; Esc or a pick turns it off.
+  const inspect = h('button', { class: 'btn inspect-toggle', 'aria-pressed': String(picking), title: 'Pick an element to copy its selector, HTML and styles (Esc cancels)' },
+    h('span', { icon: 'crosshair' }), h('span', {}, picking ? 'Picking…' : 'Inspect'));
+  inspect.onclick = () => {
+    if (picking) return;
+    picking = true;
+    inspect.classList.add('on');
+    inspect.setAttribute('aria-pressed', 'true');
+    inspect.querySelector('span:last-child').textContent = 'Picking…';
+    toast('Click an element. Esc to cancel');
+    call('dev:pick').then((sel) => { if (sel) toast(`Copied ${sel}`); }).finally(() => {
+      picking = false;
+      inspect.classList.remove('on');
+      inspect.setAttribute('aria-pressed', 'false');
+      inspect.querySelector('span:last-child').textContent = 'Inspect';
+    });
+  };
   return h('div', { class: 'scroll' },
-    h('div', { class: 'row' }, h('span', { class: 'big' }, tab?.display ?? ''),
+    h('div', { class: 'row' }, h('span', { class: 'big', title: tab?.display ?? '' }, tab?.display ?? ''),
       h('button', { class: 'btn', onclick: () => call('command', 'devtools') }, tab?.devtools ? 'Close DevTools' : 'Open DevTools')),
-    h('div', { class: 'choice' },
-      h('button', { onclick: () => call('dev:copy').then(() => toast('Copied with a screenshot')) }, 'Copy for agent'),
-      h('button', { onclick: () => { toast('Click an element. Esc to cancel'); call('dev:pick').then((sel) => sel && toast(`Copied ${sel}`)); } }, 'Pick element')),
+    h('div', { class: 'tools' },
+      h('button', { class: 'btn', onclick: () => call('dev:copy').then(() => toast('Copied with a screenshot')) }, h('span', { icon: 'copy' }), 'Copy for agent'),
+      inspect),
     list);
 }
 

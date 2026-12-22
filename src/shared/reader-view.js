@@ -4,21 +4,37 @@
 /** @param {string} text */
 const escape = (text) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
 
+/** A link's target: no spaces, brackets inside it either escaped or in pairs, as in Wikipedia's addresses. */
+const TARGET = String.raw`((?:\\[^\s]|\([^()\s]*\)|[^()\s\\])+)(?:\s+&quot;[^)]*&quot;)?`;
+const IMAGE = new RegExp(String.raw`!\[[^\]]*\]\(${TARGET}\)`, 'g');
+/** A link around a picture, which reader mode leaves out: nothing to click. */
+const EMPTY_LINK = new RegExp(String.raw`\[\s*\]\(${TARGET}\)`, 'g');
+const LINK = new RegExp(String.raw`\[((?:\\.|[^\]\\])+)\]\(${TARGET}\)`, 'g');
+/** The first or last line of a link wrapped around whole blocks: only the blocks are kept. */
+const LINK_EDGE = /^\s*(?:\[|\]\(\S+(?:\s+"[^"]*")?\))\s*$/;
+/** Characters turndown escapes with a backslash, in text that is already HTML-escaped. */
+const ESCAPED = /\\(&gt;|[\\`*_{}[\]()#+\-.!~|=])/g;
+
 /** Bold, italic, code and links inside one line of escaped text. @param {string} raw */
 function inline(raw) {
   /** @type {string[]} */
   const codes = [];
   let s = escape(raw).replace(/`([^`]+)`/g, (_m, c) => `\u0000${codes.push(c) - 1}\u0000`);
-  s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
+  s = s.replace(IMAGE, '').replace(EMPTY_LINK, '');
   /** @type {string[]} */
   const hrefs = [];
   // Link targets become placeholders too, so emphasis rules never touch a URL.
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^)]*&quot;)?\)/g, (_m, text, href) => {
-    const url = href.replace(/&amp;/g, '&');
+  s = s.replace(LINK, (_m, text, href) => {
+    const url = href.replace(/&amp;/g, '&').replace(/\\([()_*])/g, '$1');
     return /^https?:\/\//i.test(url) ? `\u0001${hrefs.push(url) - 1}\u0001${text}\u0002` : text;
   });
+  // Escaped characters are plain text: hidden from the emphasis rules, then put back without the backslash.
+  /** @type {string[]} */
+  const plain = [];
+  s = s.replace(ESCAPED, (_m, c) => `\u0003${plain.push(c) - 1}\u0003`);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>').replace(/(^|\W)_([^_\s][^_]*)_(?=\W|$)/g, '$1<em>$2</em>');
   s = s.replace(/\u0001(\d+)\u0001/g, (_m, i) => `<a href="${escape(hrefs[Number(i)])}">`).replace(/\u0002/g, '</a>');
+  s = s.replace(/\u0003(\d+)\u0003/g, (_m, i) => plain[Number(i)]);
   return s.replace(/\u0000(\d+)\u0000/g, (_m, i) => `<code>${codes[Number(i)]}</code>`);
 }
 
@@ -35,7 +51,8 @@ export function markdownToHtml(markdown) {
   /** @type {'ul' | 'ol' | ''} */
   let list = '';
   const flush = () => {
-    if (para.length) out.push(`<p>${inline(para.join(' '))}</p>`);
+    const html = inline(para.join(' ')).trim();
+    if (html) out.push(`<p>${html}</p>`);
     para = [];
   };
   const endList = () => {
@@ -44,6 +61,7 @@ export function markdownToHtml(markdown) {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (LINK_EDGE.test(line)) continue;
     const fence = /^```/.exec(line);
     if (fence) {
       flush();

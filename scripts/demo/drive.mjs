@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { appExe } from '../app.mjs';
 
 export const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,13 +17,19 @@ const electronPids = () => new Set(spawnSync('tasklist', ['/FO', 'CSV', '/NH']).
 /** @returns {Promise<number>} a free port */
 const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, () => { const p = /** @type {net.AddressInfo} */ (s.address()).port; s.close(() => r(p)); }); });
 
+/** Where Shields keeps its built lists (cacheFile() in shields.js). */
+const LISTS_FILE = 'shields-standard-cookies.bin';
+
 /** Launches the app; `stop()` ends it and removes its folders. */
 export async function launch(settings = {}) {
-  const electron = createRequire(path.join(root, 'package.json'))('electron');
+  const electron = await appExe();
   const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keiroid-drive-'));
   fs.mkdirSync(path.join(dir, 'data'));
-  fs.writeFileSync(path.join(dir, 'data', 'settings.json'), JSON.stringify({ cdpPort: port, setupDone: true, ...settings }));
+  fs.writeFileSync(path.join(dir, 'data', 'settings.json'), JSON.stringify({ cdpPort: port, setupDone: true, ...settings, savedLists: undefined }));
+  // Lists from an earlier film today: no need to download them again.
+  const lists = path.join(os.tmpdir(), 'keiroid-demo-lists');
+  if (settings.savedLists && fs.existsSync(lists) && Date.now() - fs.statSync(lists).mtimeMs < 24 * 3_600_000) fs.copyFileSync(lists, path.join(dir, 'data', LISTS_FILE));
   const env = { ...process.env, KEIRO_DATA_DIR: path.join(dir, 'data'), KEIRO_PROFILES_ROOT: path.join(dir, 'profiles'), KEIRO_CONNECT_HOME: path.join(dir, 'connect'), KEIRO_DOWNLOADS_DIR: path.join(dir, 'dl'), KEIRO_NO_LAUNCH: '1' };
   const before = electronPids();
   spawn(electron, ['.'], { cwd: root, env, stdio: 'ignore' });
@@ -56,5 +62,13 @@ export async function launch(settings = {}) {
   };
   const ui = await connect((t) => t.url.endsWith('/src/ui/index.html'));
   await wait(2500);
-  return { ui, connect, targets, stop, dir, env, electron };
+  /** Waits until Shields has all its filter lists (a new profile downloads them), so a film shows it working. */
+  const shieldsReady = async (ms = 180_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await wait(500)) {
+      if (fs.readdirSync(path.join(dir, 'data'), { recursive: true }).some((f) => String(f) === LISTS_FILE)) return fs.copyFileSync(path.join(dir, 'data', LISTS_FILE), lists);
+    }
+    await stop();
+    throw new Error('Filter lists did not arrive: film again.');
+  };
+  return { ui, connect, targets, stop, shieldsReady, dir, env, electron };
 }

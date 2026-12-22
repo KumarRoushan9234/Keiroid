@@ -4,7 +4,8 @@
 /**
  * @typedef {object} ThemeColors
  * @property {'dark' | 'light'} scheme
- * @property {string} bg       Window and tab strip.
+ * @property {string} strip    The tab strip and the window buttons' background.
+ * @property {string} bg       Page background: Settings, the new tab, history.
  * @property {string} surface  Toolbar, active tab, side panel.
  * @property {string} raised   Inputs and code blocks.
  * @property {string} line
@@ -17,19 +18,20 @@
  */
 
 /**
- * Two modes in the Vitals look: flat neutral greys, 1px hairlines, one teal accent. `system` follows the OS.
+ * Two modes in neutral greys. What is on or chosen is ink (`on`, resolved below); the orange accent is for links and progress
+ * only, and the logo's blue for anything an agent does. `system` follows the OS.
  * @type {Record<'dark' | 'light', { name: string } & ThemeColors>}
  */
 export const THEMES = {
   dark: {
     name: 'Dark', scheme: 'dark',
-    bg: '#1c1c1c', surface: '#202020', raised: '#2b2b2b', line: '#3a3a3a',
-    fg: '#f0f0f0', muted: '#9a9a9a', accent: '#20b28c', agent: '#a98bf5', good: '#20b28c', danger: '#e84848',
+    strip: '#0a0a0b', bg: '#0f0f10', surface: '#18181a', raised: '#232326', line: '#343438',
+    fg: '#ededef', muted: '#9c9ca3', accent: '#ff7a3d', agent: '#7db0ff', good: '#4fd08f', danger: '#ff6b6b',
   },
   light: {
     name: 'Light', scheme: 'light',
-    bg: '#ebebeb', surface: '#f6f6f6', raised: '#ffffff', line: '#dcdcdc',
-    fg: '#141414', muted: '#666666', accent: '#0b7a5f', agent: '#6d4bd1', good: '#0b7a5f', danger: '#c83232',
+    strip: '#e8e8ea', bg: '#f5f5f6', surface: '#fcfcfd', raised: '#ececee', line: '#d6d6da',
+    fg: '#161618', muted: '#5e5e65', accent: '#c23c10', agent: '#2a5fc4', good: '#1d7a50', danger: '#b0231c',
   },
 };
 
@@ -70,16 +72,17 @@ export function textOn(hex) {
  */
 
 /** The text size of the browser's own UI, in px, by setting. */
-export const TEXT_PX = /** @type {Record<string, number>} */ ({ small: 11, default: 12, large: 13, larger: 14, largest: 15 });
+export const TEXT_PX = /** @type {Record<string, number>} */ ({ small: 12, default: 13, large: 14, larger: 15, largest: 16 });
 /** How much Keiroid's own pages and Settings are zoomed, by text size. */
 export const TEXT_ZOOM = /** @type {Record<string, number>} */ ({ small: 0.9, default: 1, large: 1.15, larger: 1.3, largest: 1.5 });
 const FONT_STACKS = /** @type {Record<string, string>} */ ({
+  os: '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
   sans: 'Arial, "Helvetica Neue", Helvetica, sans-serif',
   serif: 'Georgia, "Iowan Old Style", "Palatino Linotype", serif',
-  mono: '"Cascadia Mono", ui-monospace, Consolas, "SF Mono", Menlo, monospace',
+  mono: '"JetBrains Mono", ui-monospace, Consolas, "SF Mono", Menlo, monospace',
 });
 /** Corner radii in px (small, normal, large, extra large) for each choice; normal is the stylesheet's own. */
-const CORNERS = /** @type {Record<string, [number, number, number]>} */ ({ sharp: [2, 4, 6], round: [12, 16, 24] });
+const CORNERS = /** @type {Record<string, [number, number, number]>} */ ({ sharp: [0, 0, 0], round: [8, 12, 16] });
 
 /**
  * @param {{ theme: string, accent?: string, textSize?: string, fontStyle?: string, fontCustom?: string, corners?: string }} settings
@@ -91,18 +94,22 @@ export function resolveTheme(settings, osDark) {
   const id = chosen === 'system' ? (osDark ? 'dark' : 'light') : /** @type {'dark' | 'light'} */ (chosen);
   const { name: _name, scheme, ...colors } = THEMES[id];
   /** @type {Record<string, string>} */
-  const vars = { ...colors };
+  const vars = { ...colors, on: colors.fg };
   if (/^#[0-9a-f]{6}$/i.test(settings.accent ?? '')) {
     vars.accent = /** @type {string} */ (settings.accent);
     vars.good = vars.accent;
+    vars.on = vars.accent;
   }
   vars['accent-fg'] = textOn(vars.accent);
+  vars['on-fg'] = vars.on === colors.fg ? colors.bg : textOn(vars.on);
   const px = TEXT_PX[settings.textSize ?? 'default'];
   if (px && px !== TEXT_PX.default) vars.fs = `${px}px`;
   // A name you typed is quoted; the validated characters can't close the quote.
   const custom = settings.fontCustom?.replace(/["\\]/g, '');
   if (custom) vars.sans = `"${custom}", system-ui, sans-serif`;
   else if (settings.fontStyle && FONT_STACKS[settings.fontStyle]) vars.sans = FONT_STACKS[settings.fontStyle];
+  // Your font is used for titles too.
+  if (vars.sans) vars.display = vars.sans;
   const radii = CORNERS[settings.corners ?? ''];
   if (radii) {
     const [sm, lg, xl] = radii;

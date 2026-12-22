@@ -21,8 +21,8 @@ const out = process.argv[2] || path.join(os.tmpdir(), `keiro-shots-${Date.now()}
 fs.mkdirSync(out, { recursive: true });
 
 const SIZES = [[375, 812], [768, 1024], [1280, 800], [1920, 1080]];
-const THEMES = ['keiro-dark', 'keiro-light'];
-const PANELS = ['agents', 'shields', 'stats'];
+const THEMES = ['dark', 'light'];
+const PANELS = ['agents', 'shields', 'dev', 'stats'];
 const SECTIONS = ['general', 'appearance', 'agents', 'about'];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -74,12 +74,12 @@ try {
   for (const theme of THEMES) {
     await invoke('settings:set', { theme });
     await wait(1200);
-    const tag = theme.replace('keiro-', '');
+    const tag = theme;
 
     // New tab page
     await invoke('tab:new');
     await wait(1200);
-    const newtab = await connect((t) => t.url.startsWith('keiro://newtab'));
+    const newtab = await connect((t) => t.url.startsWith('keiroid://newtab'));
     for (const [w, h] of SIZES) {
       if (!newtab) break;
       await newtab.size(w, h);
@@ -90,8 +90,22 @@ try {
     await newtab?.reset();
     newtab?.close();
 
-    // Toolbar with each panel open, and the main menu
-    const menu = await connect((t) => t.url.endsWith('/src/ui/menu.html'));
+    // Agent history (run an agent first to have something in it)
+    await invoke('tab:new');
+    await invoke('nav:go', 'keiroid://history/agents');
+    await wait(1000);
+    const history = await connect((t) => t.url.startsWith('keiroid://history/agents'));
+    for (const [w, h] of SIZES) {
+      if (!history) break;
+      await history.size(w, h);
+      await wait(300);
+      await history.shot(`agent-history-${tag}-${w}`);
+      count++;
+    }
+    await history?.reset();
+    history?.close();
+
+    // Toolbar with each panel open, and the main menu (menus draw in the shared overlay view, made on first use)
     for (const [w, h] of SIZES) {
       await ui.size(w, h);
       await invoke('panel', '');
@@ -105,18 +119,20 @@ try {
         count++;
       }
       await invoke('panel', '');
+      await ui.evaluate(`document.getElementById('menu-btn').click()`);
+      await wait(700);
+      const menu = await connect((t) => t.url.endsWith('/src/ui/overlay.html'));
       if (menu) {
         await menu.size(w, h);
-        await ui.evaluate(`document.getElementById('menu-btn').click()`);
-        await wait(450);
+        await wait(250);
         await menu.shot(`menu-main-${tag}-${w}`);
         count++;
         await menu.evaluate(`window.keiroid.invoke('menu:close')`);
         await menu.reset();
+        menu.close();
       }
     }
     await ui.reset();
-    menu?.close();
 
     // Settings sections and first-run setup
     await invoke('settings:open', 'general');
@@ -144,7 +160,7 @@ try {
     // A notice
     await invoke('notify', { body: 'Saved', title: 'Shot', kind: 'success' });
     await wait(600);
-    const notices = await connect((t) => t.url.endsWith('/src/ui/notices.html'));
+    const notices = await connect((t) => t.url.endsWith('/src/ui/overlay.html'));
     if (notices) {
       await notices.shot(`notice-${tag}`);
       count++;

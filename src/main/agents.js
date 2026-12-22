@@ -14,21 +14,27 @@ import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
 import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
-import { DEVICE_IDS, THROTTLE, VISION, screenSize } from '../shared/devices.js';
+import { DEVICES, DEVICE_IDS, THROTTLE, VISION, isPlainScreen, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
 import { lockToUser } from './private-file.js';
-import { isPrivateHost } from '../shared/net.js';
+import { isMetadataHost, isPrivateHost } from '../shared/net.js';
+import { viewportFor } from '../shared/screenshot.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { copySignIn } from './signins.js';
 import { asContext, pageCall, readPage } from './reader.js';
-import { cleanLog } from '../shared/timeline.js';
+import { cleanLog, duration, matches } from '../shared/timeline.js';
+import { AGENT_SETTINGS } from '../shared/settings.js';
 import { safeName, uniquePath } from '../shared/downloads.js';
 import { BACKGROUNDS } from '../shared/backgrounds.js';
 import { allEngines, usableEngines } from '../shared/engines.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
+/** Most agent tabs left awake at once: older unused ones sleep, so a long task can't pile up renderers. */
+const AGENT_TAB_CAP = 6;
+/** Most wall time one `act` call may take, so a long batch can't run forever. */
+const ACT_DEADLINE_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const HANDOFF_TIMEOUT_MS = 180_000;
 /** "More time" adds this much, up to HANDOFF_MAX_MS from the start. */
@@ -45,6 +51,8 @@ const SHOT_TOOLS = new Set(['open', 'click', 'type', 'choose', 'press', 'scroll'
 
 /** @typedef {import('../shared/timeline.js').LogEntry} LogEntry */
 
+/** First letter up. @param {string} words */
+const sentence = (words) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 /** @param {string} text */
 const text = (text) => ({ content: [{ type: /** @type {const} */ ('text'), text }] });
 /** @param {string} message */
@@ -74,26 +82,35 @@ function asExpression(code) {
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
  * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string, id: string) => void} attention  Bring the window up on this tab and tell the user why.
+ * @property {(tabId: number, message: string, id: string, title?: string) => void} attention  Bring the window up on this tab and tell the user why.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
 /** Settings agents may never change: their own permissions and ports. */
 /** Tools most tasks never need. Agents start without them (each listed tool costs tokens on every call) and ask with `more`. */
 const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save'];
-const LOCKED_SETTINGS = new Set(['agentControl', 'agentsEnabled', 'agentPort', 'askBeforeActing', 'cdpPort', 'setupDone', 'siteRules', 'agentRunner', 'claudeModel', 'agentLiberal', 'signInSites', 'agentTools']);
 
-/** Agents may only load web pages and Keiroid pages: never file://, so a page can't talk an agent into reading local files. @param {string} input */
+/** Agents may only load web pages and Keiroid pages: never file:// or cloud metadata endpoints. @param {string} input */
 function agentUrl(input) {
   const url = toUrl(input);
   if (!/^(https?|keiroid):/.test(url)) throw new Refused('Agents can only open http(s) pages.');
+  const parsed = new URL(url);
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isMetadataHost(parsed.hostname)) {
+    throw new Refused('That address is a cloud metadata endpoint, which agents never reach.');
+  }
   return url;
 }
 
-/** After an action: the page has stopped loading and has stopped changing (250 ms quiet, at most 2 s). @param {Electron.WebContents} wc */
-async function ready(wc) {
+/**
+ * After a load or action: the page has stopped loading, its network has gone quiet and its DOM has stopped changing.
+ * Network quiet is skipped when it cannot be tracked; DOM quiet is capped so busy pages still come back.
+ * @param {Electron.WebContents} wc
+ * @param {{ netIdleMs?: number, netCapMs?: number, quietMs?: number, quietCapMs?: number }} [opts]
+ */
+async function ready(wc, { netIdleMs = 250, netCapMs = 2500, quietMs = 300, quietCapMs = 2000 } = {}) {
   await settled(wc);
-  await pageCall(wc, 'quiet', 250, 2000).catch(() => {});
+  await cdp.networkIdle(wc, netIdleMs, netCapMs).catch(() => false);
+  await pageCall(wc, 'quiet', quietMs, quietCapMs).catch(() => {});
 }
 
 /** @param {Electron.WebContents} wc @param {number} timeout */
@@ -135,7 +152,7 @@ export class Agents extends EventEmitter {
     this.token = '';
     this.port = 0;
     this.paused = false;
-    /** Handoffs an agent started without waiting, by short id: wait with handoff=id collects the answer. @type {Map<string, Promise<{ done: boolean, note: string }>>} */
+    /** Handoffs an agent started without waiting, by short id: wait with handoff=id collects the answer. Only its own connection may collect it. @type {Map<string, { asked: Promise<{ done: boolean, note: string }>, connId: string }>} */
     this.handoffs = new Map();
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
     this.tabNames = new Map();
@@ -147,6 +164,8 @@ export class Agents extends EventEmitter {
     this.sessions = new Map();
     /** The tabs each agent connection used, so they can be closed once it disconnects. @type {WeakMap<McpServer, Set<number>>} */
     this.used = new WeakMap();
+    /** The MCP connection whose tool call is running: agent tabs belong to their connection, and names are per connection. */
+    this.conn = new AsyncLocalStorage();
     this.logFile = path.join(dir, 'agent-log.json');
     /** @type {LogEntry[]} */
     this.log = this.loadLog();
@@ -263,6 +282,12 @@ export class Agents extends EventEmitter {
         transport.onclose = () => {
           if (transport.sessionId) this.sessions.delete(transport.sessionId);
           this.finished(mcp);
+          // The last agent left: drop its HTTP and code caches so the next task starts lean (cookies and storage stay).
+          if (!this.sessions.size) {
+            const agentSession = this.tabs.sessions?.agent;
+            void agentSession?.clearCache().catch(() => {});
+            void agentSession?.clearCodeCaches({}).catch(() => {});
+          }
           this.changed();
         };
         await mcp.connect(transport);
@@ -308,8 +333,17 @@ export class Agents extends EventEmitter {
 
   /** @param {import('./tabs.js').Tab} tab */
   reachable(tab) {
-    if (tab.owner === 'agent' || tab.shared) return true;
+    const conn = this.conn.getStore();
+    // Agent tabs belong to the MCP connection that opened them: another connected agent can't list or use them.
+    if (tab.owner === 'agent') return !conn || tab.agentId === conn;
+    if (tab.shared) return true;
     return this.full && tab.owner === 'user' && !tab.private && !tab.internal;
+  }
+
+  /** Drop what an agent tab left behind when it closes. @param {number} id */
+  forgetTab(id) {
+    this.seen.delete(id);
+    for (const [key, tabId] of this.tabNames) if (tabId === id) this.tabNames.delete(key);
   }
 
   /** The user's rule for a URL (Settings → Agents & MCP → Sites). @param {string} url */
@@ -424,23 +458,26 @@ export class Agents extends EventEmitter {
     const url = tab.wc.getURL();
     const rule = this.siteRule(url);
     this.checkSite(url);
-    // Liberal agents (the default) are never asked; only a site the user blocked stops them (checkSite above).
-    if (this.store.settings.agentLiberal) return;
-    // "Ask" sites ask for every action, even in the agent's own tabs or with full control. "Allow" sites never ask.
-    if (!opts.always && rule !== 'ask' && (rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing)) return;
+    // Actions marked "always asked" (uploads) and sites the user set to Ask are never skipped, even for liberal agents.
+    const forced = Boolean(opts.always) || rule === 'ask';
+    if (!forced) {
+      // Liberal agents (the default) are never asked about anything else; "Allow" sites and full control never ask either.
+      if (this.store.settings.agentLiberal || rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing) return;
+    }
     const site = siteOf(url) || undefined;
     const id = crypto.randomUUID();
+    const started = Date.now();
     const allowed = await new Promise((resolve) => {
       const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
       this.pending.set(id, {
-        id, tabId: tab.id, agent, action, kind: 'approve', site,
+        id, tabId: tab.id, agent, action, kind: 'approve', site, started, until: started + APPROVAL_TIMEOUT_MS,
         resolve: (/** @type {boolean} */ ok) => {
           clearTimeout(timer);
           resolve(ok);
         },
       });
       this.tabs.activate(tab.id);
-      this.control?.attention(tab.id, `${agent} wants to ${action}. Allow or Deny in Keiroid.`, id);
+      this.control?.attention(tab.id, `${sentence(action)}${site ? ` on ${site}` : ''}. Allow or Deny in Keiroid.`, id, `${agent} is asking`);
       this.changed();
     });
     if (!allowed) throw new Refused('The user said no to this action.');
@@ -454,13 +491,14 @@ export class Agents extends EventEmitter {
   async shareSignIn(tab, agent, site) {
     if (!signInShared(this.store.settings.signInSites, site)) {
       const id = crypto.randomUUID();
+      const started = Date.now();
       const allowed = await new Promise((resolve) => {
         const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
         this.pending.set(id, {
-          id, tabId: tab.id, agent, action: `use your signed-in ${site} session`, kind: 'approve', site, signin: true,
+          id, tabId: tab.id, agent, action: `use your signed-in ${site} session`, kind: 'approve', site, signin: true, started, until: started + APPROVAL_TIMEOUT_MS,
           resolve: (/** @type {boolean} */ ok) => { clearTimeout(timer); resolve(ok); },
         });
-        this.control?.attention(tab.id, `${agent} wants to use your signed-in ${site} session. Allow or Deny in Keiroid.`, id);
+        this.control?.attention(tab.id, `Use your signed-in ${site} session. Allow or Deny in Keiroid.`, id, `${agent} is asking`);
         this.changed();
       });
       if (!allowed) throw new Refused('The user said no to using their sign-in.');
@@ -496,7 +534,7 @@ export class Agents extends EventEmitter {
       let poll;
       let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
       const request = {
-        id, tabId: tab.id, agent, action, kind: /** @type {const} */ ('handoff'), started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
+        id, tabId: tab.id, agent, action, kind: /** @type {const} */ ('handoff'), site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
         extend: () => {
           request.until = Math.min(request.until + HANDOFF_EXTEND_MS, started + HANDOFF_MAX_MS);
           clearTimeout(timer);
@@ -506,7 +544,7 @@ export class Agents extends EventEmitter {
       };
       this.pending.set(id, request);
       if (cleared) poll = setInterval(() => void cleared().then((done) => done && this.answer(id, true), () => {}), 1000);
-      if (this.control) this.control.attention(tab.id, `${agent} needs you: ${action}`, id);
+      if (this.control) this.control.attention(tab.id, sentence(action), id, `${agent} needs you`);
       else this.tabs.activate(tab.id);
       this.changed();
     });
@@ -599,6 +637,7 @@ export class Agents extends EventEmitter {
       for (const gone of this.log.splice(0, this.log.length - LOG_LIMIT)) this.shots.delete(gone.id);
     }
     this.saveLog();
+    this.emit('recorded', saved);
     this.changed();
     return saved;
   }
@@ -621,10 +660,12 @@ export class Agents extends EventEmitter {
     }, 1000);
   }
 
-  clearLog() {
-    this.log = [];
-    this.shots.clear();
+  /** Forget what agents did: all of it, or one agent's or a stretch of time. @param {import('../shared/timeline.js').Which} [which] */
+  clearLog(which = {}) {
+    for (const e of this.log) if (matches(e, which)) this.shots.delete(e.id);
+    this.log = this.log.filter((e) => !matches(e, which));
     this.saveLog();
+    this.emit('cleared', which);
     this.changed();
   }
 
@@ -635,10 +676,11 @@ export class Agents extends EventEmitter {
   async snap(entry, tabId) {
     const tab = this.tabs.get(tabId);
     if (!tab || tab.private || tab.internal || tab.wc.isDestroyed()) return;
-    const image = await tab.wc.capturePage().catch(() => null);
-    if (!image || image.isEmpty()) return;
-    const small = image.getSize().width > 480 ? image.resize({ width: 480, quality: 'good' }) : image;
-    this.shots.set(entry.id, `data:image/jpeg;base64,${small.toJPEG(70).toString('base64')}`);
+    // Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size.
+    const restoreWindow = this.tabs.beginCapture();
+    const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
+    if (!image?.data) return;
+    this.shots.set(entry.id, `data:image/jpeg;base64,${image.data}`);
     entry.shot = true;
     for (const id of this.shots.keys()) {
       if (this.shots.size <= SHOT_LIMIT) break;
@@ -667,13 +709,15 @@ export class Agents extends EventEmitter {
       return tool;
     };
     const who = () => agentName(mcp.server.getClientVersion()?.name);
+    // One MCP connection: its tabs, names and background handoffs stay its own.
+    const connId = crypto.randomUUID();
 
     /**
      * Wrap a tool: pause check, activity bar, action log, errors as tool errors.
      * @template {Record<string, unknown>} A
      * @param {string} tool
      * @param {(args: A) => string} describe
-     * @param {(args: A, agent: string, ctx: { tab?: number }) => Promise<any>} run
+     * @param {(args: A, agent: string, ctx: { tab?: number, target?: string, note?: string }) => Promise<any>} run
      */
     const guarded = (tool, describe, run) => async (/** @type {A} */ args) => {
       const agent = who();
@@ -686,12 +730,16 @@ export class Agents extends EventEmitter {
         this.tabs.changed();
       }
       const started = Date.now();
-      /** Tools that open a tab say which one here, for the timeline. */
+      /** For the timeline: tools say here which tab they opened, which control they used, and how it ended. @type {{ tab?: number, target?: string, note?: string }} */
       const ctx = { tab: tabId };
       const where = () => {
         const t = ctx.tab === undefined ? undefined : this.tabs.get(ctx.tab);
-        const site = t && !t.wc.isDestroyed() ? siteOf(this.urlOf(t)) : '';
-        return { ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site ? { site } : {}) };
+        const url = t && !t.wc.isDestroyed() && !t.private && !t.internal ? this.urlOf(t) : '';
+        const site = siteOf(url);
+        return {
+          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: url.slice(0, 2000), title: t.wc.getTitle().slice(0, 200) } : {}),
+          ...(ctx.target ? { target: ctx.target.slice(0, 120) } : {}), ...(ctx.note ? { note: ctx.note.slice(0, 300) } : {}),
+        };
       };
       const used = () => {
         const t = ctx.tab === undefined ? undefined : this.tabs.get(ctx.tab);
@@ -702,7 +750,7 @@ export class Agents extends EventEmitter {
         this.used.set(mcp, set);
       };
       try {
-        const result = await this.restricted.run(Boolean(opts.restricted), () => run(args, agent, ctx));
+        const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => run(args, agent, ctx)));
         used();
         this.announcePopups(tabId, result);
         const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where() });
@@ -711,6 +759,7 @@ export class Agents extends EventEmitter {
       } catch (error) {
         used();
         const refused = error instanceof Refused || error instanceof keiro.KeiroError;
+        ctx.note = (error instanceof Error ? error.message : String(error)).split('\n')[0];
         this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
         return fail(error instanceof Error ? error.message : String(error));
@@ -720,8 +769,9 @@ export class Agents extends EventEmitter {
     const tab = z.union([
       z.number().int(),
       z.string().min(1).max(30).transform((name, ctx) => {
-        const id = this.tabNames.get(name);
-        if (id === undefined || !this.tabs.get(id)) {
+        const id = this.tabNames.get(`${connId}:${name}`);
+        const found = id === undefined ? undefined : this.tabs.get(id);
+        if (id === undefined || !found || !this.reachable(found)) {
           ctx.issues.push({ code: 'custom', message: `No tab named "${name}". Use the id from open or tabs.`, input: name });
           return z.NEVER;
         }
@@ -767,19 +817,29 @@ export class Agents extends EventEmitter {
         return text(`${note}
 ${formatRead({ title: fetched.title, url: fetched.url, markdown: fetched.markdown, elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
       }
+      // A browser tab has no private-address guard of its own: a plain-HTTP refusal on localhost is a dev server
+      // (fine to open in a tab), but cloud metadata endpoints are refused outright.
+      if (privateTarget) {
+        const host = new URL(url).hostname;
+        if (isMetadataHost(host)) throw new Refused(`${host} is a cloud metadata endpoint, which agents never reach.`);
+      }
       const key = this.store.secret('keiroKey');
       // A page on this computer or its own network is never sent to KeiroLabs: its address would leave the computer.
       if (key && !privateTarget) {
         const page = await keiro.extract(key, url, this.store.settings.keiroZdr);
+        this.checkSite(page.url || url);
         return text(`Read with KeiroLabs extract.
 ${formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }, max_chars)}`);
       }
-      const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, activate: false });
+      this.tabs.capAgentTabs(AGENT_TAB_CAP);
+      const opened = this.tabs.create(this.allowedUrl(url), { owner: 'agent', agent, agentId: connId, activate: false });
       try {
-        await settled(opened.wc);
+        await ready(opened.wc);
         await this.leaveBlocked(opened);
+        const page = await readPage(opened.wc);
+        this.remember(opened.id, page);
         return text(`Needed a browser tab.
-${formatRead(await readPage(opened.wc), max_chars)}`);
+${formatRead(page, max_chars)}`);
       } finally {
         this.tabs.close(opened.id);
       }
@@ -791,7 +851,10 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }, guarded('tabs', () => '', async () => {
       const rows = [...this.tabs.all.values()].filter((t) => this.reachable(t));
       const kind = (/** @type {import('./tabs.js').Tab} */ t) => (t.owner === 'agent' ? 'agent ' : t.shared ? 'shared' : 'user  ');
-      return text(rows.map((t) => `${t.id}${t.id === this.tabs.activeId ? '*' : ' '} ${kind(t)}  ${t.restore?.entries[t.restore.index]?.title ?? t.wc.getTitle()}  ${t.restore?.entries[t.restore.index]?.url ?? t.wc.getURL()}${[...this.tabNames].filter(([, id]) => id === t.id).map(([n]) => `  [${n}]`).join('')}`).join('\n') || 'No tabs yet. Use open.');
+      const names = (/** @type {number} */ id) => [...this.tabNames]
+        .filter(([key, tabId]) => tabId === id && key.startsWith(`${connId}:`))
+        .map(([key]) => `  [${key.slice(connId.length + 1)}]`).join('');
+      return text(rows.map((t) => `${t.id}${t.id === this.tabs.activeId ? '*' : ' '} ${kind(t)}  ${t.restore?.entries[t.restore.index]?.title ?? t.wc.getTitle()}  ${t.restore?.entries[t.restore.index]?.url ?? t.wc.getURL()}${names(t.id)}`).join('\n') || 'No tabs yet. Use open.');
     }));
 
     mcp.registerTool('open', {
@@ -803,7 +866,8 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       },
     }, guarded('open', (a) => a.url, async ({ url, max_chars, name, signed_in }, agent, ctx) => {
       const target = this.allowedUrl(url);
-      const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, activate: false });
+      this.tabs.capAgentTabs(AGENT_TAB_CAP);
+      const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
       if (signed_in) {
         try {
           const site = siteOf(target);
@@ -817,9 +881,9 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         void opened.wc.loadURL(target).catch(() => {});
       }
       ctx.tab = opened.id;
-      if (name) this.tabNames.set(name, opened.id);
+      if (name) this.tabNames.set(`${connId}:${name}`, opened.id);
       opened.activity = { agent, text: `open ${url}`, at: Date.now() };
-      await settled(opened.wc);
+      await ready(opened.wc);
       await this.leaveBlocked(opened).catch((error) => { this.tabs.close(opened.id); throw error; });
       const note = await this.passCheck(opened, agent);
       const page = await readPage(opened.wc);
@@ -833,6 +897,8 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       annotations: { readOnlyHint: true },
     }, guarded('read', (a) => `tab ${a.tab}`, async ({ tab: id, mode, max_chars, all, find }) => {
       const t = await this.usableTab(id);
+      // A short, capped settle so a read taken right after data starts loading doesn't catch placeholders.
+      await ready(t.wc, { netIdleMs: 150, netCapMs: 1000, quietMs: 150, quietCapMs: 800 });
       const page = await readPage(t.wc, mode === 'changes' ? 'auto' : mode, { all, find });
       const before = this.seen.get(t.id);
       if (!find) this.remember(t.id, page);
@@ -847,32 +913,41 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     mcp.registerTool('click', {
       description: 'Click a control with a real mouse click.',
       inputSchema: { tab, ref },
-    }, guarded('click', (a) => a.ref, async ({ tab: id, ref: r }, agent) => {
+    }, guarded('click', (a) => a.ref, async ({ tab: id, ref: r }, agent, ctx) => {
       const t = await this.usableTab(id);
       const target = await pageCall(t.wc, 'target', r);
       if (!target) throw new Refused(`No control ${r} on this page. Call read again.`);
+      ctx.target = target.label;
       await this.approve(t, agent, `click "${target.label}"`);
-      await cdp.click(t.wc, target.x, target.y);
+      // The page can move while the user decides: find the control again, and refuse to click through an overlay.
+      const fresh = await pageCall(t.wc, 'target', r).catch(() => null);
+      if (!fresh) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
+      if (fresh.covered) throw new Refused(`Something is covering "${fresh.label}" (an overlay or popup), so the click could land on the wrong element. Close it or call read again.`);
+      await cdp.click(t.wc, fresh.x, fresh.y);
       await ready(t.wc);
-      const note = target.covered ? ' (something was covering it; the click went to the top element)' : '';
       const check = await this.passCheck(t, agent);
-      return text(`Clicked "${target.label}"${note}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}${await this.afterAction(t)}`);
+      return text(`Clicked "${fresh.label}". Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}${await this.afterAction(t)}`);
     }));
 
     mcp.registerTool('type', {
       description: 'Replace the text in a field. submit=true presses Enter after.',
       inputSchema: { tab, ref, text: z.string().max(20_000), submit: z.boolean().optional() },
-    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, submit }, agent) => {
+    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, submit }, agent, ctx) => {
       const t = await this.usableTab(id);
       const focus = await pageCall(t.wc, 'focus', r);
       if (!focus) throw new Refused(`No control ${r} on this page. Call read again.`);
+      ctx.target = focus.label;
       if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). Ask the user to fill it in.`);
       await this.approve(t, agent, `type into "${focus.label}"`);
+      // Re-focus after approval: the page may have scrolled or moved focus while the user decided.
+      const again = await pageCall(t.wc, 'focus', r).catch(() => null);
+      if (!again) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
+      if (again.protected) throw new Refused(`"${again.label}" is a protected field (password, card or code). Ask the user to fill it in.`);
       await cdp.insertText(t.wc, value);
       if (submit) await cdp.key(t.wc, parseKey('Enter'));
       await ready(t.wc);
       const check = submit ? await this.passCheck(t, agent) : '';
-      return text(`Typed into "${focus.label}".${submit ? ` Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : ''}${check}${submit ? await this.afterAction(t) : ''}`);
+      return text(`Typed into "${again.label}".${submit ? ` Now: ${t.wc.getTitle()} ${t.wc.getURL()}` : ''}${check}${submit ? await this.afterAction(t) : ''}`);
     }));
 
     mcp.registerTool('choose', {
@@ -898,7 +973,7 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       }
       await this.approve(t, agent, `press ${key}`);
       await cdp.key(t.wc, parsed);
-      await settled(t.wc);
+      await ready(t.wc);
       return text(`Pressed ${key}.${await this.passCheck(t, agent)}${await this.afterAction(t)}`);
     }));
 
@@ -908,19 +983,26 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       z.object({ do: z.literal('choose'), ref, option: z.string().max(500) }),
       z.object({ do: z.literal('press'), key: z.string().min(1).max(40) }),
       z.object({ do: z.literal('hover'), ref }),
-      z.object({ do: z.literal('wait'), text: z.string().max(500).optional(), selector: z.string().max(500).optional(), timeout_ms: z.number().int().min(100).max(60_000).optional() }),
+      z.object({ do: z.literal('wait'), text: z.string().max(500).optional(), selector: z.string().max(500).optional(), gone: z.boolean().optional(), timeout_ms: z.number().int().min(100).max(60_000).optional() }),
     ]);
     mcp.registerTool('act', {
-      description: 'Do up to 20 steps in one call, like filling a form: click, type, choose, press, hover or wait, in order. Each step is checked exactly as if called alone. Stops at the first step that fails, and says which.',
+      description: 'Do up to 20 steps in one call, like filling a form: click, type, choose, press, hover or wait, in order. Each step is checked exactly as if called alone. Stops at the first step that fails, and says which. Up to 2 minutes in total.',
       inputSchema: { tab, steps: z.array(stepShapes).min(1).max(20) },
     }, async ({ tab: id, steps }) => {
       const lines = [];
+      const started = Date.now();
       for (const [i, step] of steps.entries()) {
+        if (Date.now() - started > ACT_DEADLINE_MS) {
+          return fail(`${lines.join('\n')}\nStopped before step ${i + 1} of ${steps.length}: the 2 minute limit for one act call ran out.`);
+        }
         const { do: name, ...rest } = step;
         const result = await /** @type {NonNullable<ReturnType<typeof handlers.get>>} */ (handlers.get(name))({ tab: id, ...rest });
-        const said = (result.content ?? []).map((/** @type {any} */ c) => (c.type === 'text' ? c.text : '')).join(' ').split('\n')[0];
+        const whole = (result.content ?? []).map((/** @type {any} */ c) => (c.type === 'text' ? c.text : '')).join(' ').trim();
+        const said = whole.split('\n')[0];
         lines.push(`${i + 1}. ${name}: ${said}`);
-        if (result.isError) return fail(`${lines.join('\n')}\nStopped at step ${i + 1} of ${steps.length}.`);
+        if (result.isError) return fail(`${lines.join('\n')}\nStopped at step ${i + 1} of ${steps.length}${whole ? `: ${whole}` : '.'}`);
+        // Carry popup announcements and change notes from the step to the agent.
+        if (result.content?.some?.((/** @type {any} */ c) => c.type === 'text' && c.text.startsWith('\nA new tab opened'))) lines.push(whole.split('\n').slice(1).join('\n'));
       }
       return text(lines.join('\n'));
     });
@@ -938,12 +1020,13 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     mcp.registerTool('hover', {
       description: 'Move the mouse over a control, for menus and tooltips that open on hover.',
       inputSchema: { tab, ref },
-    }, guarded('hover', (a) => a.ref, async ({ tab: id, ref: r }, agent) => {
+    }, guarded('hover', (a) => a.ref, async ({ tab: id, ref: r }, agent, ctx) => {
       const t = await this.usableTab(id);
       const target = await pageCall(t.wc, 'target', r);
       if (!target) throw new Refused(`No control ${r} on this page. Call read again.`);
       await this.approve(t, agent, `hover "${target.label}"`);
       await cdp.hover(t.wc, target.x, target.y);
+      ctx.target = target.label;
       return text(`Hovering "${target.label}". Call read to see what opened.`);
     }));
 
@@ -974,9 +1057,9 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
       if (!input) throw new Refused(`No control ${r} on this page. Call read again.`);
       if (!input.ok) throw new Refused(`"${input.label}" is not a file input.`);
       if (paths.length > 1 && !input.multiple) throw new Refused(`"${input.label}" takes one file.`);
-      await this.approve(t, agent, `upload ${paths.map((f) => path.basename(f)).join(', ')} to ${siteOf(t.wc.getURL()) || 'this page'}`, { always: true });
+      await this.approve(t, agent, `upload ${paths.join(', ')} to ${siteOf(t.wc.getURL()) || 'this page'}`, { always: true });
       await cdp.setFiles(t.wc, r, paths);
-      await settled(t.wc);
+      await ready(t.wc);
       return text(`Chose ${paths.length === 1 ? path.basename(paths[0]) : `${paths.length} files`} for "${input.label}".`);
     }));
 
@@ -995,32 +1078,38 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('wait', {
-      description: 'Wait until text or a CSS selector appears on the page (gone=true: until it disappears). With neither, wait for the page to finish loading.',
+      description: 'Wait until text or a CSS selector appears on the page (gone=true: until it disappears), until the network goes quiet (network_idle=true), or for the page to finish loading (none of those). A wait that times out is an error, so act stops on it.',
       inputSchema: {
         tab, text: z.string().max(500).optional(), selector: z.string().max(500).optional(), gone: z.boolean().optional(),
+        network_idle: z.boolean().optional().describe('Wait until no request is in flight for a moment (data finished loading)'),
         handoff: z.string().max(20).optional().describe('Wait for the user to finish a background handoff'),
         timeout_ms: z.number().int().min(100).max(60_000).optional().describe('Default 10000'),
       },
       annotations: { readOnlyHint: true },
-    }, guarded('wait', (a) => a.handoff ? `handoff ${a.handoff}` : a.text ?? a.selector ?? 'load', async ({ tab: id, text: needle, selector, gone, handoff, timeout_ms }) => {
+    }, guarded('wait', (a) => a.handoff ? `handoff ${a.handoff}` : a.text ?? a.selector ?? (a.network_idle ? 'network idle' : 'load'), async ({ tab: id, text: needle, selector, gone, network_idle, handoff, timeout_ms }) => {
       const t = await this.usableTab(id, { dialog: Boolean(handoff) });
       const timeout = timeout_ms ?? 10_000;
       const started = Date.now();
       if (handoff) {
-        const asked = this.handoffs.get(handoff);
-        if (!asked) throw new Refused(`No background handoff ${handoff}. It may already have been collected.`);
-        const answer = await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, timeout, null))]);
+        const entry = this.handoffs.get(handoff);
+        if (!entry || entry.connId !== connId) throw new Refused(`No background handoff ${handoff}. It may already have been collected.`);
+        const answer = await Promise.race([entry.asked, new Promise((resolve) => setTimeout(resolve, timeout, null))]);
         if (!answer) return text(`Still waiting for the user (handoff ${handoff}). Call wait with this handoff again.`);
         this.handoffs.delete(handoff);
         return text(await this.handoffResult(t, /** @type {{ done: boolean, note: string }} */ (answer)));
       }
+      if (network_idle) {
+        const quiet = await cdp.networkIdle(t.wc, 400, timeout);
+        return quiet ? text(`Network quiet after ${Date.now() - started} ms.`) : fail(`Waited ${timeout} ms and requests were still in flight. Call wait network_idle=true again.`);
+      }
       if (!needle && !selector) {
         await settled(t.wc, timeout);
+        await cdp.networkIdle(t.wc, 300, Math.min(2500, timeout)).catch(() => false);
         return text(`${t.wc.isLoading() ? 'Still loading' : 'Loaded'} after ${Date.now() - started} ms: ${t.wc.getTitle()} ${t.wc.getURL()}`);
       }
       const met = await pageCall(t.wc, 'waitFor', needle ?? '', selector ?? '', Boolean(gone), timeout);
       const what = [needle && `"${needle}"`, selector].filter(Boolean).join(' and ');
-      return text(met ? `${what} ${gone ? 'gone' : 'there'} after ${Date.now() - started} ms.` : `Gave up after ${timeout} ms: ${what} ${gone ? 'still there' : 'not there'}.`);
+      return met ? text(`${what} ${gone ? 'gone' : 'there'} after ${Date.now() - started} ms.`) : fail(`Gave up after ${timeout} ms: ${what} ${gone ? 'still there' : 'not there'}.`);
     }));
 
     mcp.registerTool('pdf', {
@@ -1042,44 +1131,87 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"'),
         background: z.boolean().optional().describe('Return at once with an id, so you can keep working; collect the answer with wait handoff=id'),
       },
-    }, guarded('handoff', (a) => a.task, async ({ tab: id, task, background }, agent) => {
+    }, guarded('handoff', (a) => a.task, async ({ tab: id, task, background }, agent, ctx) => {
       const t = await this.usableTab(id);
       // The agent's client shows this as a log line in its chat; the user also gets Keiroid's own notification.
       void mcp.server.sendLoggingMessage({ level: 'warning', logger: SERVER, data: `Waiting for you in Keiroid: ${task}. Open the tab, then click Done (or leave a note).` }).catch(() => {});
       const asked = this.handoff(t, agent, task);
+      const started = Date.now();
       if (background) {
         const short = asked.id.slice(0, 8);
-        this.handoffs.set(short, asked);
+        this.handoffs.set(short, { asked, connId });
+        ctx.note = 'Asked in the background';
         return text(`Waiting for the user in tab ${id} (handoff ${short}). Keep working elsewhere, and call wait with handoff="${short}" when you need the answer.`);
       }
-      return text(await this.handoffResult(t, await asked));
+      const answer = await asked;
+      ctx.note = answer.done ? `You finished in ${duration(Date.now() - started)}` : `Not finished after ${duration(Date.now() - started)}`;
+      return text(await this.handoffResult(t, answer));
     }));
 
     mcp.registerTool('navigate', {
-      description: 'Go to a URL in a tab, or back / forward / reload.',
-      inputSchema: { tab, to: z.string().min(1).max(4000).describe('A URL, search words, or back | forward | reload') },
-    }, guarded('navigate', (a) => a.to, async ({ tab: id, to }, agent) => {
+      description: 'Go to a URL in a tab, or back / forward / reload. hard=true ignores the browser cache (a fresh copy from the server): use it when a normal reload shows an old page.',
+      inputSchema: { tab, to: z.string().min(1).max(4000).describe('A URL, search words, or back | forward | reload'), hard: z.boolean().optional().describe('Bypass the browser cache') },
+    }, guarded('navigate', (a) => a.to, async ({ tab: id, to, hard }, agent) => {
       const t = await this.usableTab(id);
       const target = ['back', 'forward', 'reload'].includes(to) ? '' : this.allowedUrl(to);
       await this.approve(t, agent, `go to ${to}`);
       const history = t.wc.navigationHistory;
-      if (to === 'back') history.goBack();
-      else if (to === 'forward') history.goForward();
-      else if (to === 'reload') t.wc.reload();
-      else void t.wc.loadURL(target).catch(() => {});
-      await settled(t.wc);
+      if (target && hard) {
+        await cdp.send(t.wc, 'Network.enable').catch(() => {});
+        await cdp.send(t.wc, 'Network.setCacheDisabled', { cacheDisabled: true }).catch(() => {});
+      }
+      try {
+        if (to === 'back') history.goBack();
+        else if (to === 'forward') history.goForward();
+        else if (to === 'reload') { if (hard) t.wc.reloadIgnoringCache(); else t.wc.reload(); }
+        else void t.wc.loadURL(target).catch(() => {});
+        await settled(t.wc);
+      } finally {
+        if (target && hard) await cdp.send(t.wc, 'Network.setCacheDisabled', { cacheDisabled: false }).catch(() => {});
+      }
+      await ready(t.wc);
       await this.leaveBlocked(t);
       const check = await this.passCheck(t, agent);
-      return text(`Now: ${t.wc.getTitle()} ${t.wc.getURL()}${check}`);
+      return text(`Now: ${t.wc.getTitle()} ${t.wc.getURL()}${hard ? ' (cache bypassed)' : ''}${check}`);
     }));
 
     mcp.registerTool('screenshot', {
-      description: 'See the visible part of a tab, in CSS pixels at most 1280 wide. full=true takes the whole page (up to 8000 px tall); scale shrinks the image.',
-      inputSchema: { tab, full: z.boolean().optional(), scale: z.number().min(0.1).max(1).optional() },
+      description: 'See a tab as an image, in CSS pixels at most 1280 wide. full=true takes the whole page (up to 8000 px tall); scale shrinks the image. Set viewport { width, height, mobile, dpr } or a device name to see the page at an exact width, like 375 or 768 for a phone or tablet: the layout really is that size, and the tab is put back afterwards.',
+      inputSchema: {
+        tab, full: z.boolean().optional(), scale: z.number().min(0.1).max(1).optional(),
+        device: z.string().max(40).optional().describe('A device preset id, like iphone-15 or ipad-air'),
+        viewport: z.object({
+          width: z.number().int().min(200).max(4096).optional(),
+          height: z.number().int().min(200).max(4096).optional(),
+          mobile: z.boolean().optional(),
+          dpr: z.number().min(1).max(4).optional(),
+        }).optional().describe('An exact CSS viewport for this shot'),
+      },
       annotations: { readOnlyHint: true },
-    }, guarded('screenshot', (a) => `tab ${a.tab}`, async ({ tab: id, full, scale }) => {
+    }, guarded('screenshot', (a) => `tab ${a.tab}${a.device ? ` ${a.device}` : a.viewport?.width ? ` ${a.viewport.width}px` : ''}`, async ({ tab: id, full, scale, device, viewport }) => {
       const t = await this.usableTab(id);
-      return { content: [{ type: 'image', data: await cdp.screenshot(t.wc, { full, scale }), mimeType: 'image/jpeg' }] };
+      const preset = device ? DEVICES.find((d) => d.id === device && d.id !== 'responsive') : undefined;
+      if (device && !preset) throw new Refused(`Unknown device "${device}". Options: ${DEVICES.filter((d) => d.id !== 'responsive').map((d) => d.id).join(', ')}.`);
+      const sized = viewport ? { width: viewport.width ?? viewport.height ?? 1024, height: viewport.height ?? (viewport.width && viewport.width <= 500 ? 812 : 1024), mobile: viewport.mobile, dpr: viewport.dpr } : undefined;
+      let wanted = viewportFor(sized, /** @type {any} */ (preset));
+      // A tab already emulating a device through DevTools keeps that screen; don't replace it behind the user's back.
+      if (wanted && t.devtools && !isPlainScreen(t.screen)) {
+        wanted = null;
+      }
+      if ((viewport || device) && !wanted) {
+        return fail(device && t.devtools ? 'This tab is using a DevTools screen mode; close it or the screenshot will keep that screen.' : 'Give a viewport width and height between 200 and 4096.');
+      }
+      // A hidden window draws no frames: show it transparent for this capture, then hide it again.
+      const restoreWindow = this.tabs.beginCapture();
+      let shot;
+      try {
+        shot = await cdp.screenshotAt(t.wc, { viewport: wanted, full: Boolean(full), scale: scale ?? 1 });
+      } finally {
+        restoreWindow();
+      }
+      const view = shot.viewport;
+      const note = `Screenshot ${shot.outWidth}×${shot.outHeight} px (CSS ${shot.width}×${shot.height}${view ? `, viewport ${view.width}×${view.height} at ${view.dpr}x${view.mobile ? ', mobile, touch' : ''}` : ''}).`;
+      return { content: [{ type: 'image', data: shot.data, mimeType: 'image/jpeg' }, { type: 'text', text: note }] };
     }));
 
     mcp.registerTool('console', {
@@ -1180,6 +1312,8 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
         if (!method) throw new Refused('cdp needs a method, like DOM.getDocument.');
         const why = cdpRefusal(method, params ?? {}, { userTab });
         if (why) throw new Refused(why);
+        // Raw navigation goes through the same site and metadata rules as navigate.
+        if (method === 'Page.navigate') this.allowedUrl(String(params?.url ?? ''));
         return cap(await send(method, params ?? {}));
       }
       if (action === 'inspect') {
@@ -1287,15 +1421,15 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('shields', {
-      description: 'Turn ad and tracker blocking on or off for a site, or see the blocked count for a tab.',
+      description: 'See the blocked count for a tab, or turn ad and tracker blocking back on for its site. Only the user turns it off.',
       inputSchema: { tab, enabled: z.boolean().optional() },
     }, guarded('shields', (a) => `tab ${a.tab}${a.enabled === undefined ? '' : a.enabled ? ' on' : ' off'}`, async ({ tab: id, enabled }) => {
+      if (enabled === false) throw new Refused('Only the user can turn Shields off: the shield in the toolbar.');
       const t = await this.usableTab(id);
       const state = this.shields.stateFor(t.id, t.wc.getURL());
-      if (enabled !== undefined && state.host) {
+      if (enabled && state.host) {
         const off = new Set(this.store.settings.shieldsOff);
-        if (enabled) off.delete(state.host);
-        else off.add(state.host);
+        off.delete(state.host);
         this.store.update({ shieldsOff: [...off] });
         t.wc.reload();
       }
@@ -1349,12 +1483,12 @@ ${formatRead(await readPage(opened.wc), max_chars)}`);
     }));
 
     mcp.registerTool('settings', {
-      description: 'Read Keiroid settings, or change them with full control (theme, accent, background, searchEngine, shieldsLevel, toolbar, startup, …). Agent permissions, ports and API keys can\'t be changed this way.',
+      description: 'Read Keiroid settings, or change them with full control (theme, accent, background, searchEngine, toolbar, startup, …). Only the user changes protection, passwords, updates, notifications, AI and agent permissions.',
       inputSchema: { set: z.record(z.string(), z.unknown()).optional() },
     }, guarded('settings', (/** @type {any} */ a) => (a.set ? Object.keys(a.set).join(', ') : 'get'), async (/** @type {any} */ { set }) => {
       if (!set) return json(this.store.settings);
       needFull();
-      const locked = Object.keys(set).filter((k) => LOCKED_SETTINGS.has(k));
+      const locked = Object.keys(set).filter((k) => !AGENT_SETTINGS.has(k) && k in this.store.settings);
       if (locked.length) throw new Refused(`These can only be changed by the user: ${locked.join(', ')}`);
       const before = this.store.settings;
       const after = /** @type {Record<string, unknown>} */ (control.setSettings(set));

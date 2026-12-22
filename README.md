@@ -8,11 +8,11 @@
 
 **[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Project page](https://kumarroushan9234.github.io/Keiroid/)** · **[Your data](https://kumarroushan9234.github.io/Keiroid/docs.html#data)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)** · by [<img src="src/ui/assets/logo.svg" alt="" width="14" height="14"> KeiroLabs](https://keirolabs.cloud)
 
-[![Keiroid on Amazon.in with delivery set to Bengaluru. Click to play the 50 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
+[![Keiroid on Amazon.in with delivery set to Bengaluru. Click to play the 45 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
 
 *Recorded in the real browser, live on Amazon.in with delivery set to Bengaluru. Click to watch.*
 
-**[The 87 second tour](docs/demo/tour.mp4)**: shields, opening files, view source, connecting coding apps, and an agent working in its own tab while yours stay put.
+**[The 89 second tour](docs/demo/tour.mp4)**: shields, opening files, view source, connecting coding apps, and an agent working in its own tab while yours stay put.
 
 Keiroid is an open source Chromium browser that AI tools can drive. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can open pages, read them, click, type and take screenshots, with the window on screen or with no window at all. It blocks ads and trackers, never types your passwords, and hands anything only a person should do back to you.
 
@@ -54,7 +54,7 @@ The scripts download the latest [release](https://github.com/KumarRoushan9234/Ke
 | Linux 64-bit, no AppImage | `Keiroid-<version>-linux-x64.tar.gz` | Unpack it and run the Keiroid program inside | Built, untested |
 | Linux on ARM (Raspberry Pi and similar), 32-bit anything | none | | Not built |
 
-The limits come from Electron, the runtime Keiroid is built on: Windows 10 and up, macOS 13 and up, and Linux distros that are still supported by both Chromium and their maker. There are no `.deb` or `.rpm` packages yet, so on Debian, Ubuntu, Fedora and friends use the AppImage.
+The limits are Chromium's: Windows 10 and up, macOS 13 and up, and Linux distros that are still supported by both Chromium and their maker. There are no `.deb` or `.rpm` packages yet, so on Debian, Ubuntu, Fedora and friends use the AppImage.
 
 From source:
 
@@ -65,7 +65,7 @@ npm install
 npm start
 ```
 
-Uninstalling asks whether to delete your data (history, bookmarks, saved passwords, settings, sign-ins) or keep it for a later install. Updates never ask and never delete anything. To start clean without uninstalling, use Settings, Your data, Delete all my data: it removes every profile on this computer and restarts Keiroid empty.
+Uninstalling asks whether to delete your data (history, bookmarks, saved passwords, settings, sign-ins) or keep it for a later install, and takes Keiroid out of the coding apps you connected it to. Updates never ask and never delete anything. To start clean without uninstalling, use Settings, Your data, Delete all my data: it removes every profile on this computer and restarts Keiroid empty.
 
 ## Use it from Claude Code
 
@@ -336,7 +336,7 @@ Settings, Search: Private (Keiro), Popular, and every engine in a list you can f
 - **Keiro** (KeiroLabs): without a key, a few searches a day with no key. With a key from [platform.keirolabs.cloud](https://platform.keirolabs.cloud) you choose **Search** (better quality) or **Lite** (cheaper), plus Keiro Deep. The key and billing live on the platform; Keiroid stores the key encrypted.
 - **The rest:** Google, Bing, DuckDuckGo, Brave Search, Startpage, Kagi, Ecosia, Qwant and more, then code and reference sources: GitHub, Stack Overflow, MDN, npm, PyPI, crates.io, NuGet, Maven, Hacker News, Wikipedia, arXiv and others. Add your own (`https://...?q=%s`).
 
-Each has a keyword: type `gh electron` or `so rust lifetimes` to use another engine once, or a keyword and Tab. Type `@` to pick from a list. The address bar suggests pages from your bookmarks and history; nothing you type leaves the browser for suggestions.
+Each has a keyword: type `gh chromium` or `so rust lifetimes` to use another engine once, or a keyword and Tab. Type `@` to pick from a list. The address bar suggests pages from your bookmarks and history; nothing you type leaves the browser for suggestions.
 
 ## Google account
 
@@ -373,11 +373,11 @@ Messages stack in the bottom-right corner above the page, pause while you hover,
 
 ## Look
 
-Light, dark or follow the system; an accent colour; text size, font and corner roundness; and new tab backgrounds (Glow, Mist, Dots, Grid, your own gradient or picture). The new tab holds your shortcuts and widgets (Today, Clock, Calendar, Countdown, Notes, Tasks, Bookmarks, Recent, System, Working now), placed where you want them in Settings, Home. Instrument Serif is bundled (OFL). Icons are Phosphor (MIT); `node scripts/icons.mjs` regenerates `src/ui/icons.js`. Motion follows your system's reduce-motion setting.
+Light, dark or follow the system; an accent colour; text size, font and corner roundness; and new tab backgrounds (Glow, Mist, Dots, Grid, your own gradient or picture). The new tab holds your search box, shortcuts and widgets (Today, Clock, Calendar, Countdown, Notes, Tasks, Bookmarks, Recent, System, Working now), placed where you want them in Settings, Home. Bricolage Grotesque, Instrument Sans and JetBrains Mono are bundled (OFL). Icons are Phosphor (MIT); `node scripts/icons.mjs` regenerates `src/ui/icons.js`. Motion follows your system's reduce-motion setting.
 
 ## Memory and disk
 
-Memory saver (Settings, General, on by default) keeps tabs on the same site in one process, drops the spare page process and keeps audio in the main process; restart to apply. The usage panel shows private memory per process, the number Task Manager shows by default. An empty window uses about 300 MB; each extra site adds roughly 60 to 150 MB. The disk cache is capped at 128 MB. The installer is large because Electron ships its own copy of Chromium.
+Memory saver (Settings, General, on by default) keeps tabs on the same site in one process, drops the spare page process and keeps audio in the main process; restart to apply. The usage panel shows private memory per process, the number Task Manager shows by default. An empty window uses about 300 MB; each extra site adds roughly 60 to 150 MB. The disk cache is capped at 128 MB. The installer is large because it carries its own copy of Chromium.
 
 ## Your data
 

@@ -2,18 +2,18 @@
 
 The code in this repository is open source under the Apache License 2.0. You can use it, change it and ship it.
 
-The names **Keiro** and **KeiroLabs** and the Keiro logo are trademarks of KeiroLabs. The licence does not cover them
+The names **Keiroid** and **KeiroLabs** and the Keiroid logo are trademarks of KeiroLabs. The licence does not cover them
 (Apache-2.0, section 6). This is the same model Firefox, Rust and many other open source projects use.
 
 ## You may
-- Build and use Keiro from this repository, unchanged or with your own local changes.
-- Redistribute unmodified builds under the Keiro name.
-- Say your project is "based on Keiro" or "a fork of Keiro".
+- Build and use Keiroid from this repository, unchanged or with your own local changes.
+- Redistribute unmodified builds under the Keiroid name.
+- Say your project is "based on Keiroid" or "a fork of Keiroid".
 - Use the name to refer to this project in articles, reviews and talks.
 
 ## You may not, without written permission from KeiroLabs
-- Ship a modified browser under the name Keiro or KeiroLabs, or with the Keiro logo.
-- Use a name or logo that could be confused with Keiro or KeiroLabs.
+- Ship a modified browser under the name Keiroid or KeiroLabs, or with the Keiroid logo.
+- Use a name or logo that could be confused with Keiroid or KeiroLabs.
 - Suggest that KeiroLabs made, endorses or supports your version.
 
 ## Forking

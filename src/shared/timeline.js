@@ -12,6 +12,10 @@
  * @property {number} [ms]     How long the call took.
  * @property {number} [tab]
  * @property {string} [site]
+ * @property {string} [target]  The control it acted on, as the page names it (never what was typed).
+ * @property {string} [note]  Why it failed or was refused, or how a handoff ended.
+ * @property {string} [url]
+ * @property {string} [title]
  * @property {boolean} [shot]  A screenshot after the action is kept (in memory only).
  */
 
@@ -53,6 +57,36 @@ export function sessions(log, gap = SESSION_GAP_MS) {
   return all.sort((a, b) => b.end - a.end);
 }
 
+/** What each tool did, in words, and its icon (names from ui/icons.js). @type {Record<string, [string, string]>} */
+const VERBS = {
+  open: ['Opened', 'plus'], navigate: ['Went to', 'forward'], read: ['Read the page', 'book'], click: ['Clicked', 'pick'], type: ['Typed into', 'keyboard'],
+  choose: ['Chose', 'check'], press: ['Pressed', 'keyboard'], hover: ['Pointed at', 'pick'], drag: ['Dragged', 'pick'], scroll: ['Scrolled', 'down'],
+  screenshot: ['Took a screenshot', 'image'], wait: ['Waited for', 'history'], handoff: ['Asked you to', 'hand'], dialog: ['Answered a dialog', 'window'],
+  upload: ['Uploaded', 'import'], pdf: ['Saved as PDF', 'print'], save: ['Bookmarked', 'bookmark'], close: ['Closed the tab', 'x'], tabs: ['Listed tabs', 'tabs'],
+  search: ['Searched', 'search'], crawl: ['Read', 'globe'], extract: ['Extracted', 'globe'], run_js: ['Ran JavaScript', 'code'], console: ['Read the console', 'terminal'],
+  network: ['Read network requests', 'wifi'], har: ['Exported network log', 'wifi'], devtools: ['Used DevTools', 'code'], shields: ['Shields', 'shield'],
+  settings: ['Settings', 'settings'], newtab: ['Changed the new tab', 'palette'], history: ['Searched history', 'history'], downloads: ['Listed downloads', 'download'],
+  usage: ['Checked usage', 'activity'], browser: ['Browser', 'window'],
+};
+/** Tools whose detail only repeats which tab they ran in. */
+const TAB_ONLY = /^tab \S+$/;
+
+/** One action in words: what it did, to what, and an icon. @param {Pick<LogEntry, 'tool' | 'detail' | 'target'>} e */
+export function describeAction(e) {
+  const [verb, icon] = VERBS[e.tool] ?? [e.tool, 'agent'];
+  // Refs like e12 mean nothing later: the control's own name does.
+  const object = e.target ? `“${e.target}”${e.tool === 'choose' ? `: ${e.detail.replace(/^\S+ /, '')}` : ''}` : TAB_ONLY.test(e.detail) ? '' : e.detail;
+  return { verb, object, icon };
+}
+
+/** A duration, short: "640 ms", "2.3 s", "3 min 5 s". @param {number} ms */
+export function duration(ms) {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+}
+
 /** @param {number} at */
 const stamp = (at) => new Date(at).toISOString().replace('T', ' ').slice(0, 19);
 
@@ -66,9 +100,10 @@ export function timelineMarkdown(log, appName) {
     const extra = [s.denied ? `${s.denied} denied` : '', s.errors ? `${s.errors} failed` : ''].filter(Boolean).join(', ');
     lines.push(`## ${inline(s.agent)}: ${stamp(s.start)} to ${stamp(s.end)} UTC`, '',
       `${s.entries.length} action${s.entries.length === 1 ? '' : 's'}${extra ? ` (${extra})` : ''}`, '',
-      '| Time | Action | Detail | Site | Result | ms |', '| --- | --- | --- | --- | --- | --- |');
+      '| Time | Action | On | Page | Result | Why | ms |', '| --- | --- | --- | --- | --- | --- | --- |');
     for (const e of s.entries) {
-      lines.push(`| ${stamp(e.at).slice(11)} | ${inline(e.tool)} | ${inline(e.detail)} | ${inline(e.site ?? '')} | ${e.result} | ${e.ms ?? ''} |`);
+      const { verb, object } = describeAction(e);
+      lines.push(`| ${stamp(e.at).slice(11)} | ${inline(verb)} | ${inline(object)} | ${inline(e.url ?? e.site ?? '')} | ${e.result} | ${inline(e.note ?? '')} | ${e.ms ?? ''} |`);
     }
     lines.push('');
   }
@@ -85,7 +120,7 @@ export function cleanLog(data, limit) {
   const out = [];
   for (const e of data.slice(-limit)) {
     if (!e || typeof e !== 'object') continue;
-    const { id, at, agent, tool, detail, result, ms, tab, site } = /** @type {Record<string, unknown>} */ (e);
+    const { id, at, agent, tool, detail, result, ms, tab, site, target, note, url, title } = /** @type {Record<string, unknown>} */ (e);
     if (!Number.isInteger(id) || !Number.isFinite(at) || typeof agent !== 'string' || typeof tool !== 'string' || typeof detail !== 'string') continue;
     if (result !== 'ok' && result !== 'denied' && result !== 'error') continue;
     out.push({
@@ -93,7 +128,16 @@ export function cleanLog(data, limit) {
       ...(Number.isFinite(ms) ? { ms: /** @type {number} */ (ms) } : {}),
       ...(Number.isInteger(tab) ? { tab: /** @type {number} */ (tab) } : {}),
       ...(typeof site === 'string' ? { site: site.slice(0, 260) } : {}),
+      ...(typeof target === 'string' ? { target: target.slice(0, 120) } : {}),
+      ...(typeof note === 'string' ? { note: note.slice(0, 300) } : {}),
+      ...(typeof url === 'string' ? { url: url.slice(0, 2000) } : {}),
+      ...(typeof title === 'string' ? { title: title.slice(0, 200) } : {}),
     });
   }
   return out;
 }
+
+/** Part of the history: one agent's, a stretch of time, or (nothing given) all of it. @typedef {{ agent?: string, from?: number, to?: number }} Which */
+
+/** @param {{ agent: string, at: number }} e @param {Which} which */
+export const matches = (e, { agent, from = 0, to = Infinity }) => (!agent || e.agent === agent) && e.at >= from && e.at <= to;

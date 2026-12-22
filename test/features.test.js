@@ -79,6 +79,16 @@ test('new tab: every engine is offered, and the form may redirect to engines on 
   assert.doesNotMatch(html, /<script/);
 });
 
+test('reader: linked pictures leave nothing behind, and addresses may contain brackets', () => {
+  assert.equal(markdownToHtml('[](https://en.wikipedia.org/wiki/File:UB_City_towers,_Bangalore\\(2025\\).jpg)'), '');
+  assert.equal(markdownToHtml('[![](https://a.com/i.png)](https://a.com/p)'), '');
+  assert.match(markdownToHtml('[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) is'), /<a href="https:\/\/en.wikipedia.org\/wiki\/Rust_\(programming_language\)">Rust<\/a> is/);
+  assert.equal(markdownToHtml('in 1947.[\\[40\\]](#cite_note-Raj-42) Then'), '<p>in 1947.[40] Then</p>');
+  assert.equal(markdownToHtml('[\n\nWikimedia\n\n](#/map/0 "Show in full screen")'), '<p>Wikimedia</p>');
+  assert.equal(markdownToHtml('a \\*b\\* \\<i> snake\\_case'), '<p>a *b* \\&lt;i&gt; snake_case</p>');
+  assert.match(markdownToHtml('[Rust](https://a.org/Rust_\\(lang\\))'), /href="https:\/\/a.org\/Rust_\(lang\)"/);
+});
+
 test('task manager: memory and CPU add up, page processes are named by their tabs', async () => {
   const { summarize, formatMemory } = await import('../src/shared/stats.js');
   const s = summarize([

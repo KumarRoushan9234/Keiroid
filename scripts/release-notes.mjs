@@ -3,6 +3,7 @@
 // so it came out as one link. CI runs this file: node scripts/release-notes.mjs <previous tag> <version> [last ref, default HEAD]
 
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const REPO = 'KumarRoushan9234/Keiroid';
@@ -69,9 +70,11 @@ export function releaseNotes({ subjects, version, previous }) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [previous, version, last = 'HEAD'] = process.argv.slice(2);
-  if (!version) { console.error('usage: node scripts/release-notes.mjs <previous tag or ""> <version> [last ref]'); process.exit(2); }
+  const [previous, version, last = 'HEAD', out] = process.argv.slice(2);
+  if (!version) { console.error('usage: node scripts/release-notes.mjs <previous tag or ""> <version> [last ref] [output file]'); process.exit(2); }
   const range = previous ? `${previous}..${last}` : last;
   const log = execFileSync('git', ['log', '--no-merges', '--format=%s', range], { encoding: 'utf8' });
-  process.stdout.write(releaseNotes({ subjects: log.split('\n').filter(Boolean), version, previous: previous || undefined }));
+  const text = releaseNotes({ subjects: log.split('\n').filter(Boolean), version, previous: previous || undefined });
+  if (out) writeFileSync(out, text);
+  else process.stdout.write(text);
 }

@@ -95,6 +95,6 @@ export function loadSession(file) {
 /** Write atomically (temp file, then rename) so a crash mid-write never leaves half a file. @param {string} file @param {unknown} session */
 export function saveSession(file, session) {
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cleanSession(session)));
+  fs.writeFileSync(tmp, JSON.stringify(cleanSession(session)), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }

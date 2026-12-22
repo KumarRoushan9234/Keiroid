@@ -13,9 +13,14 @@ import * as cdp from './cdp.js';
 
 /**
  * Agent tabs are drawn (under the active tab) while an agent works in them, so input and screenshots work, and for
- * this long after. Then they stop drawing, which frees graphics memory; the next tool call draws them again.
+ * this long after. Then they stop drawing, which frees graphics memory and CPU; the next tool call draws them again.
  */
-export const AGENT_PAINT_MS = 60_000;
+export const AGENT_PAINT_MS = 10_000;
+/**
+ * In background mode (the window is invisible) an agent tab kept drawn still makes Chromium composite frames, about a
+ * full core of CPU for a static page. There they stop drawing a moment after the last tool call, and wake on the next.
+ */
+export const AGENT_PAINT_BACKGROUND_MS = 1_500;
 
 /** A request that went wrong. Requests shields blocked on purpose don't count. @param {{ status: number, error: string }} n */
 export const isFailed = (n) => (n.error ? n.error !== 'net::ERR_BLOCKED_BY_CLIENT' && n.error !== 'net::ERR_ABORTED' : n.status >= 400);
@@ -49,6 +54,8 @@ export class Tab {
     this.internal = false;
     /** Which agent opened this tab (agent tabs only). */
     this.agent = agent;
+    /** The MCP connection that owns this agent tab: another agent can't list or use it. */
+    this.agentId = '';
     /** The tab whose link or window.open made this one (a sign-in popup), so the agent can be told. @type {number | null} */
     this.opener = null;
     /** The agent has been told about this popup. */
@@ -127,6 +134,12 @@ export class Tabs extends EventEmitter {
     this.pageMenu = () => [];
     /** Draws a menu (main sets this to Keiroid's own menus). @type {(items: MenuItem[], at: { x: number, y: number }, options?: { returnTo?: Electron.WebContents }) => void} */
     this.showMenu = () => {};
+    /** The window is running without a screen (tray/headless): agent tabs stop painting sooner. */
+    this.backgroundMode = false;
+    /** @type {NodeJS.Timeout | undefined} */
+    this.paintTimer = undefined;
+    /** Screenshots in hidden-window mode that have briefly shown the window to draw a frame. */
+    this.captureDepth = 0;
     /** Whether a popup from this (user) tab should become a tab: set by main while an agent with full control is connected. @type {(tab: Tab) => boolean} */
     this.popupAsTab = () => false;
     /** Opens DevTools docked beside the page (main sets this). @type {(tab: Tab, at?: { x: number, y: number }) => void} */
@@ -154,9 +167,9 @@ export class Tabs extends EventEmitter {
 
   /**
    * @param {string} url
-   * @param {{ owner?: Owner, agent?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string }} [options]  internal: open the Settings page at this #section.
+   * @param {{ owner?: Owner, agent?: string, agentId?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string }} [options]  internal: open the Settings page at this #section. agentId: the MCP connection that owns an agent tab.
    */
-  create(url = NEW_TAB, { owner = 'user', agent = '', activate = true, restore, incognito = false, internal } = {}) {
+  create(url = NEW_TAB, { owner = 'user', agent = '', agentId = '', activate = true, restore, incognito = false, internal } = {}) {
     const isPrivate = owner === 'user' && incognito;
     if (internal !== undefined && !this.internalPage) throw new Error('No settings page');
     const view = new WebContentsView({
@@ -167,12 +180,15 @@ export class Tabs extends EventEmitter {
         contextIsolation: true,
         nodeIntegration: false,
         // Agent tabs keep running at full speed in the background.
-        backgroundThrottling: owner !== 'agent',
+        backgroundThrottling: true,
+        // Agent tabs don't start media by themselves: they cost decoders and memory for nothing an agent asked for.
+        autoplayPolicy: owner === 'agent' ? 'document-user-activation-required' : 'no-user-gesture-required',
         // Spellcheck downloads dictionaries from Google and keeps them in memory.
         spellcheck: false,
       },
     });
     const tab = new Tab(view, owner, agent, isPrivate);
+    tab.agentId = agentId;
     tab.internal = internal !== undefined;
     this.all.set(tab.id, tab);
     // Agent tabs stay "visible" underneath the active tab: hidden pages get no input and no paint, so agents
@@ -273,7 +289,7 @@ export class Tabs extends EventEmitter {
         return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, backgroundColor: this.popupBackground() } };
       }
       if (/^(https?|keiroid):/.test(url)) {
-        const child = this.create(url, { owner: tab.owner, agent: tab.agent, incognito: tab.private, activate: tab.owner === 'user' && disposition !== 'background-tab' });
+        const child = this.create(url, { ...this.lineage(tab), activate: tab.owner === 'user' && disposition !== 'background-tab' });
         child.opener = tab.id;
       }
       return { action: 'deny' };
@@ -349,7 +365,7 @@ export class Tabs extends EventEmitter {
     const user = tab.owner === 'user';
     if (params.linkURL) {
       items.push(
-        { label: 'Open link in new tab', icon: 'plus', click: () => this.create(params.linkURL, { owner: tab.owner, agent: tab.agent, incognito: tab.private, activate: false }) },
+        { label: 'Open link in new tab', icon: 'plus', click: () => this.create(params.linkURL, { ...this.lineage(tab), activate: false }) },
         ...(user && !tab.private ? [{ label: 'Open link in private tab', icon: 'mask', click: () => this.create(params.linkURL, { incognito: true }) }] : []),
         { label: 'Copy link', icon: 'copy', click: () => clipboard.writeText(params.linkURL) },
         ...(user && web(params.linkURL) ? [{ label: 'Save link as…', icon: 'download', click: () => tab.wc.downloadURL(params.linkURL) }] : []),
@@ -358,7 +374,7 @@ export class Tabs extends EventEmitter {
     }
     if (params.mediaType === 'image' && params.srcURL) {
       items.push(
-        { label: 'Open image in new tab', icon: 'external', enabled: web(params.srcURL), click: () => this.create(params.srcURL, { owner: tab.owner, agent: tab.agent, incognito: tab.private, activate: false }) },
+        { label: 'Open image in new tab', icon: 'external', enabled: web(params.srcURL), click: () => this.create(params.srcURL, { ...this.lineage(tab), activate: false }) },
         ...(user ? [{ label: 'Save image as…', icon: 'download', click: () => tab.wc.downloadURL(params.srcURL) }] : []),
         { label: 'Copy image', icon: 'copy', click: () => tab.wc.copyImageAt(params.x, params.y) },
         { label: 'Copy image address', click: () => clipboard.writeText(params.srcURL) },
@@ -397,7 +413,7 @@ export class Tabs extends EventEmitter {
     }
     else if (selection) {
       const short = selection.length > 28 ? `${selection.slice(0, 28)}…` : selection;
-      items.push(copy, { label: `Search for “${short}”`, icon: 'search', click: () => this.create(searchFor(selection.slice(0, 1000), this.searchOptions()), { owner: tab.owner, agent: tab.agent, incognito: tab.private }) });
+      items.push(copy, { label: `Search for “${short}”`, icon: 'search', click: () => this.create(searchFor(selection.slice(0, 1000), this.searchOptions()), { ...this.lineage(tab) }) });
     } else if (!params.linkURL && params.mediaType === 'none') {
       items.push(
         { label: 'Back', icon: 'back', accelerator: 'Alt+Left', enabled: tab.wc.navigationHistory.canGoBack(), click: () => tab.wc.navigationHistory.goBack() },
@@ -474,6 +490,61 @@ export class Tabs extends EventEmitter {
     }
     this.win.contentView.removeChildView(tab.view);
     this.win.contentView.addChildView(tab.view, this.belowActive());
+    this.schedulePaintIdle();
+  }
+
+  /** How long an unused agent tab stays drawn in the current mode. @returns {number} */
+  paintKeepMs() {
+    return this.backgroundMode ? AGENT_PAINT_BACKGROUND_MS : AGENT_PAINT_MS;
+  }
+
+  /**
+   * For a screenshot while the window is hidden: a hidden window draws no frames, so show it transparent and off the
+   * taskbar for the capture (nothing visible, no focus change), then hide it again. Returns a function that puts it
+   * back. Not needed when the window is visible already.
+   * @returns {() => void}
+   */
+  beginCapture() {
+    const win = this.win;
+    if (!this.backgroundMode || win.isDestroyed()) return () => {};
+    this.captureDepth++;
+    if (!win.isVisible()) {
+      win.setOpacity(0);
+      win.setSkipTaskbar(true);
+      win.setIgnoreMouseEvents(true);
+      win.showInactive();
+    }
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.captureDepth = Math.max(0, this.captureDepth - 1);
+      // Hide again only if the user hasn't brought the window back in the meantime, and no other capture is running.
+      if (this.captureDepth === 0 && this.backgroundMode && !win.isDestroyed() && win.isVisible()) win.hide();
+    };
+  }
+
+  /**
+   * Hide agent views once their paint window runs out, without waiting for the 30 s maintenance tick: a kept-drawn
+   * agent tab is continuously composited, which costs CPU and GPU memory. The next tool call raises it again.
+   * @param {number} [delay]
+   */
+  schedulePaintIdle(delay) {
+    clearTimeout(this.paintTimer);
+    if (this.win.isDestroyed()) return;
+    const keep = this.paintKeepMs();
+    const now = Date.now();
+    const waiting = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping && t.id !== this.activeId && t.view.getVisible());
+    if (!waiting.length) return;
+    // Wait until the earliest deadline, or the given delay when one is passed.
+    const until = waiting.reduce((soonest, t) => Math.min(soonest, t.lastUsed + keep), Infinity);
+    const ms = Math.max(20, Math.min(delay ?? Infinity, until - now + 20));
+    this.paintTimer = setTimeout(() => {
+      this.paintTimer = undefined;
+      if (this.win.isDestroyed()) return;
+      this.layout(false);
+      this.schedulePaintIdle();
+    }, Math.min(ms, 60_000));
   }
 
   /** @param {number} id */
@@ -518,22 +589,31 @@ export class Tabs extends EventEmitter {
    */
   sleepIdle(idleMs) {
     const now = Date.now();
-    const awake = [...this.all.values()].filter((t) => !t.sleeping);
     const idle = (/** @type {Tab} */ tab) => {
       const wc = tab.wc;
       return tab.id !== this.activeId && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
     };
-    // Tabs on one site can share a page process (Memory saver). Stopping it stops all of them, so a process sleeps
-    // only when every tab in it is idle; then they all sleep together.
+    this.sleepTabs([...this.all.values()].filter((t) => !t.sleeping && idle(t)));
+  }
+
+  /**
+   * Put these tabs to sleep, grouping by renderer process: a process is stopped only when every tab in it is among
+   * the candidates (shutting it down would take the other tabs too), and then they sleep together.
+   * @param {Tab[]} candidates
+   * @returns {boolean} Whether any tab was put to sleep.
+   */
+  sleepTabs(candidates) {
+    const wanted = new Set(candidates.map((t) => t.id));
     /** @type {Map<number, Tab[]>} */
     const byProcess = new Map();
-    for (const tab of awake) {
+    for (const tab of this.all.values()) {
+      if (tab.sleeping) continue;
       const pid = tab.wc.getOSProcessId();
       if (pid) byProcess.set(pid, [...(byProcess.get(pid) ?? []), tab]);
     }
     let slept = false;
     for (const group of byProcess.values()) {
-      if (!group.every(idle)) continue;
+      if (!group.every((t) => wanted.has(t.id))) continue;
       for (const tab of group) {
         tab.sleeping = true;
         if (tab.wc.debugger.isAttached()) tab.wc.debugger.detach();
@@ -542,6 +622,22 @@ export class Tabs extends EventEmitter {
       slept = true;
     }
     if (slept) this.changed();
+    return slept;
+  }
+
+  /**
+   * Keep at most `limit` awake agent tabs: the least recently used ones sleep first, so a long task can't pile up
+   * unbounded renderers. The active and audible tabs are left alone.
+   * @param {number} limit
+   */
+  capAgentTabs(limit) {
+    const awake = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping);
+    if (awake.length < limit) return;
+    const candidates = awake
+      .filter((t) => t.id !== this.activeId && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    const excess = awake.length - limit + 1;
+    if (excess > 0) this.sleepTabs(candidates.slice(0, excess));
   }
 
   /** Reload a sleeping tab in a fresh process; resolves when it has loaded. @param {Tab} tab */
@@ -610,9 +706,14 @@ export class Tabs extends EventEmitter {
     this.changed();
   }
 
+  /** What a tab opened from another one inherits: whose it is, and which agent connection may use it. @param {Tab} tab */
+  lineage(tab) {
+    return { owner: tab.owner, agent: tab.agent, agentId: tab.agentId, incognito: tab.private };
+  }
+
   /** @param {Tab} tab */
   duplicate(tab) {
-    return this.create(undefined, { restore: { ...this.historyOf(tab), pinned: false }, owner: tab.owner, agent: tab.agent, incognito: tab.private });
+    return this.create(undefined, { restore: { ...this.historyOf(tab), pinned: false }, ...this.lineage(tab) });
   }
 
   /** A tab's history to save: what it would restore, or its back/forward list. @param {Tab} tab @returns {import('./session.js').TabState} */
@@ -776,7 +877,8 @@ export class Tabs extends EventEmitter {
         if (size && Math.abs(scale - tab.screenScale) > 0.001) void this.applyScreen(tab);
       } else tab.view.setBounds(page);
       const onScreen = tab === active || (shown && this.inSplit(tab));
-      tab.view.setVisible(onScreen || (tab.owner === 'agent' && !tab.sleeping && Date.now() - tab.lastUsed < AGENT_PAINT_MS));
+      const vis = onScreen || (tab.owner === 'agent' && !tab.sleeping && Date.now() - tab.lastUsed < this.paintKeepMs());
+      tab.view.setVisible(vis);
       if (tab.devtools) {
         if (tools) tab.devtools.setBounds(tools);
         tab.devtools.setVisible(onScreen && Boolean(tools) && (this.fullscreenId === null || tab.id !== this.fullscreenId));

@@ -8,6 +8,13 @@
 ;   Software\Clients\StartMenuInternet\Keiroid    the browser entry and the links and files it can open
 ;   Software\RegisteredApplications               points Windows at that entry
 
+!macro repointOldPin NAME
+  ${if} ${FileExists} "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${NAME}.lnk"
+    CreateShortCut "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
+    WinShell::SetLnkAUMI "$APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\${NAME}.lnk" "${APP_ID}"
+  ${endIf}
+!macroend
+
 !macro customInstall
   WriteRegStr SHCTX "Software\Classes\KeiroURL" "" "Keiroid URL"
   WriteRegStr SHCTX "Software\Classes\KeiroURL" "URL Protocol" ""
@@ -32,13 +39,36 @@
   WriteRegStr SHCTX "Software\Clients\StartMenuInternet\Keiroid\Capabilities\FileAssociations" ".svg" "KeiroHTML"
   WriteRegStr SHCTX "Software\Clients\StartMenuInternet\Keiroid\Capabilities\FileAssociations" ".pdf" "KeiroHTML"
   WriteRegStr SHCTX "Software\RegisteredApplications" "Keiroid" "Software\Clients\StartMenuInternet\Keiroid\Capabilities"
+
+  ; Shortcuts from before the rename. They carry the same app id, so Windows shows a running Keiroid under them, with a blank
+  ; icon once the old program is gone. A taskbar pin is pointed here, keeping its file name (a rename shows only after Explorer restarts); the rest go.
+  !insertmacro repointOldPin "Keiro"
+  !insertmacro repointOldPin "Wayline"
+  Delete "$SMPROGRAMS\Keiro.lnk"
+  Delete "$SMPROGRAMS\Wayline.lnk"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 !macro customUnInstall
+  ; A real uninstall, not an update replacing the files (updates pass --updated).
+  ${ifNot} ${isUpdated}
+    ; Take Keiroid out of the coding apps it was connected to while its files are still here. At most 40 seconds, and
+    ; whatever happens the uninstall goes on.
+    DetailPrint "Disconnecting coding apps"
+    System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t "1")'
+    nsExec::Exec /TIMEOUT=40000 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "$INSTDIR\resources\app.asar\src\main\uninstall.js"'
+    Pop $0
+    System::Call 'Kernel32::SetEnvironmentVariable(t "ELECTRON_RUN_AS_NODE", t n)'
+    ; Downloaded updates.
+    RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+  ${endIf}
+
   DeleteRegValue SHCTX "Software\RegisteredApplications" "Keiroid"
   DeleteRegKey SHCTX "Software\Clients\StartMenuInternet\Keiroid"
   DeleteRegKey SHCTX "Software\Classes\KeiroURL"
   DeleteRegKey SHCTX "Software\Classes\KeiroHTML"
+  ; The notification click handler (TOAST_ID in src/main/main.js).
+  DeleteRegKey HKCU "Software\Classes\CLSID\{6F0D7C52-3B0E-4C57-9E53-2A6B1C1F8E41}"
 
   ; Ask whether to keep the person's data (history, bookmarks, saved passwords, settings, sign-ins, profiles). Never during an
   ; update, which reinstalls over it, and a silent uninstall keeps it. The default button is No.

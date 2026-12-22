@@ -4,8 +4,8 @@ import { fileUrlOf, launchTarget, toUrl, typedPath } from '../src/shared/address
 
 test('open file: a Windows path typed in the address bar opens the file, not a search', () => {
   assert.equal(
-    toUrl('C:/Users/roush/OneDrive/Desktop/KEIRO_Main(working)/keiro-geo-blogs/sites/v2/gallery.html'),
-    'file:///C:/Users/roush/OneDrive/Desktop/KEIRO_Main(working)/keiro-geo-blogs/sites/v2/gallery.html',
+    toUrl('C:/Users/Sam/OneDrive/Desktop/Work(new)/my-site/v2/gallery.html'),
+    'file:///C:/Users/Sam/OneDrive/Desktop/Work(new)/my-site/v2/gallery.html',
   );
   assert.equal(toUrl('C:\\Users\\Sam Lee\\my notes.pdf'), 'file:///C:/Users/Sam%20Lee/my%20notes.pdf');
 });

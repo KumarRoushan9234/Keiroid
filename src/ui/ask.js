@@ -130,7 +130,11 @@ export function askPanel(notify) {
   } }, 'This page');
   const mic = iconButton('mic', 'Speak (Windows voice typing)', () => { input.focus(); call('ai:voice'); });
   parts = { list, agent, history, go, chatButton };
-  call('ai:state').then((state) => { ai = state; mic.hidden = !state.voice; redraw(); });
+  const loadState = () => call('ai:state').then((state) => { ai = state; mic.hidden = !state.voice; redraw(); }).catch((error) => {
+    list.replaceChildren(h('div', { class: 'msg error' }, cleanError(error),
+      h('div', { class: 'after' }, h('button', { class: 'btn', onclick: () => { list.replaceChildren(h('div', { class: 'step-note' }, 'Loading…')); loadState(); } }, 'Try again'))));
+  });
+  loadState();
   const attempt = (run, failed) => async () => {
     try { toast(await run()); } catch (error) { toast(failed ?? cleanError(error), 'error'); }
   };

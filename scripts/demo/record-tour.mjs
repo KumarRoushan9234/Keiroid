@@ -12,9 +12,13 @@ import { launch, root, wait } from './drive.mjs';
 import { createRecorder } from './recorder.mjs';
 
 const out = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'keiroid-tour'));
-const app = await launch({ agentsEnabled: true, agentControl: 'full', agentLiberal: true });
+const app = await launch({ savedLists: true, agentsEnabled: true, agentControl: 'full', agentLiberal: true });
+await app.shieldsReady();
 const rec = createRecorder(app, out);
-const report = path.join(app.dir, 'weekly-report.html');
+// A folder without anyone's user name in it: the path is typed on screen. Removed again at the end.
+const folder = path.join(process.env.PUBLIC ?? os.tmpdir(), 'keiroid-demo');
+fs.mkdirSync(folder, { recursive: true });
+const report = path.join(folder, 'weekly-report.html');
 fs.writeFileSync(report, `<!doctype html><meta charset="utf-8"><title>Weekly report</title>
 <body style="font:20px/1.6 system-ui;max-width:640px;margin:70px auto;color:#1c2430;background:#f4f6fa">
 <h1>Weekly report</h1><p>A page that lives on this computer. Keiroid opens it from a typed or pasted path, the same way it opens a PDF or an image.</p>
@@ -56,10 +60,10 @@ try {
   await wait(2000);
 
   // An agent at work in its own tab.
-  rec.ignoreNewTabs();
   rec.caption('Your agent works in its own tab. Yours stay yours.', 5200);
   await rec.go('en.wikipedia.org/wiki/Karnataka');
   await wait(2500);
+  rec.ignoreNewTabs(); // ours is being filmed by now; the agent's stays out of the picture
   agent = new Client({ name: 'Claude Code', version: '1.0.0' });
   await agent.connect(new StdioClientTransport({
     command: app.electron, args: [path.join(root, 'bin', 'keiroid-mcp.js')],
@@ -83,4 +87,5 @@ try {
   await agent?.close().catch(() => {});
   await rec.finish();
   await app.stop();
+  fs.rmSync(folder, { recursive: true, force: true });
 }

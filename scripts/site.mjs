@@ -34,6 +34,8 @@ function build() {
   fs.rmSync(out, { recursive: true, force: true });
   fs.cpSync(path.join(root, 'site'), out, { recursive: true });
   fs.copyFileSync(path.join(root, 'src/ui/assets/logo.svg'), path.join(out, 'logo.svg'));
+  // The browser's own fonts, with their licence.
+  fs.cpSync(path.join(root, 'src/ui/assets/fonts'), path.join(out, 'fonts'), { recursive: true });
   // The clips the demo run recorded.
   fs.mkdirSync(path.join(out, 'demo'), { recursive: true });
   for (const clip of fs.readdirSync(path.join(root, 'docs/demo')).filter((name) => /\.(mp4|jpg)$/.test(name))) fs.copyFileSync(path.join(root, 'docs/demo', clip), path.join(out, 'demo', clip));

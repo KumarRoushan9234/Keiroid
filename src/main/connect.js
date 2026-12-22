@@ -57,13 +57,71 @@ export function entryFor(target, bridge) {
 }
 
 /**
+ * Parse JSON that may contain // and /* *\/ comments and trailing commas: VS Code, Cursor and opencode.jsonc allow them.
+ * Strings are copied as-is, so a URL like "https://..." in a string is not mistaken for a comment.
+ * @param {string} text
+ */
+export function parseJsonc(text) {
+  let out = '';
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '"') { j++; break; }
+        j++;
+      }
+      out += text.slice(i, j);
+      i = j;
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < n && text[i] !== '\n') i++;
+    } else if (c === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  // Trailing commas before } or ], outside strings.
+  let clean = '';
+  i = 0;
+  while (i < out.length) {
+    const c = out[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < out.length) {
+        if (out[j] === '\\') { j += 2; continue; }
+        if (out[j] === '"') { j++; break; }
+        j++;
+      }
+      clean += out.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j++;
+      if (out[j] === '}' || out[j] === ']') { i++; continue; }
+    }
+    clean += c;
+    i++;
+  }
+  return clean.trim() ? JSON.parse(clean) : {};
+}
+
+/**
  * Add or replace our server in a JSON config, keeping everything else.
  * @param {string} text  Current file ('' when missing).
  * @param {string} key
  * @param {object} entry
  */
 export function mergeJson(text, key, entry) {
-  const config = text.trim() ? JSON.parse(text) : {};
+  const config = text.trim() ? parseJsonc(text) : {};
   if (typeof config !== 'object' || config === null || Array.isArray(config)) throw new Error('The config file is not a JSON object.');
   const servers = typeof config[key] === 'object' && config[key] !== null ? config[key] : {};
   const kept = Object.fromEntries(Object.entries(servers).filter(([name]) => !LEGACY_SERVER_NAMES.includes(name)));
@@ -159,7 +217,7 @@ export function hasServer(t, text, bridge) {
     return table.includes(`command = ${tomlString(bridge.command)}`) && table.includes(`args = [${bridge.args.map(tomlString).join(', ')}]`);
   }
   try {
-    const entry = JSON.parse(text)?.[t.key ?? 'mcpServers']?.[SERVER_NAME];
+    const entry = parseJsonc(text)?.[t.key ?? 'mcpServers']?.[SERVER_NAME];
     if (!entry || !bridge) return Boolean(entry);
     return JSON.stringify([entry.command, entry.args ?? []].flat()) === JSON.stringify([bridge.command, ...bridge.args]);
   } catch {
@@ -200,7 +258,7 @@ export function hasOldServer(t, text) {
     });
   }
   try {
-    const servers = JSON.parse(text)?.[t.key ?? 'mcpServers'] ?? {};
+    const servers = parseJsonc(text)?.[t.key ?? 'mcpServers'] ?? {};
     return LEGACY_SERVER_NAMES.some((name) => OLD_BRIDGE.test(JSON.stringify(servers[name] ?? '')));
   } catch {
     return false;
@@ -243,4 +301,44 @@ export async function connect(id, bridge) {
   if (before) fs.writeFileSync(`${t.file}.bak`, before);
   fs.writeFileSync(t.file, after);
   return `Added to ${t.name}. Restart it to load ${NAME}.`;
+}
+
+/** Take our server out of a JSON config, keeping everything else. @param {string} text @param {string} key */
+export function dropJson(text, key) {
+  const config = parseJsonc(text);
+  const { [SERVER_NAME]: _ours, ...others } = config[key] ?? {};
+  return `${JSON.stringify({ ...config, [key]: others }, null, 2)}\n`;
+}
+
+/** Take our table out of a Codex config. @param {string} text */
+export const dropToml = (text) => `${dropTomlTable(text.split(/\r?\n/), SERVER_NAME).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+
+/**
+ * On uninstall: remove our entry from every app where it runs this install (keeping a .bak). An entry for another
+ * copy, or one the user wrote, stays. One app failing never stops the rest.
+ * @param {Bridge} bridge @returns {Promise<string[]>} the apps changed
+ */
+export async function disconnectAll(bridge) {
+  /** @type {string[]} */
+  const done = [];
+  for (const t of targets()) {
+    try {
+      if (t.kind === 'cli') {
+        if (!hasServer({ ...t, kind: 'json' }, read(path.join(homes().home, '.claude.json')), bridge)) continue;
+        const exe = await findClaude();
+        if (!exe) continue;
+        await runClaude(exe, ['mcp', 'remove', '--scope', 'user', SERVER_NAME]);
+      } else {
+        const before = read(t.file);
+        if (!hasServer(t, before, bridge)) continue;
+        const after = t.kind === 'toml' ? dropToml(before) : dropJson(before, t.key ?? 'mcpServers');
+        fs.writeFileSync(`${t.file}.bak`, before);
+        fs.writeFileSync(t.file, after);
+      }
+      done.push(t.name);
+    } catch (error) {
+      console.error(`Could not disconnect ${t.name}:`, error instanceof Error ? error.message : error);
+    }
+  }
+  return done;
 }

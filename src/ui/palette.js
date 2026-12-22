@@ -43,8 +43,8 @@ const matches = (text, words) => words.every((w) => text.toLowerCase().includes(
 /** @param {() => any} getState */
 export function initPalette(getState) {
   const root = $('palette');
-  const input = h('input', { class: 'text', spellcheck: false, placeholder: 'Type a command, tab, site or search', 'aria-label': 'Command palette' });
-  const list = h('div', { class: 'items', role: 'listbox' });
+  const input = h('input', { class: 'text', spellcheck: false, placeholder: 'Type a command, tab, site or search', 'aria-label': 'Command palette', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'palette-items', 'aria-autocomplete': 'list' });
+  const list = h('div', { class: 'items', role: 'listbox', id: 'palette-items' });
   root.replaceChildren(h('div', { class: 'box' }, input, list));
   let items = [];
   let index = 0;
@@ -60,11 +60,18 @@ export function initPalette(getState) {
     item?.run();
   };
   const draw = () => {
+    if (!items.length) {
+      list.replaceChildren(h('div', { class: 'none' }, input.value.trim() ? 'No results' : 'Type to search'));
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    index = Math.min(Math.max(index, 0), items.length - 1);
     list.replaceChildren(...items.map((item, i) => h('div', {
-      class: `item${i === index ? ' on' : ''}`, role: 'option',
+      class: `item${i === index ? ' on' : ''}`, role: 'option', id: `palette-item-${i}`, 'aria-selected': String(i === index),
       onmousedown: (e) => { e.preventDefault(); run(item); },
       onmousemove: () => { if (index !== i) { index = i; draw(); } },
     }, h('span', { class: 'kind', icon: item.icon }), h('span', { class: 'title' }, item.title), item.hint ? h('span', { class: 'hint' }, item.hint) : null)));
+    input.setAttribute('aria-activedescendant', `palette-item-${index}`);
     list.children[index]?.scrollIntoView({ block: 'nearest' });
   };
   const update = async () => {
@@ -93,6 +100,7 @@ export function initPalette(getState) {
       }
     }
     items = out.slice(0, MAX_ITEMS);
+    // New text, new list: start at the top. Suggestions only append below, so a move made while they load stays.
     index = 0;
     draw();
     if (text && !text.startsWith('@')) {

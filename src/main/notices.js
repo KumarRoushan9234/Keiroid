@@ -13,6 +13,7 @@ import { addNotice, sendSystem } from '../shared/notices.js';
  * @property {{ label: string, run: () => void }[]} [actions]
  * @property {boolean} [sticky]  Stays until closed.
  * @property {boolean} [system]  Worth a system notification even with "important only".
+ * @property {boolean} [quiet]  Not in the corner: the window already shows it (the agent bar). The system notification still goes out.
  */
 
 export class Notices {
@@ -20,7 +21,7 @@ export class Notices {
    * @param {Electron.BaseWindow} win
    * @param {import('./overlay.js').Overlay} overlay
    * @param {{ appName: string, icon: string, inView: () => boolean,
-   *   setting: () => 'all' | 'important' | 'off', bringBack: () => void, theme: () => Record<string, string> }} options
+   *   setting: () => 'all' | 'important' | 'off', bringBack: () => void, system: boolean, theme: () => Record<string, string> }} options
    */
   constructor(win, overlay, options) {
     this.win = win;
@@ -44,22 +45,31 @@ export class Notices {
   show(input) {
     const id = this.nextId++;
     const { list, notice, replaced } = addNotice(this.list, { ...input, actions: input.actions?.map((a) => a.label) }, id);
-    if (replaced !== null) this.runs.delete(replaced);
-    for (const gone of this.list) if (!list.includes(gone)) this.runs.delete(gone.id);
-    this.list = list;
-    if (input.actions?.length) this.runs.set(id, input.actions.map((a) => a.run));
-    this.send();
-    if (Notification.isSupported() && sendSystem(notice.kind, this.options.setting(), { inView: this.options.inView(), forced: Boolean(input.system) })) {
+    if (!input.quiet) {
+      if (replaced !== null) this.runs.delete(replaced);
+      for (const gone of this.list) if (!list.includes(gone)) this.runs.delete(gone.id);
+      this.list = list;
+      if (input.actions?.length) this.runs.set(id, input.actions.map((a) => a.run));
+      this.send();
+    }
+    if (this.options.system && Notification.isSupported() && sendSystem(notice.kind, this.options.setting(), { inView: this.options.inView(), forced: Boolean(input.system) })) {
       const urgent = notice.kind === 'attention';
       const system = new Notification({
         title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon,
         silent: notice.kind === 'info' || notice.kind === 'success', timeoutType: urgent ? 'never' : 'default',
       });
-      this.systems.set(input.key ?? id, system);
+      const held = input.key ?? id;
+      // The same thing again replaces its notification instead of piling up in the action centre.
+      this.systems.get(held)?.close();
+      this.systems.set(held, system);
+      const forget = () => { if (this.systems.get(held) === system) this.systems.delete(held); };
       system.on('click', () => {
+        forget();
         this.options.bringBack();
-        this.runs.get(id)?.[0]?.();
+        input.actions?.[0]?.run();
+        this.close(id);
       });
+      system.on('close', forget);
       system.on('failed', (_e, error) => console.error('System notification failed:', error));
       system.show();
     }
@@ -79,6 +89,14 @@ export class Notices {
     if (!this.list.some((n) => n.id === id)) return;
     this.list = this.list.filter((n) => n.id !== id);
     this.runs.delete(id);
+    this.send();
+  }
+
+  /** Clear all: everything that isn't waiting for an answer. */
+  clear() {
+    const kept = this.list.filter((n) => n.kind === 'attention');
+    for (const n of this.list) if (!kept.includes(n)) this.runs.delete(n.id);
+    this.list = kept;
     this.send();
   }
 
