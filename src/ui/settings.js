@@ -306,10 +306,10 @@ function connectApps() {
     list.replaceChildren(...apps.filter((x) => x.installed || x.connected).map((x) =>
       h('details', { class: 'app' },
         h('summary', { class: 'row' }, h('div', { class: 'label' }, x.name, x.file ? h('div', { class: 'sub path' }, x.file) : null),
-          x.connected ? badge('Connected', 'good') : h('button', { class: 'btn primary', onclick: (e) => {
+          x.connected && !x.outdated ? badge('Connected', 'good') : h('button', { class: `btn${x.outdated ? '' : ' primary'}`, onclick: (e) => {
             e.preventDefault();
             call('connect:write', x.id).then((message) => { toast(message); load(); }, fail);
-          } }, 'Connect')),
+          } }, x.outdated ? 'Update' : 'Connect')),
         h('div', { class: 'pad' }, copyBlock(x.preview, x.preview, () => toast('Copied'))))));
     // No coding apps found: the card would be an empty box.
     const card = list.closest('.card');

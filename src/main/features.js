@@ -122,7 +122,7 @@ export function registerFeatures(ctx) {
     const others = [...tabs.all.values()].filter((t) => t !== tab && t.owner === tab.owner && !t.pinned);
     /** @type {import('../shared/menu.js').MenuItem[]} */
     const items = [
-      { label: 'Reload', icon: 'reload', click: () => tab.wc.reload() },
+      { label: 'Reload', icon: 'reload', click: () => tabs.reload(tab) },
       { label: 'Duplicate', icon: 'copy', click: () => tabs.duplicate(tab) },
       ...(tab.owner === 'user' ? [{ label: tab.pinned ? 'Unpin' : 'Pin', icon: 'pin', click: () => tabs.togglePin(tab) }] : []),
       { label: tab.wc.isAudioMuted() ? 'Unmute site' : 'Mute site', icon: tab.wc.isAudioMuted() ? 'speaker' : 'muted', click: () => tabs.toggleMute(tab) },
@@ -207,8 +207,7 @@ export function registerFeatures(ctx) {
   // ---------- reader mode ----------
   /** Articles pulled out for reader mode, by one-time token. Newest last; old ones fall off. @type {Map<string, { title: string, url: string, markdown: string }>} */
   const articles = new Map();
-  const openReader = async () => {
-    const tab = tabs.active;
+  const openReader = async (tab = tabs.active) => {
     if (!tab || !/^https?:/.test(tab.wc.getURL())) return toast('Reader mode works on web pages');
     try {
       const page = await readPage(tab.wc, 'article');
@@ -221,8 +220,8 @@ export function registerFeatures(ctx) {
       toast('This page can’t be shown in reader mode', 'error');
     }
   };
-  handle('reader:open', openReader);
-  tabs.pageMenu = (tab, params) => (tab.owner === 'user' && /^https?:/.test(params.pageURL) && !params.isEditable ? [{ label: 'Reader mode', icon: 'book', click: () => void openReader() }] : []);
+  handle('reader:open', () => openReader());
+  tabs.pageMenu = (tab, params) => (tab.owner === 'user' && /^https?:/.test(params.pageURL) && !params.isEditable ? [{ label: 'Reader mode', icon: 'book', click: () => void openReader(tab) }] : []);
 
   // ---------- new tab background ----------
   const backgroundFile = () => {

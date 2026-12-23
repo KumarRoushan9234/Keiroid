@@ -18,8 +18,13 @@
     "e2e:popups": "node test/popups-e2e.mjs",
     "e2e:safety": "node test/safety-e2e.mjs",
     "e2e:parallel": "node test/parallel-e2e.mjs",
+    "e2e:sleep": "node test/sleep-e2e.mjs",
+    "e2e:dialogs": "node test/dialogs-e2e.mjs",
+    "e2e:bridge": "node test/bridge-e2e.mjs",
+    "e2e:installed": "node test/installed-e2e.mjs",
     "typecheck": "tsc -p .",
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",
+    "bridge": "node scripts/build-bridge.mjs",
     "dist": "electron-builder --win nsis --publish never",
     "dist:dir": "electron-builder --win dir",
     "dist:mac": "electron-builder --mac --publish never",
@@ -34,6 +39,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.11.0",
+    "@ghostery/adblocker": "2.20.3",
     "@ghostery/adblocker-electron": "2.20.3",
     "@mixmark-io/domino": "2.2.0",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -65,6 +71,12 @@
       "en-US"
     ],
     "compression": "maximum",
+    "extraResources": [
+      {
+        "from": "native/bridge/dist",
+        "to": "bridge"
+      }
+    ],
     "files": [
       "src/**",
       "bin/**",

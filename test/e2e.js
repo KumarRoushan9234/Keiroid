@@ -53,7 +53,9 @@ const client = new Client({ name: 'keiro-e2e', version: '1.0.0' });
 // KEIRO_E2E_EXE=<path to an built Keiroid.exe> runs the bridge the way installed builds do.
 const exe = process.env.KEIRO_E2E_EXE;
 const env = /** @type {Record<string, string>} */ ({ ...process.env, ...(exe ? { ELECTRON_RUN_AS_NODE: '1' } : {}) });
-const bridge = exe
+// KEIRO_E2E_BRIDGE=<path to keiroid-mcp.exe> goes through the native bridge instead.
+const native = process.env.KEIRO_E2E_BRIDGE;
+const bridge = native ? { command: native, args: [], env } : exe
   ? { command: exe, args: [path.join(path.dirname(exe), 'resources', 'app.asar', 'bin', 'keiro-mcp.js')], env }
   : { command: process.execPath, args: [path.join(here, '..', 'bin', 'keiro-mcp.js')], env };
 await client.connect(new StdioClientTransport(bridge));

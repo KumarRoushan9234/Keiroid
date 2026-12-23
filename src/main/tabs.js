@@ -1,13 +1,15 @@
 // Tabs: one WebContentsView each. User tabs use your profile; agent tabs use the separate agent profile.
-import { WebContentsView, clipboard } from 'electron';
+import { WebContentsView, clipboard, webContents } from 'electron';
 import { EventEmitter } from 'node:events';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
 import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
+import { idleEnough, stoppable } from '../shared/sleep.js';
 import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
 import * as cdp from './cdp.js';
-import { watchDocument } from './in-page.js';
+import { runInPage, watchDocument } from './in-page.js';
+import { GUARD_WORLD } from './secrets.js';
 
 /** @typedef {import('../shared/menu.js').MenuItem} MenuItem */
 
@@ -28,6 +30,19 @@ export const isFailed = (n) => (n.error ? n.error !== 'net::ERR_BLOCKED_BY_CLIEN
 
 const LOG_LIMIT = 300;
 const WAKE_TIMEOUT_MS = 15_000;
+/** A page that doesn't answer in this long is left awake. */
+const UNSAVED_CHECK_MS = 1500;
+/** Runs in a page: something typed that a reload would lose, or a picture-in-picture window. Search boxes don't count. */
+const UNSAVED = `(() => {
+  if (document.pictureInPictureElement) return true;
+  const skip = /^(hidden|search|submit|button|reset|image|checkbox|radio|range|color)$/;
+  for (const el of document.querySelectorAll('input, textarea')) {
+    if (skip.test(el.type) || el.disabled || el.readOnly || /^(searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || el.closest('[role=search]')) continue;
+    if (el.value.trim() && el.value !== el.defaultValue) return true;
+  }
+  const editing = document.activeElement;
+  return Boolean(editing?.isContentEditable && editing.textContent.trim());
+})()`;
 /** Space between the two pages in split view, where the divider is. */
 const SPLIT_GAP = 8;
 /** The gap between a page and its DevTools, where the UI draws the divider. */
@@ -41,6 +56,12 @@ const DEVTOOLS_GAP = 6;
 function pushCapped(list, item) {
   list.push(item);
   if (list.length > LOG_LIMIT) list.splice(0, list.length - LOG_LIMIT);
+}
+
+/** The processes a page is drawn by: its own first, then those of the frames inside it. @param {Electron.WebContents} wc @returns {number[]} */
+function processesOf(wc) {
+  const main = wc.getOSProcessId();
+  return main ? [main, ...wc.mainFrame.framesInSubtree.map((f) => f.osProcessId)] : [];
 }
 
 export class Tab {
@@ -438,7 +459,7 @@ export class Tabs extends EventEmitter {
       items.push(
         { label: 'Back', icon: 'back', accelerator: 'Alt+Left', enabled: tab.wc.navigationHistory.canGoBack(), click: () => tab.wc.navigationHistory.goBack() },
         { label: 'Forward', icon: 'forward', accelerator: 'Alt+Right', enabled: tab.wc.navigationHistory.canGoForward(), click: () => tab.wc.navigationHistory.goForward() },
-        { label: 'Reload', icon: 'reload', accelerator: 'CmdOrCtrl+R', click: () => tab.wc.reload() },
+        { label: 'Reload', icon: 'reload', accelerator: 'CmdOrCtrl+R', click: () => this.reload(tab) },
         { type: 'separator' },
         { label: 'Print…', icon: 'print', accelerator: 'CmdOrCtrl+P', click: () => tab.wc.print() },
       );
@@ -603,39 +624,58 @@ export class Tabs extends EventEmitter {
 
   /**
    * Put background tabs to sleep after they sit unused, the way Chrome discards tabs: the page's process is shut down
-   * and the tab keeps its title, address and history. Skips tabs playing sound, loading, inspected, not on the web,
-   * or sharing a process with another awake tab (shutting it down would take that tab too).
+   * and the tab keeps its title, address and history. Skips tabs on screen, playing sound, loading, inspected, not on the
+   * web, with something typed in them, or sharing a process with something awake (shutting it down would take that too).
    * @param {number} idleMs
    */
-  sleepIdle(idleMs) {
-    const now = Date.now();
-    // A page waiting for a sign-in it opened must stay awake to hear back from it.
-    const waiting = new Set([...this.all.values()].map((t) => t.opener));
-    const idle = (/** @type {Tab} */ tab) => {
-      const wc = tab.wc;
-      return tab.id !== this.activeId && !waiting.has(tab.id) && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
+  async sleepIdle(idleMs) {
+    const idle = () => [...this.all.values()].filter((t) => idleEnough(this.sleepFacts(t), idleMs, Date.now()));
+    const unsaved = new Set();
+    await Promise.all(idle().map(async (tab) => { if (await this.holdsWork(tab)) unsaved.add(tab.id); }));
+    // Asked again: a tab may have been opened or used while the pages answered.
+    this.sleepTabs(idle().filter((t) => !unsaved.has(t.id)));
+  }
+
+  /** @param {Tab} tab @returns {import('../shared/sleep.js').TabFacts} */
+  sleepFacts(tab) {
+    const { wc } = tab;
+    return {
+      sleeping: tab.sleeping, onScreen: this.onScreen(tab), waiting: this.waitedOn(tab), busy: tab.busy > 0, lastUsed: tab.lastUsed, url: wc.getURL(),
+      loading: wc.isLoading(), audible: wc.isCurrentlyAudible(), inspected: wc.isDevToolsOpened() || Boolean(tab.devtools),
     };
-    this.sleepTabs([...this.all.values()].filter((t) => !t.sleeping && idle(t)));
+  }
+
+  /** The tab you are looking at, or the other half of a split view. @param {Tab} tab */
+  onScreen(tab) {
+    return tab.id === this.activeId || (this.splitShown() && this.inSplit(tab));
+  }
+
+  /** A sign-in this page opened must be able to report back to it. @param {Tab} tab */
+  waitedOn(tab) {
+    return [...this.all.values()].some((t) => t.opener === tab.id);
+  }
+
+  /** Whether sleeping would lose something you typed. A page that doesn't answer is taken to hold something. @param {Tab} tab */
+  async holdsWork(tab) {
+    const asked = runInPage(tab.wc, GUARD_WORLD, UNSAVED).catch(() => true);
+    return Boolean(await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, UNSAVED_CHECK_MS, true))]));
   }
 
   /**
-   * Put these tabs to sleep, grouping by renderer process: a process is stopped only when every tab in it is among
-   * the candidates (shutting it down would take the other tabs too), and then they sleep together.
+   * Put these tabs to sleep, grouping by renderer process: a process is stopped only when everything it draws is among
+   * the candidates (other tabs, frames inside them, popup windows), and then they sleep together.
    * @param {Tab[]} candidates
    * @returns {boolean} Whether any tab was put to sleep.
    */
   sleepTabs(candidates) {
-    const wanted = new Set(candidates.map((t) => t.id));
-    /** @type {Map<number, Tab[]>} */
-    const byProcess = new Map();
-    for (const tab of this.all.values()) {
-      if (tab.sleeping) continue;
-      const pid = tab.wc.getOSProcessId();
-      if (pid) byProcess.set(pid, [...(byProcess.get(pid) ?? []), tab]);
-    }
+    if (!candidates.length) return false;
+    const awake = [...this.all.values()].filter((t) => !t.sleeping && !t.wc.isDestroyed());
+    const ofTabs = new Set([...this.all.values()].map((t) => t.wc));
+    const others = webContents.getAllWebContents().filter((wc) => !ofTabs.has(wc) && !wc.isDestroyed()).flatMap(processesOf);
+    const groups = stoppable(awake.map((t) => ({ id: t.id, pids: processesOf(t.wc) })), new Set(candidates.map((t) => t.id)), new Set(others));
     let slept = false;
-    for (const group of byProcess.values()) {
-      if (!group.every((t) => wanted.has(t.id))) continue;
+    for (const ids of groups) {
+      const group = ids.flatMap((id) => this.all.get(id) ?? []);
       for (const tab of group) {
         tab.sleeping = true;
         if (tab.wc.debugger.isAttached()) tab.wc.debugger.detach();
@@ -656,10 +696,16 @@ export class Tabs extends EventEmitter {
     const awake = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping);
     if (awake.length < limit) return;
     const candidates = awake
-      .filter((t) => t.id !== this.activeId && !t.busy && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
+      .filter((t) => !this.onScreen(t) && !this.waitedOn(t) && !t.busy && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
       .sort((a, b) => a.lastUsed - b.lastUsed);
     const excess = awake.length - limit + 1;
     if (excess > 0) this.sleepTabs(candidates.slice(0, excess));
+  }
+
+  /** Reload a tab, waking it if it sleeps. @param {Tab} tab */
+  reload(tab) {
+    if (tab.sleeping) void this.wake(tab);
+    else tab.wc.reload();
   }
 
   /** Reload a sleeping tab in a fresh process; resolves when it has loaded. @param {Tab} tab */

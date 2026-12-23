@@ -117,7 +117,8 @@ export function askPanel(notify) {
     }
   };
   input.onkeydown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // Enter also accepts a word in an input method (Hindi, Japanese…): that is not "send".
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
@@ -149,7 +150,7 @@ export function askPanel(notify) {
     h('div', { class: 'composer' }, input,
       h('div', { class: 'row' }, page, mic,
         iconButton('copy', 'Copy page as Markdown', attempt(async () => { await call('context:copy', false); return 'Copied page as markdown'; }, 'This page can’t be copied')),
-        iconButton('tabs', 'Copy all tabs', attempt(async () => `Copied ${await call('context:copy', true)} tabs`, 'Could not copy tabs')),
+        iconButton('tabs', 'Copy all tabs', attempt(() => call('context:copy', true), 'Could not copy tabs')),
         iconButton('database', 'Save page to KeiroLake', attempt(async () => `Saved “${await call('lake:save')}” to KeiroLake`)),
         h('span', { class: 'spacer' }), go)));
 }

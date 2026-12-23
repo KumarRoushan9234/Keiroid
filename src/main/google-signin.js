@@ -88,6 +88,7 @@ class Pipe {
   /** @param {import('node:stream').Writable} input @param {import('node:stream').Readable} output */
   constructor(input, output) {
     this.input = input;
+    this.closed = false;
     this.next = 1;
     /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>} */
     this.waiting = new Map();
@@ -111,12 +112,21 @@ class Pipe {
         }
       }
     });
+    // The browser went away: nothing asked of it will be answered.
+    output.on('close', () => this.fail());
     output.on('error', () => {});
     input.on('error', () => {});
   }
 
+  fail() {
+    this.closed = true;
+    for (const waiter of this.waiting.values()) waiter.reject(new Error('The browser was closed'));
+    this.waiting.clear();
+  }
+
   /** @param {string} method @param {object} [params] @returns {Promise<any>} */
   send(method, params = {}) {
+    if (this.closed) return Promise.reject(new Error('The browser was closed'));
     const id = this.next++;
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });

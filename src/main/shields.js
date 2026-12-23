@@ -1,6 +1,7 @@
 // Brave-style shields on Ghostery's engine (EasyList, EasyPrivacy, cookie notices; "strict" adds other annoyances),
 // plus tracking-parameter stripping, HTTPS upgrade, third-party cookie blocking, referrer trimming and a fingerprinting shield.
 // Per-site off works by wrapping the engine's request handlers, so one engine serves every session.
+import { fetchLists, fetchResources } from '@ghostery/adblocker';
 import { ElectronBlocker, adsAndTrackingLists, fullLists } from '@ghostery/adblocker-electron';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -12,6 +13,7 @@ import { hostOf } from '../shared/address.js';
 import { listFetch } from '../shared/list-fetch.js';
 import { chromeBrands, httpsUpgrade, isGoogleAccounts, isHumanCheckHost, isSignInHost, isThirdParty, originOnly, stripTracking } from '../shared/privacy.js';
 import { ruleLines } from '../shared/settings.js';
+import { buildEngine } from './build-engine.js';
 
 const fetchList = listFetch(fetch);
 /** With nothing to block with yet, start with the lists that have arrived, this often. */
@@ -145,7 +147,9 @@ export class Shields extends EventEmitter {
       // An engine from an earlier run is already complete: nothing partial is better than it.
       if (texts.length === used || (this.blocker && !used)) return;
       used = texts.length;
-      this.use(ElectronBlocker.parse(texts.join('\n'), { enableCompression: true }));
+      void buildEngine({ texts, compress: true }).then((bytes) => {
+        if (!this.complete) this.use(ElectronBlocker.deserialize(bytes));
+      }).catch((error) => console.error('Shields could not start with the first lists:', error));
     }, PARTIAL_EVERY_MS);
     timer.unref();
   }
@@ -274,22 +278,25 @@ export class Shields extends EventEmitter {
     // The older shields-standard.bin is never read again.
     void fs.rm(path.join(this.cacheDir, 'shields-standard.bin'), { force: true }).catch(() => {});
     const lists = /** @type {typeof fetch} */ (/** @type {unknown} */ ((/** @type {string} */ url) => this.fetchKept(url)));
-    /** @param {(file: string) => Promise<Buffer>} read */
-    const load = (read) => {
-      const caching = { path: file, read, write: fs.writeFile };
-      return level === 'strict'
-        ? ElectronBlocker.fromPrebuiltFull(lists, caching)
-        : ElectronBlocker.fromLists(lists, STANDARD_LISTS, { enableCompression: true }, caching);
+    const saved = async () => ElectronBlocker.deserialize(await fs.readFile(file));
+    const fresh = async () => {
+      const strict = level === 'strict';
+      const [texts, resources] = await Promise.all([fetchLists(lists, strict ? fullLists : STANDARD_LISTS), fetchResources(lists)]);
+      const bytes = await buildEngine({ texts, resources, compress: !strict });
+      await fs.writeFile(`${file}.tmp`, bytes);
+      await fs.rename(`${file}.tmp`, file);
+      return ElectronBlocker.deserialize(bytes);
     };
-    // Ghostery reads the cache whenever it exists and never refetches. Once it's old, fetch fresh lists (skipping the
-    // read); offline, keep blocking with the old cache.
-    const skipCache = () => Promise.reject(new Error('stale'));
+    // Once the saved engine is old, fetch fresh lists; offline, keep blocking with the old one. A saved engine that can't
+    // be read (an older version of the blocker, a damaged file) is built again.
     const blocker = (await this.listsStale())
-      ? await load(skipCache).catch((error) => {
+      ? await fresh().catch((error) => {
         console.error('Could not fetch fresh filter lists, using the saved ones:', error);
-        return load(fs.readFile);
+        return saved();
       })
-      : await load(fs.readFile);
+      : await saved().catch(fresh);
+    // The level was changed while these lists were on their way: the build for the new one replaces this.
+    if (level !== this.store.settings.shieldsLevel) return;
     this.complete = true;
     this.arrived.clear();
     this.use(blocker);

@@ -15,6 +15,7 @@ import { CLAUDE_MODELS } from '../shared/runners.js';
 import * as lake from './lake.js';
 import * as pages from './pages.js';
 import * as connect from './connect.js';
+import { PROGRAM, installBridge } from './bridge.js';
 import { readSource, sources as importSources } from './import.js';
 import { Library } from './library.js';
 import { Menus } from './menus.js';
@@ -118,12 +119,17 @@ const LOGIN_PRELOAD = path.join(SRC, 'preload', 'login-preload.cjs');
 const OFFER_TTL_MS = 10 * 60_000;
 const CLIPBOARD_CLEAR_MS = 30_000;
 app.on('will-quit', () => library.close());
-// How MCP apps start the stdio bridge. Installed builds have no Node, so the browser exe runs it as Node.
+// How MCP apps start the stdio bridge: the native program, or without it a script. Installed builds have no Node, so the
+// browser exe runs that as Node.
 const bridgeScript = path.join(SRC, '..', 'bin', 'keiroid-mcp.js');
 /** @type {import('./connect.js').Bridge} */
-const bridge = app.isPackaged
+const scriptBridge = app.isPackaged
   ? { command: process.execPath, args: [bridgeScript], env: { ELECTRON_RUN_AS_NODE: '1' } }
   : { command: 'node', args: [bridgeScript], env: {} };
+const bridge = (app.isPackaged && firstInstance && installBridge({
+  source: path.join(process.resourcesPath, 'bridge', PROGRAM), dataDir: process.env.KEIRO_DATA_DIR || BASE_DIR,
+  browser: process.env.APPIMAGE || process.execPath, // an AppImage's own exe has a new path on every start
+})) || scriptBridge;
 // A browser on its own profile needs a bridge that finds that profile.
 if (process.env.KEIRO_DATA_DIR) bridge.env.KEIRO_DATA_DIR = process.env.KEIRO_DATA_DIR;
 
@@ -548,6 +554,8 @@ async function start() {
   tabs.on('removed', (/** @type {number} */ id) => {
     shields.resetCount(id);
     agents.forgetTab(id);
+    offers.delete(id);
+    names.delete(id);
   });
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
@@ -635,7 +643,7 @@ async function start() {
   handle('nav:go', (input) => tabs.navigate(activeTab().id, str(input, 8000)));
   handle('nav:back', () => activeTab().wc.navigationHistory.goBack());
   handle('nav:forward', () => activeTab().wc.navigationHistory.goForward());
-  handle('nav:reload', () => (activeTab().wc.isLoading() ? activeTab().wc.stop() : activeTab().wc.reload()));
+  handle('nav:reload', () => (activeTab().wc.isLoading() ? activeTab().wc.stop() : tabs.reload(activeTab())));
   handle('layout', (bounds) => {
     const n = (/** @type {string} */ k) => Math.max(0, Math.round(Number(bounds?.[k]) || 0));
     tabs.setBounds({ x: n('x'), y: n('y'), width: n('width'), height: n('height') });
@@ -692,7 +700,8 @@ async function start() {
   const applySettings = async (changes) => {
     const before = store.settings;
     const after = store.update(changes ?? {});
-    if (after.shieldsLevel !== before.shieldsLevel) await shields.build();
+    // The lists may take a while to arrive, or be out of reach for now: the setting is saved either way.
+    if (after.shieldsLevel !== before.shieldsLevel) void shields.buildUntilReady();
     if (after.customRules !== before.customRules) shields.applyCustomRules();
     if (after.blockFingerprinting !== before.blockFingerprinting) shields.applyFingerprinting();
     if (after.background !== before.background || HOME_KEYS.some((k) => after[k] !== before[k])) features.reloadKeiroPages();
@@ -905,7 +914,7 @@ async function start() {
       }
       await userSession.cookies.flushStore();
       if (!copied) throw new Error('Google sign-in did not finish');
-      for (const tab of tabs.all.values()) if (tab.owner === 'user' && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
+      for (const tab of tabs.all.values()) if (tab.owner === 'user' && !tab.sleeping && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
       if (win.isMinimized()) win.restore();
       win.focus();
       toast('Signed in to Google');
@@ -939,7 +948,7 @@ async function start() {
   });
 
   // ---------- connect coding and AI apps ----------
-  handle('connect:status', () => connect.status(bridge));
+  handle('connect:status', () => connect.status(bridge, scriptBridge));
   handle('connect:write', (id) => connect.connect(str(id, 40), bridge));
 
   handle('agents:pause', (paused) => agents.setPaused(Boolean(paused)));
@@ -1040,10 +1049,14 @@ async function start() {
 
   const pageContext = async () => asContext(await readPage(activeTab().wc));
   handle('context:copy', async (all) => {
-    const list = all ? [...tabs.all.values()].filter((t) => t.owner === 'user' && /^https?:/.test(t.wc.getURL())) : [activeTab()];
-    const parts = await Promise.all(list.map(async (t) => asContext(await readPage(t.wc)).trim()));
+    const read = async (/** @type {import('./tabs.js').Tab} */ t) => asContext(await readPage(t.wc)).trim();
+    if (!all) return clipboard.writeText(await read(activeTab()));
+    // Sleeping tabs have no page to read, private ones stay private, and one page that can't be read doesn't lose the rest.
+    const open = [...tabs.all.values()].filter((t) => t.owner === 'user' && !t.private && !t.internal && (t.restore || /^https?:/.test(t.wc.getURL())));
+    const parts = (await Promise.allSettled(open.filter((t) => !t.sleeping).map(read))).flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    if (!parts.length) throw new Error('No tabs to copy');
     clipboard.writeText(parts.join('\n\n---\n\n'));
-    return parts.length;
+    return parts.length === open.length ? `Copied ${parts.length} tabs` : `Copied ${parts.length} of ${open.length} tabs`;
   });
 
   handle('lake:collections', () => lake.collections(store.settings.lakeUrl, store.secret('lakeKey')));
@@ -1186,10 +1199,9 @@ async function start() {
   // The × on a new tab tile: unpin a shortcut you added, or hide a most-visited site.
   featurePages.system = () => {
     const all = [...tabs.all.values()].filter((t) => !t.internal);
-    const metrics = app.getAppMetrics();
-    const memoryMB = metrics.reduce((sum, m) => sum + m.memory.workingSetSize, 0) / 1024;
-    const cpu = metrics.reduce((sum, m) => sum + m.cpu.percentCPUUsage, 0);
-    return { memoryMB, cpu, tabs: all.filter((t) => t.owner === 'user').length, asleep: all.filter((t) => t.sleeping).length };
+    // The same numbers as the toolbar and the task manager.
+    const { memory, cpu } = measure();
+    return { memoryMB: memory, cpu, tabs: all.filter((t) => t.owner === 'user').length, asleep: all.filter((t) => t.sleeping).length };
   };
   featurePages.working = () => ({
     agents: agents.connectedAgents(),
@@ -1227,7 +1239,7 @@ async function start() {
           { label: 'Sidebar', accelerator: 'CmdOrCtrl+Shift+B', click: run.sidebar },
           { label: 'Next tab', accelerator: 'Ctrl+Tab', click: () => tabs.cycle(1) },
           { label: 'Previous tab', accelerator: 'Ctrl+Shift+Tab', click: () => tabs.cycle(-1) },
-          { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => tabs.active?.wc.reload() },
+          { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => { if (tabs.active) tabs.reload(tabs.active); } },
           { label: 'Back', accelerator: 'Alt+Left', click: () => tabs.active?.wc.navigationHistory.goBack() },
           { label: 'Forward', accelerator: 'Alt+Right', click: () => tabs.active?.wc.navigationHistory.goForward() },
           { label: 'Ask', accelerator: 'CmdOrCtrl+J', click: run.ask },
@@ -1272,7 +1284,7 @@ async function start() {
             label: action, accelerator,
             click: () => {
               const tab = tabs.active;
-              if (action === 'reload') tab?.wc.reload();
+              if (action === 'reload' && tab) tabs.reload(tab);
               else if (action === 'hard-reload') tab?.wc.reloadIgnoringCache();
               else if (action === 'address') focusAddress();
               else if (action === 'next-tab') tabs.cycle(1);
@@ -1311,7 +1323,7 @@ async function start() {
   const sleepTimer = setInterval(() => {
     // Short on memory: sleep idle tabs after a minute instead of waiting for the setting.
     const low = os.freemem() / os.totalmem() < LOW_MEMORY_SHARE;
-    if (store.settings.sleepAfterMin || low) tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000);
+    if (store.settings.sleepAfterMin || low) void tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000);
     if (store.settings.closeAgentTabs) agents.closeFinished();
     tabs.layout(false);
   }, 30_000);

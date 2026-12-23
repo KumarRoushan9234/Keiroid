@@ -77,7 +77,9 @@ export class Downloads extends EventEmitter {
     s.on('will-download', (_event, item) => {
       if (kind === 'agent') return item.cancel();
       const name = safeName(item.getFilename());
-      let target = uniquePath(this.folder(), name);
+      // A file being downloaded isn't always on disk yet, so its name counts as taken too.
+      const taken = new Set(this.entries.filter((e) => e.state === 'progressing').map((e) => e.file));
+      let target = uniquePath(this.folder(), name, (p) => taken.has(p) || fs.existsSync(p));
       if (this.ask()) {
         const chosen = this.choose(target);
         if (!chosen) return item.cancel();
@@ -87,7 +89,10 @@ export class Downloads extends EventEmitter {
       /** @type {DownloadEntry} */
       const entry = { id: this.nextId++, name: path.basename(target), file: target, url: item.getURL().slice(0, 2000), received: 0, total: item.getTotalBytes(), state: 'progressing', paused: false, at: Date.now(), ...(kind === 'private' ? { private: true } : {}) };
       this.entries.push(entry);
-      if (this.entries.length > MAX_KEPT) this.entries.shift();
+      if (this.entries.length > MAX_KEPT) {
+        const oldest = this.entries.findIndex((e) => e.state !== 'progressing');
+        if (oldest !== -1) this.entries.splice(oldest, 1);
+      }
       this.items.set(entry.id, item);
       const update = () => {
         entry.received = item.getReceivedBytes();

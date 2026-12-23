@@ -62,6 +62,7 @@ export function entryFor(target, bridge) {
  * @param {string} text
  */
 export function parseJsonc(text) {
+  text = text.replace(/^\uFEFF/, ''); // Notepad and PowerShell may add a byte-order mark
   let out = '';
   let i = 0;
   const n = text.length;
@@ -140,13 +141,21 @@ export function mergeToml(text, bridge) {
     `args = [${bridge.args.map(tomlString).join(', ')}]`,
     ...(env ? [`env = { ${env} }`] : []),
   ].join('\n');
-  const lines = LEGACY_SERVER_NAMES.reduce(dropTomlTable, text.split(/\r?\n/));
+  // Codex writes env as a table of its own; ours is inside the block, and TOML allows it only once.
+  const lines = dropTomlTable(LEGACY_SERVER_NAMES.reduce(dropTomlServer, text.split(/\r?\n/)), `${SERVER_NAME}.env`);
   text = lines.join('\n');
   const start = lines.findIndex((l) => l.trim() === `[mcp_servers.${SERVER_NAME}]`);
   if (start === -1) return `${text.trimEnd()}${text.trim() ? '\n\n' : ''}${block}\n`;
   let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
   if (end === -1) end = lines.length;
   return [...lines.slice(0, start), ...block.split('\n'), ...(end < lines.length ? [''] : []), ...lines.slice(end)].join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+/** Remove a server: its table and the ones under it (.env, .tools…). @param {string[]} lines @param {string} name */
+function dropTomlServer(lines, name) {
+  const under = `[mcp_servers.${name}.`;
+  const names = [name, ...lines.map((l) => l.trim()).filter((l) => l.startsWith(under) && l.endsWith(']')).map((l) => l.slice('[mcp_servers.'.length, -1))];
+  return names.reduce(dropTomlTable, lines);
 }
 
 /** Remove one [mcp_servers.<name>] table. @param {string[]} lines @param {string} name */
@@ -192,6 +201,16 @@ function runClaude(exe, args) {
     execFile(file, list, options, (error, _out, err) => (error ? reject(new Error(String(err || error.message).trim().split('\n')[0])) : resolve(undefined))));
 }
 
+/** A config about to be changed: '' only when it isn't there yet. One that can't be read must not be replaced. @param {string} file */
+function readToChange(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === 'ENOENT') return '';
+    throw new Error(`${path.basename(file)} could not be read, so it was left alone.`);
+  }
+}
+
 /** @param {string} file */
 function read(file) {
   try {
@@ -225,15 +244,24 @@ export function hasServer(t, text, bridge) {
   }
 }
 
-/** Which apps are on this computer and which already have Keiroid. @param {Bridge} bridge */
-export async function status(bridge) {
+/**
+ * Which apps are on this computer and which already have Keiroid. `outdated`: connected and working, but through `older`,
+ * the way earlier versions did it (a whole Node per app).
+ * @param {Bridge} bridge @param {Bridge} [older]
+ */
+export async function status(bridge, older = bridge) {
   const hasClaude = Boolean(await findClaude());
+  const state = (/** @type {Target} */ t, /** @type {string} */ text) => {
+    const current = hasServer(t, text, bridge);
+    const outdated = !current && hasServer(t, text, older);
+    return { connected: current || outdated, outdated };
+  };
   return targets().map((t) => {
     // Claude Code keeps its user-wide servers in ~/.claude.json; `claude mcp add` writes them there.
-    if (t.kind === 'cli') return { id: t.id, name: t.name, installed: Boolean(hasClaude), connected: hasServer({ ...t, kind: 'json' }, read(path.join(homes().home, '.claude.json')), bridge), file: '', preview: `claude ${claudeArgs(bridge).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}` };
+    if (t.kind === 'cli') return { id: t.id, name: t.name, installed: Boolean(hasClaude), ...state({ ...t, kind: 'json' }, read(path.join(homes().home, '.claude.json'))), file: '', preview: `claude ${claudeArgs(bridge).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}` };
     const text = read(t.file);
     const installed = fs.existsSync(path.dirname(t.file));
-    return { id: t.id, name: t.name, installed, connected: hasServer(t, text, bridge), file: t.file, preview: preview(t, bridge) };
+    return { id: t.id, name: t.name, installed, ...state(t, text), file: t.file, preview: preview(t, bridge) };
   });
 }
 
@@ -295,7 +323,7 @@ export async function connect(id, bridge) {
     await runClaude(exe, claudeArgs(bridge));
     return 'Added to Claude Code';
   }
-  const before = read(t.file);
+  const before = readToChange(t.file);
   const after = t.kind === 'toml' ? mergeToml(before, bridge) : mergeJson(before, t.key ?? 'mcpServers', entryFor(t, bridge));
   fs.mkdirSync(path.dirname(t.file), { recursive: true });
   if (before) fs.writeFileSync(`${t.file}.bak`, before);
@@ -310,8 +338,8 @@ export function dropJson(text, key) {
   return `${JSON.stringify({ ...config, [key]: others }, null, 2)}\n`;
 }
 
-/** Take our table out of a Codex config. @param {string} text */
-export const dropToml = (text) => `${dropTomlTable(text.split(/\r?\n/), SERVER_NAME).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
+/** Take our server out of a Codex config. @param {string} text */
+export const dropToml = (text) => `${dropTomlServer(text.split(/\r?\n/), SERVER_NAME).join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()}\n`;
 
 /**
  * On uninstall: remove our entry from every app where it runs this install (keeping a .bak). An entry for another

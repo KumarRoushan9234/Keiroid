@@ -24,7 +24,7 @@ export class Menus {
     overlay.onView((wc) => {
       wc.on('blur', () => {
         setTimeout(() => {
-          if (this.open && !this.wc.isDestroyed()) this.wc.focus();
+          if (this.open && !wc.isDestroyed()) wc.focus();
         }, 0);
       });
     });

@@ -41,6 +41,10 @@ const ACT_DEADLINE_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const LOAD_GRACE_MS = 3000;
 const HANDOFF_TIMEOUT_MS = 180_000;
+/** A dialog open this long into a tool's work ends the call: the page is frozen until someone answers it. */
+const DIALOG_GRACE_MS = 300;
+/** These don't end when a dialog opens: they answer it, wait for the person, or run other tools that report it. */
+const DIALOG_PROOF_TOOLS = new Set(['dialog', 'handoff', 'act']);
 /** "More time" adds this much, up to HANDOFF_MAX_MS from the start. */
 const HANDOFF_EXTEND_MS = 180_000;
 const HANDOFF_MAX_MS = 15 * 60_000;
@@ -133,6 +137,9 @@ async function settled(wc, timeout = LOAD_TIMEOUT_MS, grace = LOAD_GRACE_MS) {
   }
 }
 
+/** @param {import('./cdp.js').OpenDialog} open */
+const dialogText = (open) => `${open.type === 'alert' ? 'an' : 'a'} ${open.type} dialog: "${open.message}".`;
+
 export class Agents extends EventEmitter {
   /**
    * @param {{ tabs: import('./tabs.js').Tabs, store: import('./store.js').Store, shields: import('./shields.js').Shields, dir: string, control?: BrowserControl, downloadsDir?: () => string, privateDirs?: string[] }} deps
@@ -166,6 +173,8 @@ export class Agents extends EventEmitter {
     this.sessions = new Map();
     /** The tabs each agent connection used, so they can be closed once it disconnects. @type {WeakMap<McpServer, Set<number>>} */
     this.used = new WeakMap();
+    /** Each connection's own id. @type {WeakMap<McpServer, string>} */
+    this.connections = new WeakMap();
     /** The MCP connection whose tool call is running: agent tabs belong to their connection, and names are per connection. */
     this.conn = new AsyncLocalStorage();
     this.logFile = path.join(dir, 'agent-log.json');
@@ -186,6 +195,8 @@ export class Agents extends EventEmitter {
 
   /** An agent disconnected: its tabs start their short wait before closing. @param {McpServer} mcp */
   finished(mcp) {
+    // Nobody is left to collect the handoffs it started in the background.
+    for (const [short, { connId }] of this.handoffs) if (connId === this.connections.get(mcp)) this.handoffs.delete(short);
     for (const id of this.used.get(mcp) ?? []) {
       const tab = this.tabs.get(id);
       if (tab?.owner === 'agent') tab.agentDone = Date.now();
@@ -447,7 +458,7 @@ export class Agents extends EventEmitter {
     }
     await cdp.watchDialogs(tab.wc).catch(() => {});
     const open = cdp.openDialog(tab.wc);
-    if (open && !opts.dialog) throw new Refused(`The page shows a ${open.type} dialog: "${open.message}". Answer it with the dialog tool first.`);
+    if (open && !opts.dialog) throw new Refused(`The page shows ${dialogText(open)} Answer it with the dialog tool first.`);
     return tab;
   }
 
@@ -604,6 +615,9 @@ export class Agents extends EventEmitter {
       else this.tabs.activate(tab.id);
       this.changed();
     });
+    // The tab stays awake while you are at it, however long that takes.
+    tab.busy++;
+    void answered.then(() => { tab.busy--; });
     return Object.assign(answered, { id });
   }
 
@@ -645,7 +659,7 @@ export class Agents extends EventEmitter {
   async passCheck(t, agent) {
     // A dialog stops the page: report it instead of reading the page (which would wait for the dialog).
     const open = cdp.openDialog(t.wc);
-    if (open) return `\nThe page opened a ${open.type} dialog: "${open.message}". Answer it with the dialog tool.`;
+    if (open) return `\nThe page opened ${dialogText(open)} Answer it with the dialog tool.`;
     let check = await this.pageCheck(t);
     if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. If it stops you, call handoff.`;
     const until = Date.now() + CHECK_SETTLE_MS;
@@ -768,6 +782,7 @@ export class Agents extends EventEmitter {
     const who = () => agentName(mcp.server.getClientVersion()?.name);
     // One MCP connection: its tabs, names and background handoffs stay its own.
     const connId = crypto.randomUUID();
+    this.connections.set(mcp, connId);
 
     /**
      * Wrap a tool: pause check, activity bar, action log, errors as tool errors.
@@ -789,7 +804,21 @@ export class Agents extends EventEmitter {
       const started = Date.now();
       /** Tabs this call works in: they stay awake until it ends. @type {Set<import('./tabs.js').Tab>} */
       const held = new Set();
-      const hold = (/** @type {import('./tabs.js').Tab} */ t) => { if (!held.has(t)) { held.add(t); t.busy++; } };
+      /** @type {(() => void)[]} */
+      const stops = [];
+      /** @type {(answer: any) => void} */
+      let interrupt = () => {};
+      const frozen = new Promise((resolve) => { interrupt = resolve; });
+      const hold = (/** @type {import('./tabs.js').Tab} */ t) => {
+        if (held.has(t)) return;
+        held.add(t);
+        t.busy++;
+        if (DIALOG_PROOF_TOOLS.has(tool) || args.handoff) return;
+        stops.push(cdp.onDialog(t.wc, () => setTimeout(() => {
+          const open = t.wc.isDestroyed() ? null : cdp.openDialog(t.wc);
+          if (open) interrupt(text(`Tab ${t.id} opened ${dialogText(open)} Answer it with the dialog tool.`));
+        }, DIALOG_GRACE_MS)));
+      };
       if (tab) hold(tab);
       /** For the timeline: tools say here which tab they opened, which control they used, and how it ended. @type {{ tab?: number, target?: string, note?: string, hold: typeof hold }} */
       const ctx = { tab: tabId, hold };
@@ -811,7 +840,7 @@ export class Agents extends EventEmitter {
         this.used.set(mcp, set);
       };
       try {
-        const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => run(args, agent, ctx)));
+        const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => Promise.race([run(args, agent, ctx), frozen])));
         used();
         await this.hideSecrets(ctx.tab, result);
         this.announcePopups(tabId, result);
@@ -827,6 +856,7 @@ export class Agents extends EventEmitter {
         return fail(error instanceof Error ? error.message : String(error));
       } finally {
         for (const t of held) t.busy--;
+        for (const stop of stops) stop();
       }
     };
 
@@ -933,6 +963,9 @@ ${formatRead(page, max_chars)}`);
       this.tabs.capAgentTabs(AGENT_TAB_CAP);
       const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
       ctx.hold(opened);
+      ctx.tab = opened.id;
+      // Before the page can open one: an alert as it loads would freeze the read below.
+      await cdp.watchDialogs(opened.wc).catch(() => {});
       if (signed_in) {
         try {
           const site = siteOf(target);
@@ -1617,7 +1650,7 @@ ${formatRead(page, max_chars)}`);
         const next = existing ? s.widgets.map((w) => (w.id === existing.id ? { ...w, ...widget } : w)) : [...s.widgets, { ...widget, id: `w-${Math.random().toString(36).slice(2, 8)}` }];
         control.setSettings({ widgets: next });
         const saved = this.store.settings.widgets;
-        return text(saved.length === next.length ? `${existing ? 'Updated' : 'Added'} the ${widget.type} widget (${saved[saved.length - 1]?.id}). Up to 12 widgets.` : 'Could not add it: up to 12 widgets.');
+        return text(saved.length === next.length ? `${existing ? 'Updated' : 'Added'} the ${widget.type} widget (${existing?.id ?? saved[saved.length - 1]?.id}). Up to 12 widgets.` : 'Could not add it: up to 12 widgets.');
       }
       if (action === 'remove-widget') {
         if (!id || !s.widgets.some((w) => w.id === id)) throw new Refused('Unknown widget id. Call newtab widgets.');

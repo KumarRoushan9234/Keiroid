@@ -128,7 +128,7 @@ $('address').addEventListener('input', () => {
 });
 $('address').addEventListener('blur', () => showSuggestions([]));
 $('address').addEventListener('keydown', (e) => {
-  if (!suggest.open) return;
+  if (!suggest.open || e.isComposing) return;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     moveSuggestion(e.key === 'ArrowDown' ? 1 : -1);
@@ -875,6 +875,9 @@ const clock = (at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit'
 function timeline() {
   const log = state.agents.log;
   if (!log.length) return h('div', { class: 'section' }, h('h3', {}, 'Timeline'), h('div', { class: 'empty' }, 'No agent activity yet.'));
+  // Pictures and marks of steps that have left the timeline go with them.
+  const kept = new Set(log.map((e) => e.id));
+  for (const ids of [shotCache, openShots, seenSteps]) for (const id of ids.keys()) if (!kept.has(id)) ids.delete(id);
   const groups = sessions(log);
   const more = h('button', { class: 'icon', icon: 'menu', title: 'More', 'aria-label': 'More',
     onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('agents:export-menu', { x: Math.round(r.right), y: Math.round(r.bottom + 4) }); } });

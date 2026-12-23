@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { displayUrl, searchFor } from '../src/shared/address.js';
-import { safeName, uniquePath } from '../src/shared/downloads.js';
+import { Downloads, safeName, uniquePath } from '../src/shared/downloads.js';
 import { markdownToHtml, readingMinutes } from '../src/shared/reader-view.js';
 import { cleanTab } from '../src/main/session.js';
 import { DEFAULTS, cleanSettings } from '../src/shared/settings.js';
@@ -117,4 +120,28 @@ test('chromiumSwitches: memory saver and DevTools port', async () => {
   assert.equal(off['process-per-site'], undefined);
   assert.equal(off['disable-features'], 'CalculateNativeWinOcclusion');
   assert.equal(off['remote-debugging-port'], '9333');
+});
+
+/** A download as Electron hands it over. @param {string} name */
+function item(name) {
+  return Object.assign(new EventEmitter(), { getFilename: () => name, setSavePath() {}, getURL: () => 'https://a.example/f', getTotalBytes: () => 10, getReceivedBytes: () => 0, isPaused: () => false, cancel() {} });
+}
+
+test('downloads: two files with one name at once get two names, and a running download never leaves the list', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keiroid-dl-'));
+  const downloads = new Downloads({ file: path.join(dir, 'list.json'), folder: () => dir, ask: () => false, choose: () => undefined });
+  const session = new EventEmitter();
+  downloads.attach(/** @type {any} */ (session), 'user');
+  const first = item('report.pdf');
+  session.emit('will-download', {}, first);
+  session.emit('will-download', {}, item('report.pdf'));
+  assert.deepEqual(downloads.entries.map((e) => e.name), ['report.pdf', 'report (1).pdf']);
+  for (let i = 0; i < 120; i++) {
+    const small = item(`f${i}.txt`);
+    session.emit('will-download', {}, small);
+    small.emit('done', {}, 'completed');
+  }
+  assert.equal(downloads.entries.filter((e) => e.state === 'progressing').length, 2, 'both are still listed');
+  assert.ok(downloads.entries.length <= 100);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

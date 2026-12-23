@@ -64,7 +64,9 @@ export class Chats {
   flush() {
     clearTimeout(this.timer);
     try {
-      fs.writeFileSync(this.file, JSON.stringify(this.list.filter((c) => c.items.length)), { mode: 0o600 });
+      // Through a second file, so a crash never leaves half of one.
+      fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.list.filter((c) => c.items.length)), { mode: 0o600 });
+      fs.renameSync(`${this.file}.tmp`, this.file);
     } catch (error) {
       console.error('Could not save chats:', error);
     }

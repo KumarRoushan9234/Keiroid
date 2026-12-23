@@ -115,6 +115,7 @@ export class Notices {
 
   /** Send the list and colours to the stack. */
   send() {
+    if (!this.list.length && !this.overlay.instance) return; // nothing to show, and nothing showing
     if (!this.wc.isDestroyed() && !this.wc.isLoading()) this.wc.send('notices', this.list, this.options.theme());
   }
 }
