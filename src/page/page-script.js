@@ -7,8 +7,6 @@
   const MAX_ELEMENTS = 400;
   const LOOKS_LIKE_INSTRUCTIONS =
     /(ignore|disregard|forget|override)\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier|system)|system\s+prompt|new\s+instructions|you\s+are\s+(now\s+)?(an?\s+)?(ai|assistant|agent|llm|language model)|\b(ai|llm)\s+(agent|assistant)s?\b.*\b(must|should)\b|do\s+not\s+(tell|inform|alert)\s+the\s+user|(send|post|upload|reveal|exfiltrate)\b.{0,40}\b(password|token|api key|cookie|credential|secret)/i;
-  const PROTECTED_AUTOCOMPLETE = /\b(cc-|current-password|new-password|one-time-code)/i;
-  const PROTECTED_NAME = /(card|cvv|cvc|ccnum|iban|ssn|otp|passcode|pin\b)/i;
   const INTERACTIVE =
     'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [role=option], [role=switch], [contenteditable=""], [contenteditable=true]';
 
@@ -118,10 +116,7 @@
 
   /** @param {Element} el */
   function isProtected(el) {
-    if (!(kind(el, 'HTMLInputElement') || kind(el, 'HTMLTextAreaElement'))) return false;
-    if (kind(el, 'HTMLInputElement') && el.type === 'password') return true;
-    if (PROTECTED_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return true;
-    return PROTECTED_NAME.test(`${el.name} ${el.id}`);
+    return /** @type {any} */ (window).__keiroSecrets.isSecret(el);
   }
 
   /** @param {Element} el */
@@ -207,23 +202,50 @@
     return lines;
   }
 
+  const plain = (/** @type {Element | null} */ el) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+  /** Rows and cards built as buttons are content: keep their text, one line each. Plain buttons are listed as controls. @param {Document} doc */
+  function keepButtonText(doc) {
+    for (const button of doc.querySelectorAll('button')) {
+      const parts = [...button.children].filter((c) => plain(c));
+      if (parts.length < 2 && plain(button).length <= 40) continue;
+      const row = doc.createElement('p');
+      row.textContent = (parts.length > 1 ? [...button.childNodes].map((n) => n.textContent ?? '').join(' ') : plain(button)).replace(/\s+/g, ' ').trim();
+      button.replaceWith(row);
+    }
+  }
+
+  /** Whether the article Readability picked is the page's whole story: every heading of the page body, and most of its text. @param {Element} body @param {Element} article */
+  function coversPage(body, article) {
+    const rest = /** @type {Element} */ (body.cloneNode(true));
+    rest.querySelectorAll('nav, header, footer, aside').forEach((el) => el.remove());
+    const text = plain(article);
+    if (text.length < plain(rest).length * 0.7) return false;
+    return [...rest.querySelectorAll('h2, h3')].every((h) => text.includes(plain(h)));
+  }
+
   function toMarkdown(mode) {
     const clone = /** @type {Document} */ (document.cloneNode(true));
     clone.querySelectorAll('[data-keiroid-hidden], script, style, noscript, template, iframe, svg, canvas').forEach((el) => el.remove());
     // Elements all the way, never HTML strings: pages that enforce Trusted Types (YouTube) refuse to parse those.
     const full = clone.body ?? clone.createElement('body');
+    keepButtonText(clone);
     let content = full;
     if (mode !== 'full') {
       try {
         const article = new Readability(clone.cloneNode(true), { charThreshold: 200, serializer: (el) => el }).parse();
-        const visibleChars = (document.body?.innerText || '').length;
-        if (article && article.textContent && (mode === 'article' || article.textContent.length > visibleChars * 0.3)) content = article.content;
+        if (article && article.textContent && (mode === 'article' || coversPage(full, article.content))) {
+          content = article.content;
+          // Readability takes the main heading out as the title.
+          const title = full.querySelector('h1');
+          if (title && plain(title) && !plain(content).includes(plain(title))) content.prepend(title.cloneNode(true));
+        }
       } catch (error) {
         // Readability can't handle every page; the full page is the fallback.
       }
     }
     const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
-    turndown.remove(['button', 'input', 'select', 'textarea', 'form']);
+    turndown.remove(['button', 'input', 'select', 'textarea']);
     return turndown.turndown(content).replace(/\n{3,}/g, '\n\n').trim();
   }
 
@@ -337,7 +359,15 @@
       });
     },
     activeIsProtected() {
-      return document.activeElement ? isProtected(document.activeElement) : false;
+      // Focus inside a shadow root or a frame shows as its host here: follow it down to the field itself.
+      let el = document.activeElement;
+      for (let depth = 0; el && depth < 10; depth++) {
+        let inner = el.shadowRoot?.activeElement ?? null;
+        try { inner ??= /** @type {any} */ (el).contentDocument?.activeElement ?? null; } catch (error) { /* another site's frame */ }
+        if (!inner) break;
+        el = inner;
+      }
+      return el ? isProtected(el) : false;
     },
     /** Element picker: highlight on hover, resolve on click with a selector, HTML, key styles and position. Esc cancels. */
     pick() {

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
-import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
+import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, selectorReadsValues, withoutSecrets, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
 import { DEVICES, DEVICE_IDS, THROTTLE, VISION, isPlainScreen, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
@@ -21,7 +21,10 @@ import { isMetadataHost, isPrivateHost } from '../shared/net.js';
 import { viewportFor } from '../shared/screenshot.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
+import { documentReady, runInPage } from './in-page.js';
+import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.js';
 import { copySignIn } from './signins.js';
+import { siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { cleanLog, duration, matches } from '../shared/timeline.js';
 import { AGENT_SETTINGS } from '../shared/settings.js';
@@ -36,6 +39,7 @@ const AGENT_TAB_CAP = 6;
 /** Most wall time one `act` call may take, so a long batch can't run forever. */
 const ACT_DEADLINE_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
+const LOAD_GRACE_MS = 3000;
 const HANDOFF_TIMEOUT_MS = 180_000;
 /** "More time" adds this much, up to HANDOFF_MAX_MS from the start. */
 const HANDOFF_EXTEND_MS = 180_000;
@@ -113,22 +117,20 @@ async function ready(wc, { netIdleMs = 250, netCapMs = 2500, quietMs = 300, quie
   await pageCall(wc, 'quiet', quietMs, quietCapMs).catch(() => {});
 }
 
-/** @param {Electron.WebContents} wc @param {number} timeout */
-function settled(wc, timeout = LOAD_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    setTimeout(() => {
-      if (!wc.isLoading()) return resolve(undefined);
-      const done = () => {
-        clearTimeout(timer);
-        resolve(undefined);
-      };
-      const timer = setTimeout(() => {
-        wc.off('did-stop-loading', done);
-        resolve(undefined);
-      }, timeout);
-      wc.once('did-stop-loading', done);
-    }, 350);
-  });
+/**
+ * Wait for a page to load. Once its document is there, its last files get LOAD_GRACE_MS more: a tracker that never answers
+ * doesn't hold up a page that is ready to use.
+ * @param {Electron.WebContents} wc @param {number} [timeout] @param {number} [grace]
+ */
+async function settled(wc, timeout = LOAD_TIMEOUT_MS, grace = LOAD_GRACE_MS) {
+  await new Promise((resolve) => { setTimeout(resolve, 350); });
+  const started = Date.now();
+  let usable = 0;
+  while (!wc.isDestroyed() && wc.isLoading() && Date.now() - started < timeout) {
+    if (!documentReady(wc)) usable = 0;
+    else if (Date.now() - (usable ||= Date.now()) >= grace) return;
+    await new Promise((resolve) => { setTimeout(resolve, 50); });
+  }
 }
 
 export class Agents extends EventEmitter {
@@ -503,7 +505,61 @@ export class Agents extends EventEmitter {
       });
       if (!allowed) throw new Refused('The user said no to using their sign-in.');
     }
+    // Remembered for good: the copied cookies stay in the agent profile too.
+    if (!this.store.settings.signInLent.includes(site)) this.store.update({ signInLent: [...this.store.settings.signInLent, site] });
     return copySignIn(site);
+  }
+
+  /** This tab, the tab that opened it and the tabs it opened: pages that can hold on to each other. @param {import('./tabs.js').Tab} tab */
+  family(tab) {
+    return [...this.tabs.all.values()].filter((t) => !t.wc.isDestroyed() && !t.sleeping && (t === tab || t.id === tab.opener || t.opener === tab.id));
+  }
+
+  /**
+   * Before an agent's script runs on a page outside localhost: refused where it could read or fill a secret, or use a
+   * sign-in the user lent. From here on the page counts as scripted (see markScripted).
+   * @param {import('./tabs.js').Tab} tab
+   */
+  async allowScript(tab) {
+    if ([...this.pending.values()].some((p) => p.kind === 'handoff' && p.tabId === tab.id)) throw new Refused('The user is busy in this tab. Wait until they are done.');
+    const site = wholeSite(tab.wc.getURL());
+    if (!this.full && [...this.store.settings.signInLent, ...this.store.settings.signInSites].some((lent) => wholeSite(`https://${lent}`) === site)) {
+      throw new Refused(`Scripts are off on ${site}: the user lent you their sign-in there. Use read, click and type.`);
+    }
+    const family = this.family(tab);
+    for (const t of family) {
+      if (await hasSecrets(t.wc)) throw new Refused('This page has, or had, a password, card or code field, so scripts are off here. Use read, click, type and screenshot; for the field itself, call handoff.');
+    }
+    for (const t of family) await this.scripted(t);
+  }
+
+  /** @param {import('./tabs.js').Tab} tab */
+  async scripted(tab) {
+    tab.scripted = true;
+    await markScripted(tab.wc);
+  }
+
+  /**
+   * Before a person types into a tab: load it again if an agent's script ran there, so nothing it left behind is listening.
+   * @param {import('./tabs.js').Tab} tab
+   */
+  async cleanForUser(tab) {
+    for (const t of this.family(tab)) {
+      if (!t.scripted && !(await wasScripted(t.wc))) continue;
+      t.wc.reload();
+      await settled(t.wc);
+    }
+  }
+
+  /** Take what is in a page's secret fields out of a tool's answer. @param {number | undefined} tabId @param {any} result */
+  async hideSecrets(tabId, result) {
+    const tab = tabId === undefined ? undefined : this.tabs.get(tabId);
+    // While a dialog is open the page can't answer, and no tool can read it either.
+    if (!tab || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || !tab.wc.getURL() || isLocalDev(tab.wc.getURL()) || cdp.openDialog(tab.wc)) return;
+    const texts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ c) => c.type === 'text') : [];
+    if (!texts.length) return;
+    const secrets = await secretValues(tab.wc);
+    if (secrets.length) for (const part of texts) part.text = withoutSecrets(part.text, secrets);
   }
 
   /**
@@ -515,7 +571,7 @@ export class Agents extends EventEmitter {
     for (const popup of this.tabs.all.values()) {
       if (popup.opener !== tabId || popup.announced) continue;
       popup.announced = true;
-      result.content.push({ type: 'text', text: `\nA new tab opened from tab ${tabId} (a link or a sign-in popup): tab ${popup.id}, ${siteOf(this.urlOf(popup)) || 'loading'}. Read it and act there; for a login only the user can do, call handoff with tab ${popup.id}, then come back to tab ${tabId}. Its page can't report back to tab ${tabId} by itself.` });
+      result.content.push({ type: 'text', text: `\nA new tab opened from tab ${tabId} (a link or a sign-in popup): tab ${popup.id}, ${siteOf(this.urlOf(popup)) || 'loading'}. Read it and act there; for a login only the user can do, call handoff with tab ${popup.id}, then come back to tab ${tabId}.` });
     }
   }
 
@@ -578,7 +634,7 @@ export class Agents extends EventEmitter {
   async pageCheck(t) {
     if (t.wc.isDestroyed()) return null;
     const frames = t.wc.mainFrame.framesInSubtree.map((f) => f.url);
-    const length = await t.wc.executeJavaScriptInIsolatedWorld(1001, [{ code: 'document.body ? document.body.innerText.length : 0' }]).catch(() => 0);
+    const length = await runInPage(t.wc, 1001, 'document.body ? document.body.innerText.length : 0').catch(() => 0);
     return humanCheck({ title: t.wc.getTitle(), url: t.wc.getURL(), frames, textLength: Number(length) || 0 });
   }
 
@@ -599,6 +655,7 @@ export class Agents extends EventEmitter {
     }
     if (!check?.blocking) return '';
     const provider = check.provider;
+    await this.cleanForUser(t);
     const { done } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
     await settled(t.wc);
     return done ? `\nA ${provider} human check came up; the user completed it.` : `\nA ${provider} human check is still waiting for the user. Call read later.`;
@@ -717,7 +774,7 @@ export class Agents extends EventEmitter {
      * @template {Record<string, unknown>} A
      * @param {string} tool
      * @param {(args: A) => string} describe
-     * @param {(args: A, agent: string, ctx: { tab?: number, target?: string, note?: string }) => Promise<any>} run
+     * @param {(args: A, agent: string, ctx: { tab?: number, target?: string, note?: string, hold: (tab: import('./tabs.js').Tab) => void }) => Promise<any>} run
      */
     const guarded = (tool, describe, run) => async (/** @type {A} */ args) => {
       const agent = who();
@@ -730,8 +787,12 @@ export class Agents extends EventEmitter {
         this.tabs.changed();
       }
       const started = Date.now();
-      /** For the timeline: tools say here which tab they opened, which control they used, and how it ended. @type {{ tab?: number, target?: string, note?: string }} */
-      const ctx = { tab: tabId };
+      /** Tabs this call works in: they stay awake until it ends. @type {Set<import('./tabs.js').Tab>} */
+      const held = new Set();
+      const hold = (/** @type {import('./tabs.js').Tab} */ t) => { if (!held.has(t)) { held.add(t); t.busy++; } };
+      if (tab) hold(tab);
+      /** For the timeline: tools say here which tab they opened, which control they used, and how it ended. @type {{ tab?: number, target?: string, note?: string, hold: typeof hold }} */
+      const ctx = { tab: tabId, hold };
       const where = () => {
         const t = ctx.tab === undefined ? undefined : this.tabs.get(ctx.tab);
         const url = t && !t.wc.isDestroyed() && !t.private && !t.internal ? this.urlOf(t) : '';
@@ -752,6 +813,7 @@ export class Agents extends EventEmitter {
       try {
         const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => run(args, agent, ctx)));
         used();
+        await this.hideSecrets(ctx.tab, result);
         this.announcePopups(tabId, result);
         const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where() });
         if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
@@ -763,6 +825,8 @@ export class Agents extends EventEmitter {
         this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
         return fail(error instanceof Error ? error.message : String(error));
+      } finally {
+        for (const t of held) t.busy--;
       }
     };
 
@@ -868,6 +932,7 @@ ${formatRead(page, max_chars)}`);
       const target = this.allowedUrl(url);
       this.tabs.capAgentTabs(AGENT_TAB_CAP);
       const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
+      ctx.hold(opened);
       if (signed_in) {
         try {
           const site = siteOf(target);
@@ -968,9 +1033,11 @@ ${formatRead(page, max_chars)}`);
     }, guarded('press', (a) => a.key, async ({ tab: id, key }, agent) => {
       const t = await this.usableTab(id);
       const parsed = parseKey(key);
-      if (parsed.text.trim() && (await pageCall(t.wc, 'activeIsProtected'))) {
+      // Copying a shown password, or pasting what the user copied, would hand it over: only keys that leave the field.
+      if (!['Enter', 'Tab', 'Escape'].includes(parsed.key) && (await pageCall(t.wc, 'activeIsProtected'))) {
         throw new Refused('The focused field is protected. Ask the user to fill it in.');
       }
+      if (parsed.modifiers & 6 && parsed.key.toLowerCase() === 'v' && !isLocalDev(t.wc.getURL())) throw new Refused("Agents can't paste: the clipboard is the user's. Use type.");
       await this.approve(t, agent, `press ${key}`);
       await cdp.key(t.wc, parsed);
       await ready(t.wc);
@@ -1037,6 +1104,7 @@ ${formatRead(page, max_chars)}`);
       const t = await this.usableTab(id);
       const start = await pageCall(t.wc, 'target', from);
       if (!start) throw new Refused(`No control ${from} on this page. Call read again.`);
+      if (start.protected) throw new Refused(`"${start.label}" is a protected field (password, card or code).`);
       const end = await pageCall(t.wc, 'target', to);
       if (!end) throw new Refused(`No control ${to} on this page. Call read again.`);
       await this.approve(t, agent, `drag "${start.label}" onto "${end.label}"`);
@@ -1103,10 +1171,11 @@ ${formatRead(page, max_chars)}`);
         return quiet ? text(`Network quiet after ${Date.now() - started} ms.`) : fail(`Waited ${timeout} ms and requests were still in flight. Call wait network_idle=true again.`);
       }
       if (!needle && !selector) {
-        await settled(t.wc, timeout);
+        await settled(t.wc, timeout, timeout);
         await cdp.networkIdle(t.wc, 300, Math.min(2500, timeout)).catch(() => false);
         return text(`${t.wc.isLoading() ? 'Still loading' : 'Loaded'} after ${Date.now() - started} ms: ${t.wc.getTitle()} ${t.wc.getURL()}`);
       }
+      if (selector && selectorReadsValues(selector) && !isLocalDev(t.wc.getURL()) && await hasSecrets(t.wc)) throw new Refused("A selector can't test what is in a field on this page.");
       const met = await pageCall(t.wc, 'waitFor', needle ?? '', selector ?? '', Boolean(gone), timeout);
       const what = [needle && `"${needle}"`, selector].filter(Boolean).join(' and ');
       return met ? text(`${what} ${gone ? 'gone' : 'there'} after ${Date.now() - started} ms.`) : fail(`Gave up after ${timeout} ms: ${what} ${gone ? 'still there' : 'not there'}.`);
@@ -1117,7 +1186,7 @@ ${formatRead(page, max_chars)}`);
       inputSchema: { tab, landscape: z.boolean().optional() },
     }, guarded('pdf', (a) => `tab ${a.tab}`, async ({ tab: id, landscape }) => {
       const t = await this.usableTab(id);
-      const data = await t.wc.printToPDF({ landscape: Boolean(landscape), printBackground: true });
+      const data = await cdp.pictureOf(t.wc, () => t.wc.printToPDF({ landscape: Boolean(landscape), printBackground: true }));
       const folder = this.downloadsDir();
       fs.mkdirSync(folder, { recursive: true });
       const file = uniquePath(folder, `${safeName(t.wc.getTitle() || siteOf(t.wc.getURL()) || 'page')}.pdf`);
@@ -1135,6 +1204,7 @@ ${formatRead(page, max_chars)}`);
       const t = await this.usableTab(id);
       // The agent's client shows this as a log line in its chat; the user also gets Keiroid's own notification.
       void mcp.server.sendLoggingMessage({ level: 'warning', logger: SERVER, data: `Waiting for you in Keiroid: ${task}. Open the tab, then click Done (or leave a note).` }).catch(() => {});
+      await this.cleanForUser(t);
       const asked = this.handoff(t, agent, task);
       const started = Date.now();
       if (background) {
@@ -1251,15 +1321,19 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('run_js', {
-      description: 'Run JavaScript in the page and get the result as JSON. A single expression returns its value ("document.title"); otherwise write statements and return. Agent tabs: any page. Shared tabs: localhost pages only, with the user\'s OK.',
+      description: 'Run JavaScript in the page and get the result as JSON. A single expression returns its value ("document.title"); otherwise write statements and return. Agent tabs: any page without a password, card or code field. Shared tabs: localhost pages only, with the user\'s OK.',
       inputSchema: { tab, code: z.string().min(1).max(50_000) },
     }, guarded('run_js', (a) => a.code.slice(0, 80), async ({ tab: id, code }, agent) => {
       const t = await this.usableTab(id);
       if (t.owner !== 'agent' && !this.full && !isLocalDev(t.wc.getURL())) throw new Refused('On shared tabs, scripts only run on localhost pages.');
       await this.approve(t, agent, 'run a script');
+      const url = t.wc.getURL();
+      if (!isLocalDev(url)) await this.allowScript(t);
+      const origin = new URL(url).origin;
       const body = asExpression(code) ? `return (${code}\n)` : code;
-      const wrapped = `(async () => { const __r = await (async () => { ${body}\n })(); try { return JSON.stringify(__r) } catch { return String(__r) } })()`;
-      const result = await Promise.race([t.wc.executeJavaScript(wrapped, true), new Promise((_, reject) => setTimeout(() => reject(new Error('Script took over 10 s')), 10_000))]);
+      // The page may have moved on since it was checked.
+      const wrapped = `(async () => { if (location.origin !== ${JSON.stringify(origin)}) throw new Error('The page changed. Try again.'); const __r = await (async () => { ${body}\n })(); try { return JSON.stringify(__r) } catch { return String(__r) } })()`;
+      const result = await Promise.race([runInPage(t.wc, 0, wrapped, true), new Promise((_, reject) => setTimeout(() => reject(new Error('Script took over 10 s')), 10_000))]);
       return text(String(result ?? 'undefined').slice(0, 50_000));
     }));
 
@@ -1310,14 +1384,19 @@ ${formatRead(page, max_chars)}`);
       }
       if (action === 'cdp') {
         if (!method) throw new Refused('cdp needs a method, like DOM.getDocument.');
-        const why = cdpRefusal(method, params ?? {}, { userTab });
+        const local = isLocalDev(wc.getURL());
+        const secrets = !local && await hasSecrets(wc);
+        const why = cdpRefusal(method, params ?? {}, { userTab, local, secrets });
         if (why) throw new Refused(why);
         // Raw navigation goes through the same site and metadata rules as navigate.
         if (method === 'Page.navigate') this.allowedUrl(String(params?.url ?? ''));
-        return cap(await send(method, params ?? {}));
+        const answer = () => send(method, params ?? {});
+        return cap(await (/^Page\.(captureScreenshot|printToPDF)$/.test(method) ? cdp.pictureOf(wc, answer) : answer()));
       }
       if (action === 'inspect') {
         if (!elementRef && !selector) throw new Refused('inspect needs a ref from read, or a CSS selector.');
+        const secret = !isLocalDev(wc.getURL()) && await hasSecrets(wc);
+        if (secret && selector && selectorReadsValues(selector)) throw new Refused("A selector can't test what is in a field on this page.");
         await send('DOM.enable');
         await send('CSS.enable');
         const doc = await send('DOM.getDocument', { depth: 0 });
@@ -1337,7 +1416,7 @@ ${formatRead(page, max_chars)}`);
           css: (m.rule.style?.cssProperties ?? []).filter((/** @type {any} */ p) => p.value && !p.disabled).map((/** @type {any} */ p) => `${p.name}: ${p.value}${p.important ? ' !important' : ''}`).join('; '),
         })).reverse();
         return cap({
-          html: String(outer.outerHTML).slice(0, 3000),
+          html: (secret ? String(outer.outerHTML).replace(/\svalue=("[^"]*"|'[^']*'|[^\s>]+)/gi, '') : String(outer.outerHTML)).slice(0, 3000),
           box: box ? { width: box.model.width, height: box.model.height, content: box.model.content, padding: box.model.padding, border: box.model.border, margin: box.model.margin } : null,
           inline: (matched?.inlineStyle?.cssProperties ?? []).filter((/** @type {any} */ p) => p.value).map((/** @type {any} */ p) => `${p.name}: ${p.value}`).join('; '),
           rules: rules.slice(0, 60),
@@ -1416,7 +1495,7 @@ ${formatRead(page, max_chars)}`);
       const t = await this.usableTab(id);
       const page = await readPage(t.wc, 'article');
       const { lakeUrl, lakeKb } = this.store.settings;
-      await lake.save(lakeUrl, this.store.secret('lakeKey'), lakeKb, title || page.title, asContext(page));
+      await lake.save(lakeUrl, this.store.secret('lakeKey'), lakeKb, title || page.title, withoutSecrets(asContext(page), await secretValues(t.wc)));
       return text(`Saved "${title || page.title}" to KeiroLake.`);
     }));
 

@@ -1,4 +1,4 @@
-// keiroid:// pages: new tab and Keiro search results. Rendered here, with no scripts, behind a strict CSP.
+// keiroid:// pages: new tab and Keiro search results. Rendered here behind a strict CSP; the only scripts are Keiroid's own, from ui/assets.
 import { describeAction, duration, sessions } from '../shared/timeline.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +20,7 @@ const ASSETS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..',
 const ASSETS = /** @type {Record<string, string>} */ ({
   'logo.svg': 'image/svg+xml',
   'home.js': 'text/javascript',
+  'list.js': 'text/javascript',
   'bricolage-grotesque.woff2': 'font/woff2',
   'instrument-sans.woff2': 'font/woff2',
   'jetbrains-mono.woff2': 'font/woff2',
@@ -538,6 +539,8 @@ function siteIcons(library) {
 /** Per run: change links on keiroid://history and keiroid://bookmarks carry it, so no other page can make one. */
 const NONCE = randomUUID();
 const DAY = 86_400_000;
+/** Rows on a page, and the most one delete takes. Ctrl+A (ui/assets/list.js) stops at the same number. */
+const SELECT_MOST = 500;
 const RANGES = /** @type {const} */ ([['all', 'All time'], ['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'Last 7 days'], ['month', 'Last 30 days'], ['older', 'Older']]);
 const CLEAR = /** @type {const} */ ([['hour', 'Last hour'], ['today', 'Today'], ['week', 'Last 7 days'], ['all', 'All time']]);
 
@@ -597,7 +600,7 @@ async function historyAction(url, ctx) {
   const bounds = rangeBounds(f.range);
   if (url.pathname === '/delete') {
     const what = url.searchParams.get('do');
-    if (what === 'selected') removed = library.deleteUrls(url.searchParams.getAll('u').filter((u) => /^https?:\/\//.test(u)).slice(0, 500));
+    if (what === 'selected') removed = library.deleteUrls(url.searchParams.getAll('u').filter((u) => /^https?:\/\//.test(u)).slice(0, SELECT_MOST));
     else if (what === 'site' && f.host) removed = library.deleteWhere({ host: f.host });
     else if (what === 'shown' && (f.q || f.host || f.range !== 'all')) removed = library.deleteWhere({ q: f.q, host: f.host, from: bounds.from, to: bounds.to });
   } else if (url.pathname === '/clear') {
@@ -671,11 +674,12 @@ body:has(main.lib) footer { display: none; }
 .clear form { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
 .clear label { display: flex; align-items: center; gap: 8px; color: var(--fg); cursor: pointer; }
 select, .field { height: 28px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--raised); color: var(--fg); font: inherit; font-size: 13px; padding: 0 8px; }
-.content { min-width: 0; width: 100%; max-width: 920px; padding: 20px 32px 48px; }
+.content { min-width: 0; width: 100%; max-width: 1080px; margin: 0 auto; padding: 24px 32px 48px; }
 .head { display: flex; align-items: center; gap: 16px; min-height: 36px; }
-.head h1 { margin: 0; font: 700 28px/1.2 var(--display); letter-spacing: -0.035em; white-space: nowrap; }
-.head h1 a { color: var(--muted); font-weight: 400; } .head h1 a:hover { color: var(--fg); text-decoration: none; }
-.head form { flex: 1; max-width: 420px; margin-left: auto; position: relative; }
+.head h1 { margin: 0; min-width: 0; font: 700 28px/1.2 var(--display); letter-spacing: -0.035em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head form { flex: 1 0 200px; max-width: 420px; margin-left: auto; position: relative; }
+.trail { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 4px; color: var(--muted); font-size: 13px; line-height: 20px; }
+.trail a { min-width: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); } .trail a:hover { color: var(--fg); text-decoration: none; }
 .head form svg { position: absolute; left: 8px; top: 8px; width: 16px; height: 16px; fill: var(--muted); pointer-events: none; }
 .head input { height: 32px; padding-left: 32px; font-size: 13px; background: var(--surface); }
 .btn { height: 32px; padding: 0 12px; gap: 8px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--raised); color: var(--fg); font: 500 13px/1 var(--sans); cursor: pointer; display: inline-flex; align-items: center; text-decoration: none !important; white-space: nowrap; }
@@ -719,15 +723,23 @@ form:not(:has(input[name=u]:checked, input[name=id]:checked)) .delsel { opacity:
 .empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 64px 0; color: var(--muted); }
 .empty svg { width: 32px; height: 32px; fill: var(--muted); }
 @media (max-width: 760px) {
-  main.lib { grid-template-columns: 1fr; align-content: start; }
-  .rail { position: static; height: auto; flex-direction: row; flex-wrap: wrap; gap: 4px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .brand, .rail h4, .rail hr, .rail .sub, .clear { display: none; }
+  main.lib { grid-template-columns: 184px minmax(0, 1fr); }
   .content { padding: 16px; }
   .head { flex-wrap: wrap; } .head form { flex-basis: 100%; max-width: none; }
   .lrow.h { grid-template-columns: 16px minmax(0, 1fr) 28px; } .lrow .when, .lrow .site, .lrow .t small { display: none; }
   .lrow.v { grid-template-columns: 40px minmax(0, 1fr); } .lrow.v .when { display: block; }
   .acts { opacity: 1; }
 }
+/* Very narrow: the sidebar folds to its icons, and opens over the list while you point at it or tab into it. */
+@media (max-width: 560px) {
+  main.lib { grid-template-columns: 56px minmax(0, 1fr); }
+  .rail { z-index: 3; width: 56px; overflow-x: hidden; padding-inline: 12px; transition: width 160ms ease; }
+  .rail:hover, .rail:has(:focus-visible, .clear[open]) { width: 224px; box-shadow: 0 0 0 1px var(--line); }
+  .rail:not(:hover, :has(:focus-visible, .clear[open])) :is(h4, .sub, a:not(:has(svg)), .count) { display: none; }
+  .rail:not(:hover, :has(:focus-visible, .clear[open])) :is(.brand, a, summary) { overflow: hidden; font-size: 0; gap: 0; }
+  .rail:not(:hover, :has(:focus-visible, .clear[open])) a { padding-left: 8px !important; }
+}
+@media (prefers-reduced-motion: reduce) { .rail { transition: none; } }
 `;
 
 /** An icon from icons.js, drawn in the page. @param {keyof typeof ICONS} name */
@@ -737,7 +749,7 @@ const icon = (name) => `<svg viewBox="0 0 256 256" aria-hidden="true">${ICONS[na
 function libNav(on) {
   /** @type {[string, string, keyof typeof ICONS][]} */
   const links = [['history', 'History', 'history'], ['history/agents', 'Agent history', 'agent'], ['bookmarks', 'Bookmarks', 'bookmark']];
-  return `<div class="brand"><img src="keiroid://assets/logo.svg" alt="">Library</div>${links.map(([id, label, ic]) => `<a href="keiroid://${id}"${on === id ? ' class="on" aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('')}<hr>`;
+  return `<div class="brand"><img src="keiroid://assets/logo.svg" alt="">Library</div>${links.map(([id, label, ic]) => `<a href="keiroid://${id}" title="${label}"${on === id ? ' class="on" aria-current="page"' : ''}>${icon(ic)}<span>${label}</span></a>`).join('')}<hr>`;
 }
 
 const notFound = (/** @type {PageContext} */ ctx) => page('Not found', '<p class="note">This page does not exist.</p>', ctx);
@@ -749,7 +761,7 @@ function historyPage(url, ctx) {
   const f = historyFilter(url);
   const bounds = rangeBounds(f.range);
   const filter = { q: f.q, host: f.host, from: bounds.from, to: bounds.to };
-  const PAGE = 100;
+  const PAGE = SELECT_MOST;
   const { entries, total } = library.browse(filter, f.pageNo * PAGE, PAGE);
   const keep = { q: f.q, r: f.range === 'all' ? '' : f.range, host: f.host };
   const del = (/** @type {Record<string, string>} */ extra) => `keiroid://history/delete?${new URLSearchParams({ n: NONCE, ...Object.fromEntries(Object.entries(keep).filter(([, v]) => v)), ...extra })}`;
@@ -783,7 +795,7 @@ ${f.host ? `<a class="btn danger" href="${escapeHtml(del({ do: 'site' }))}">Dele
   const list = entries.length ? [...days].map(([day, rows]) => `<h3 class="day">${escapeHtml(day)}</h3>${rows.join('')}`).join('') : empty('history', filtered ? 'Nothing found' : 'No history yet');
   const more = (f.pageNo + 1) * PAGE < total ? `<div class="more"><a class="btn" href="${escapeHtml(historyHref({ ...f, pageNo: f.pageNo + 1 }))}">Show more</a></div>` : '';
   const main = `<section class="content"><div class="head"><h1>History</h1>${search}</div>${removed ? `<p class="removed">Deleted ${removed.toLocaleString('en-US')}.</p>` : ''}<form action="keiroid://history/delete" autocomplete="off">${hiddenFields({ n: NONCE, do: 'selected', ...keep })}${bar}${list}</form>${more}</section>`;
-  return page('History', `${rail}${main}`, ctx, { css: LIB_STYLE, html: '', mainClass: 'lib', footer: '' });
+  return page('History', `${rail}${main}`, ctx, { css: LIB_STYLE, script: 'list.js', html: '', mainClass: 'lib', footer: '' });
 }
 
 /**
@@ -911,7 +923,7 @@ function bookmarksAction(url, ctx) {
   if (!library) return notFound(ctx);
   if (url.searchParams.get('n') !== NONCE) return page('Not allowed', '<p class="note">This link only works from the bookmarks page.</p>', ctx);
   const back = { f: folderParam(url.searchParams.get('f')), q: (url.searchParams.get('q') ?? '').slice(0, 200) };
-  const ids = url.searchParams.getAll('id').map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 500);
+  const ids = url.searchParams.getAll('id').map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, SELECT_MOST);
   const extra = /** @type {Record<string, string>} */ ({});
   if (url.pathname === '/delete') {
     const removed = library.deleteBookmarks(ids);
@@ -958,14 +970,16 @@ ${folders.map((x) => `<a href="${escapeHtml(bookmarksHref({ f: x.path }))}" styl
   });
   const editForm = editing ? `<form id="edit-${editing}" action="keiroid://bookmarks/edit">${hiddenFields({ n: NONCE, id: String(editing), f, q })}</form>` : '';
 
-  const crumbs = f ? f.split('/').map((part, i, all) => i === all.length - 1 ? escapeHtml(part) : `<a href="${escapeHtml(bookmarksHref({ f: all.slice(0, i + 1).join('/') }))}">${escapeHtml(part)}</a> / `).join('') : '';
-  const title = f ? `<a href="keiroid://bookmarks">Bookmarks</a> / ${crumbs}` : 'Bookmarks';
+  // The folders above this one, on their own line: a deep path never pushes the title or the search box off the page.
+  const parents = f.split('/').slice(0, -1).map((part, i, all) => ({ name: part, path: all.slice(0, i + 1).join('/') }));
+  const trail = f ? `<nav class="trail" aria-label="Folder path">${[{ name: 'Bookmarks', path: '' }, ...parents].map((x) => `<a href="${escapeHtml(x.path ? bookmarksHref({ f: x.path }) : 'keiroid://bookmarks')}" title="${escapeHtml(x.name)}">${escapeHtml(x.name)}</a>`).join('<span>/</span>')}</nav>` : '';
+  const title = f.split('/').at(-1) || 'Bookmarks';
   const count = shown.length;
   const removed = Number(url.searchParams.get('removed')) || 0;
   const bar = `<div class="bar"><span class="total">${count.toLocaleString('en-US')} ${count === 1 ? 'bookmark' : 'bookmarks'}${q ? ' found' : ''}</span><button class="btn delsel" type="submit">Delete selected</button></div>`;
   const list = folderRows.length || markRows.length ? folderRows.join('') + markRows.join('') : empty('bookmark', q ? 'Nothing found' : marks.length ? 'This folder is empty' : 'No bookmarks yet');
-  const main = `<section class="content"><div class="head"><h1>${title}</h1>${searchBox('keiroid://bookmarks', 'Search bookmarks', q, { f })}</div>${removed ? `<p class="removed">Deleted ${removed.toLocaleString('en-US')}.</p>` : ''}<form action="keiroid://bookmarks/delete" autocomplete="off">${hiddenFields({ n: NONCE, f, q })}${bar}${list}</form>${editForm}${folderOptions}</section>`;
-  return page('Bookmarks', `${rail}${main}`, ctx, { css: LIB_STYLE, html: '', mainClass: 'lib', footer: '' });
+  const main = `<section class="content">${trail}<div class="head"><h1 title="${escapeHtml(title)}">${escapeHtml(title)}</h1>${searchBox('keiroid://bookmarks', 'Search bookmarks', q, { f })}</div>${removed ? `<p class="removed">Deleted ${removed.toLocaleString('en-US')}.</p>` : ''}<form action="keiroid://bookmarks/delete" autocomplete="off">${hiddenFields({ n: NONCE, f, q })}${bar}${list}</form>${editForm}${folderOptions}</section>`;
+  return page('Bookmarks', `${rail}${main}`, ctx, { css: LIB_STYLE, script: 'list.js', html: '', mainClass: 'lib', footer: '' });
 }
 
 const READER_STYLE = `

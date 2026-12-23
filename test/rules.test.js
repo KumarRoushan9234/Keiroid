@@ -266,29 +266,43 @@ test('isHumanCheckHost: check providers only, https only', () => {
   assert.equal(isHumanCheckHost('http://challenges.cloudflare.com/'), false);
 });
 
-test('devtools: agents get the protocol, except what reaches past the tab or touches the user\'s cookies', async () => {
+test('devtools: layout and speed anywhere, the rest on localhost only, and nothing past the page', async () => {
   const { cdpRefusal } = await import('../src/shared/agent-rules.js');
-  const agentTab = { userTab: false };
-  const userTab = { userTab: true };
-  for (const ok of ['DOM.getDocument', 'CSS.getMatchedStylesForNode', 'Performance.getMetrics', 'Network.enable']) {
-    assert.equal(cdpRefusal(ok, {}, userTab), '', ok);
+  const web = { userTab: false, local: false, secrets: false };
+  const login = { ...web, secrets: true };
+  const local = { ...web, local: true };
+  for (const ok of ['DOM.getDocument', 'CSS.getMatchedStylesForNode', 'Performance.getMetrics', 'Network.enable', 'Emulation.setDeviceMetricsOverride', 'Page.captureScreenshot']) {
+    assert.equal(cdpRefusal(ok, {}, web), '', ok);
+    assert.equal(cdpRefusal(ok, {}, { ...web, userTab: true }), '', ok);
   }
-  // Raw Runtime script on an agent tab is run_js by another name; on a user tab it would bypass run_js's localhost rule.
-  assert.equal(cdpRefusal('Runtime.evaluate', {}, agentTab), '');
-  for (const script of ['Runtime.evaluate', 'Runtime.callFunctionOn', 'Runtime.runScript', 'Runtime.addBinding']) {
-    assert.notEqual(cdpRefusal(script, {}, userTab), '', script);
+  // Each of these could read a password, type one, or run a script that does.
+  for (const method of ['Runtime.evaluate', 'Runtime.callFunctionOn', 'Input.insertText', 'Input.dispatchKeyEvent', 'Network.getResponseBody', 'Network.getRequestPostData', 'DOMStorage.getDOMStorageItems', 'Debugger.enable', 'DOM.setAttributeValue', 'Page.setDocumentContent', 'Page.createIsolatedWorld', 'HeapProfiler.takeHeapSnapshot', 'Some.newMethod']) {
+    assert.notEqual(cdpRefusal(method, {}, web), '', method);
+    assert.equal(cdpRefusal(method, {}, local), '', `${method} is fine on localhost`);
   }
-  for (const never of ['Browser.close', 'Target.createTarget', 'Target.attachToTarget', 'SystemInfo.getInfo', 'Page.setDownloadBehavior', 'Security.setIgnoreCertificateErrors', 'DOM.setFileInputFiles', 'Page.setFileInputFiles']) {
-    assert.notEqual(cdpRefusal(never, {}, agentTab), '', never);
+  assert.notEqual(cdpRefusal('Runtime.evaluate', {}, { ...local, userTab: true }), '');
+  for (const never of ['Browser.close', 'Target.createTarget', 'Target.attachToTarget', 'SystemInfo.getInfo', 'Page.setDownloadBehavior', 'Security.setIgnoreCertificateErrors', 'DOM.setFileInputFiles', 'Fetch.enable', 'Network.getAllCookies', 'Network.getCookies', 'Network.setCookie', 'Storage.getCookies', 'Network.setRequestInterception', 'Page.addScriptToEvaluateOnNewDocument', 'Runtime.addBinding']) {
+    assert.notEqual(cdpRefusal(never, {}, local), '', never);
   }
-  for (const cookie of ['Network.getAllCookies', 'Network.getCookies', 'Storage.getCookies', 'Fetch.enable', 'Network.setRequestInterception']) {
-    assert.notEqual(cdpRefusal(cookie, {}, userTab), '', cookie);
-    assert.equal(cdpRefusal(cookie, {}, agentTab), '', `${cookie} is fine on an agent tab`);
-  }
-  assert.notEqual(cdpRefusal('Page.navigate', { url: 'file:///C:/secret.txt' }, agentTab), '');
-  assert.equal(cdpRefusal('Page.navigate', { url: 'https://example.com' }, agentTab), '');
-  assert.notEqual(cdpRefusal('not a method', {}, agentTab), '');
-  assert.notEqual(cdpRefusal('Runtime.evaluate; Browser.close', {}, agentTab), '');
+  for (const shows of ['DOM.getOuterHTML', 'DOM.getAttributes', 'Accessibility.getFullAXTree', 'DOMSnapshot.captureSnapshot', 'Page.captureScreenshot', 'Page.printToPDF']) assert.notEqual(cdpRefusal(shows, {}, login), '', shows);
+  assert.equal(cdpRefusal('CSS.getComputedStyleForNode', {}, login), '');
+  assert.notEqual(cdpRefusal('Page.reload', { scriptToEvaluateOnLoad: 'x' }, local), '');
+  assert.notEqual(cdpRefusal('Page.navigate', { url: 'file:///C:/secret.txt' }, web), '');
+  assert.equal(cdpRefusal('Page.navigate', { url: 'https://example.com' }, web), '');
+  assert.notEqual(cdpRefusal('not a method', {}, local), '');
+  assert.notEqual(cdpRefusal('Runtime.evaluate; Browser.close', {}, local), '');
+});
+
+test('secrets: taken out of an answer however the page writes them', async () => {
+  const { selectorReadsValues, withoutSecrets } = await import('../src/shared/agent-rules.js');
+  const secret = 'p&"ss<1>';
+  const shown = [secret, 'p&amp;&quot;ss&lt;1&gt;', JSON.stringify(secret), encodeURIComponent(secret)].join('\n');
+  const clean = withoutSecrets(`before\n${shown}\nafter`, [secret]);
+  assert.doesNotMatch(clean, /ss/);
+  assert.match(clean, /^before\n[^]*after$/);
+  assert.equal(withoutSecrets('nothing here', [secret]), 'nothing here');
+  for (const bad of ['input[value^=a]', 'input[ VALUE $= "x"]', 'input[\\76 alue^=a]']) assert.ok(selectorReadsValues(bad), bad);
+  for (const fine of ['#pw', 'input[type=password]', '.value']) assert.ok(!selectorReadsValues(fine), fine);
 });
 
 test('find: a read with find returns only the passages that contain the words', async () => {

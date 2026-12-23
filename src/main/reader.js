@@ -1,10 +1,11 @@
-// Calls into page-script.js inside a page's isolated world (world 1077), loading it on first use per document.
+// Calls into page-script.js inside a page's isolated world (the secret guard's), loading it on first use per document.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInPage } from './in-page.js';
+import { GUARD_FILE, GUARD_WORLD as WORLD_ID } from './secrets.js';
 
-const WORLD_ID = 1077;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
@@ -12,6 +13,7 @@ const require = createRequire(import.meta.url);
 let libraryCode;
 function library() {
   libraryCode ??= [
+    fs.readFileSync(GUARD_FILE, 'utf8'),
     fs.readFileSync(require.resolve('@mozilla/readability/Readability.js'), 'utf8'),
     fs.readFileSync(require.resolve('turndown/lib/turndown.browser.umd.js'), 'utf8'),
     fs.readFileSync(path.join(here, '..', 'page', 'page-script.js'), 'utf8'),
@@ -29,10 +31,10 @@ function library() {
 export async function pageCall(wc, method, ...args) {
   // A tab that never committed a page (a link that was a download, say) would make the script below wait forever.
   if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file download: agents can’t download files.');
-  const loaded = await wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: 'typeof window.__keiro === "object"' }]);
-  if (!loaded) await wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: library() }]);
+  const loaded = await runInPage(wc, WORLD_ID, 'typeof window.__keiro === "object"');
+  if (!loaded) await runInPage(wc, WORLD_ID, library());
   const call = `window.__keiro[${JSON.stringify(method)}](...${JSON.stringify(args)})`;
-  return wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: call }]);
+  return runInPage(wc, WORLD_ID, call);
 }
 
 /**

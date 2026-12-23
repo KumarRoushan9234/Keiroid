@@ -33,6 +33,10 @@ allowed for shadows. Gradients only in the logo and the new tab backgrounds.
 4px grid: **4, 8, 12, 16, 24, 32** (plus 20, 40, 48, 64 for big layout). 1 and 2px are hairlines only.
 Older CSS has some off-scale values, counted in `scripts/design-baseline.json`; the count may only go down.
 
+## Sidebars
+The sidebar of a page (Settings, History, Bookmarks) never goes away: 224px, 184px under 760px (Settings: 720px), and under
+560px its icons only (56px), opening over the page on hover or keyboard focus.
+
 ## Type
 Instrument Sans for text (`--sans`), Bricolage Grotesque for titles and big numbers (`--display`), JetBrains Mono for
 labels, shortcuts and code (`--mono`). All three ship in `src/ui/assets/fonts` (OFL). A font chosen in Settings replaces

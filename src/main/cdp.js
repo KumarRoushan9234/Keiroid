@@ -1,10 +1,12 @@
 // Agent input and screenshots through the DevTools protocol, which reaches tabs that are not on screen
 // (Electron's sendInputEvent and capturePage only work for the tab you are looking at).
 import { pageCall } from './reader.js';
+import { withCover } from './secrets.js';
 import { Inflight } from '../shared/readiness.js';
 import { SHOT, shotPlan } from '../shared/screenshot.js';
 
 const SCREENSHOT_TIMEOUT_MS = 10_000;
+const SCROLLBAR_MOST = 20;
 
 /** Requests in flight per tab, fed by the Network domain, so readiness can wait for the network to go quiet. @type {WeakMap<Electron.WebContents, Inflight>} */
 const traffic = new WeakMap();
@@ -30,6 +32,9 @@ function watchTraffic(wc) {
   // The old page's requests never report an end once it is gone.
   wc.on('did-navigate', () => trafficOf(wc).reset());
   wc.on('render-process-gone', () => trafficOf(wc).reset());
+  // Closing a page (by Keiroid or by itself, as sign-in popups do) while a screenshot is being taken crashes the whole
+  // browser, so whatever is in progress ends first. (Electron sends 'close' but leaves it out of its types.)
+  /** @type {NodeJS.EventEmitter} */ (wc).on('close', () => { if (wc.debugger.isAttached()) wc.debugger.detach(); });
 }
 
 /** @param {Electron.WebContents} wc @param {string} method @param {Record<string, unknown>} [params] */
@@ -204,12 +209,33 @@ export function insertText(wc, text) {
  * @param {{ scale?: number, full?: boolean, maxWidth?: number, maxFullHeight?: number, quality?: number }} [options]
  * @returns {Promise<Shot>}
  */
-export async function screenshot(wc, { scale = 1, full = false, maxWidth = SHOT.maxWidth, maxFullHeight = SHOT.maxFullHeight, quality = SHOT.quality } = {}) {
+export function screenshot(wc, options = {}) {
+  return pictureOf(wc, () => capture(wc, options));
+}
+
+/** The last picture asked for in each tab. @type {WeakMap<Electron.WebContents, Promise<unknown>>} */
+const pictures = new WeakMap();
+
+/**
+ * Take a picture of a tab (screenshot, PDF) with its secret fields blank, after any other picture of it. Two at once spoil
+ * each other: Chromium puts the page back to its old size when one ends, and the fields are shown again.
+ * @template T @param {Electron.WebContents} wc @param {() => Promise<T>} take @returns {Promise<T>}
+ */
+export function pictureOf(wc, take) {
+  const mine = (pictures.get(wc) ?? Promise.resolve()).then(() => withCover(wc, take));
+  pictures.set(wc, mine.catch(() => {}));
+  return mine;
+}
+
+/** @param {Electron.WebContents} wc @param {{ scale?: number, full?: boolean, maxWidth?: number, maxFullHeight?: number, quality?: number, wanted?: number }} [options]  wanted: the width asked for. @returns {Promise<Shot>} */
+async function capture(wc, { scale = 1, full = false, maxWidth = SHOT.maxWidth, maxFullHeight = SHOT.maxFullHeight, quality = SHOT.quality, wanted = 0 } = {}) {
   const attempt = async () => {
     const { cssVisualViewport: view, cssContentSize: content } = /** @type {any} */ (await send(wc, 'Page.getLayoutMetrics'));
     // Chromium multiplies the clip scale by the device pixel ratio; the plan divides it out so output stays CSS pixels.
     const dpr = Number(/** @type {any} */ (await send(wc, 'Runtime.evaluate', { expression: 'devicePixelRatio', returnByValue: true })).result?.value) || 1;
-    const plan = shotPlan({ width: view.clientWidth, height: view.clientHeight, contentHeight: content.height, full, scale, dpr, maxWidth, maxFullHeight });
+    // The page's scrollbar is part of the width asked for, but not of clientWidth.
+    const width = wanted - view.clientWidth > 0 && wanted - view.clientWidth <= SCROLLBAR_MOST ? wanted : view.clientWidth;
+    const plan = shotPlan({ width, height: view.clientHeight, contentHeight: content.height, full, scale, dpr, maxWidth, maxFullHeight });
     const shot = send(wc, 'Page.captureScreenshot', {
       format: 'jpeg', quality, captureBeyondViewport: full,
       clip: { x: full ? 0 : view.pageX, y: full ? 0 : view.pageY, width: plan.width, height: plan.height, scale: plan.scale },
@@ -232,6 +258,11 @@ export async function screenshot(wc, { scale = 1, full = false, maxWidth = SHOT.
  */
 export async function screenshotAt(wc, { viewport, scale = 1, full = false }) {
   if (!viewport) return { ...(await screenshot(wc, { scale, full })), viewport: null };
+  return pictureOf(wc, () => captureAt(wc, viewport, { scale, full }));
+}
+
+/** @param {Electron.WebContents} wc @param {{ width: number, height: number, dpr: number, mobile: boolean, ua?: string }} viewport @param {{ scale: number, full: boolean }} options */
+async function captureAt(wc, viewport, { scale, full }) {
   await send(wc, 'Emulation.setDeviceMetricsOverride', {
     width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.dpr, mobile: viewport.mobile,
     screenWidth: viewport.width, screenHeight: viewport.height,
@@ -243,7 +274,7 @@ export async function screenshotAt(wc, { viewport, scale = 1, full = false }) {
     // Two frames so the new layout is painted before the capture.
     await send(wc, 'Runtime.evaluate', { expression: 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))', awaitPromise: true, returnByValue: true }).catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 80));
-    const shot = await screenshot(wc, { scale, full });
+    const shot = await capture(wc, { scale, full, wanted: viewport.width });
     return { ...shot, viewport: { width: viewport.width, height: viewport.height, dpr: viewport.dpr, mobile: viewport.mobile } };
   } finally {
     await send(wc, 'Emulation.clearDeviceMetricsOverride').catch(() => {});

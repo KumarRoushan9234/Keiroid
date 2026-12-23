@@ -20,8 +20,8 @@ const freePort = () => new Promise((r) => { const s = net.createServer().listen(
 /** Where Shields keeps its built lists (cacheFile() in shields.js). */
 const LISTS_FILE = 'shields-standard-cookies.bin';
 
-/** Launches the app; `stop()` ends it and removes its folders. */
-export async function launch(settings = {}) {
+/** Launches the app; `stop()` ends it and removes its folders. @param {any} [settings] @param {string[]} [switches]  Extra Chromium switches. @param {(data: string) => void} [prepare]  Fills the data folder before the app starts. */
+export async function launch(settings = {}, switches = [], prepare = () => {}) {
   const electron = await appExe();
   const port = await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keiroid-drive-'));
@@ -30,9 +30,10 @@ export async function launch(settings = {}) {
   // Lists from an earlier film today: no need to download them again.
   const lists = path.join(os.tmpdir(), 'keiroid-demo-lists');
   if (settings.savedLists && fs.existsSync(lists) && Date.now() - fs.statSync(lists).mtimeMs < 24 * 3_600_000) fs.copyFileSync(lists, path.join(dir, 'data', LISTS_FILE));
+  prepare(path.join(dir, 'data'));
   const env = { ...process.env, KEIRO_DATA_DIR: path.join(dir, 'data'), KEIRO_PROFILES_ROOT: path.join(dir, 'profiles'), KEIRO_CONNECT_HOME: path.join(dir, 'connect'), KEIRO_DOWNLOADS_DIR: path.join(dir, 'dl'), KEIRO_NO_LAUNCH: '1' };
   const before = electronPids();
-  spawn(electron, ['.'], { cwd: root, env, stdio: 'ignore' });
+  spawn(electron, [...switches, '.'], { cwd: root, env, stdio: 'ignore' });
   const targets = async () => { try { return await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); } catch { return []; } };
   /** A debugging session on the first target that matches. */
   async function connect(match, timeout = 25000) {

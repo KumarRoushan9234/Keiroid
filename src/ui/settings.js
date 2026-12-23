@@ -572,7 +572,7 @@ function render(force = false) {
   $('app').replaceChildren(
     h('aside', {},
       h('div', { class: 'brand' }, h('img', { src: 'assets/logo.svg', alt: '' }), 'Settings'),
-      h('nav', {}, ...SECTIONS.map(([id, label, icon]) => h('a', { href: `#${id}`, class: id === current ? 'on' : '' }, h('span', { class: 'glyph', icon }), label)))),
+      h('nav', {}, ...SECTIONS.map(([id, label, icon]) => h('a', { href: `#${id}`, title: label, class: id === current ? 'on' : '' }, h('span', { class: 'glyph', icon }), label)))),
     h('main', {}, h('div', { class: 'content' }, h('h1', {}, title), ...VIEWS[current](state.settings))),
   );
 }

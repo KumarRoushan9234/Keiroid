@@ -171,6 +171,14 @@ await check('tabs can be named', async () => {
   assert.ok(!(await tool('close', { tab: 'second-page' })).isError);
   assert.ok((await tool('read', { tab: 'second-page' })).isError, 'a closed tab name stops working');
 });
+await check('tabs closed right after they open do not take the browser down', async () => {
+  for (let i = 0; i < 6; i++) {
+    const id = Number(/^Tab (\d+)/m.exec((await tool('open', { url: `${base}/second` })).text)?.[1]);
+    assert.ok(!(await tool('close', { tab: id })).isError);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(!(await tool('tabs')).isError, 'the browser is gone');
+});
 await check('a handoff can run in the background', async () => {
   const none = await tool('wait', { tab: tabId, handoff: 'abcd1234' });
   assert.ok(none.isError);

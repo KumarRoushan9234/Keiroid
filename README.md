@@ -14,7 +14,7 @@
 
 **[The 89 second tour](docs/demo/tour.mp4)**: shields, opening files, view source, connecting coding apps, and an agent working in its own tab while yours stay put.
 
-Keiroid is an open source Chromium browser that AI tools can drive. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can open pages, read them, click, type and take screenshots, with the window on screen or with no window at all. It blocks ads and trackers, never types your passwords, and hands anything only a person should do back to you.
+Keiroid is an open source browser that AI tools can drive, built on Chromium with Electron. Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, Codex or any MCP client can open pages, read them, click, type and take screenshots, with the window on screen or with no window at all. It blocks ads and trackers, refuses to type into password fields, and hands anything only a person should do back to you.
 
 **In short**
 
@@ -22,7 +22,7 @@ Keiroid is an open source Chromium browser that AI tools can drive. Claude Code,
 - **Cheaper for the model.** A long page costs an agent about 13 times fewer tokens than with Playwright MCP, measured below.
 - **You stay in charge.** Sign-ins and CAPTCHAs go to you, per-site rules say what agents may touch, hidden text on pages is stripped before an agent reads it.
 - **Private.** No account, no analytics, ads and trackers blocked, and a search that keeps nothing.
-- **Free and open.** Apache-2.0, Windows, macOS and Linux.
+- **Free and open.** Apache-2.0. Windows and Linux; macOS is experimental.
 
 **Jump to:** [Install](#install) · [Examples](#examples) · [How it compares](#how-it-compares) · [How it measures up](#how-it-measures-up) · [Your data](#your-data) · [Develop](#develop-build-and-release)
 
@@ -48,8 +48,8 @@ The scripts download the latest [release](https://github.com/KumarRoushan9234/Ke
 | --- | --- | --- | --- |
 | Windows 10 or 11, 64-bit (Intel, AMD) | `Keiroid-Setup-<version>.exe` | Nothing else | Built and tested on Windows 11 |
 | Windows on ARM | the same `.exe` | Runs under Windows' x64 emulation | No native ARM build, untested |
-| macOS 13 Ventura or newer, Apple silicon | `Keiroid-<version>-mac-arm64.dmg` | Nothing else | Not published yet, the macOS build is being fixed |
-| macOS 13 or newer, Intel | `Keiroid-<version>-mac-x64.dmg` | Nothing else | Not published yet |
+| macOS 13 Ventura or newer, Apple silicon | `Keiroid-<version>-mac-arm64.dmg` | Nothing else | Experimental: never run on a real Mac by us, not signed by Apple, and missing from some releases |
+| macOS 13 or newer, Intel | `Keiroid-<version>-mac-x64.dmg` | Nothing else | Experimental, the same |
 | Linux 64-bit (x86_64): Ubuntu, Debian, Fedora, Arch, openSUSE and the like | `Keiroid-<version>-linux-x64.AppImage` | A distro release its maker still supports. On Ubuntu 22.04 and newer you may need `libfuse2`, or run it with `--appimage-extract-and-run` | Built; unit tests pass on Ubuntu, the app itself has not been launched on Linux yet |
 | Linux 64-bit, no AppImage | `Keiroid-<version>-linux-x64.tar.gz` | Unpack it and run the Keiroid program inside | Built, untested |
 | Linux on ARM (Raspberry Pi and similar), 32-bit anything | none | | Not built |
@@ -97,7 +97,7 @@ Real pages, browsing as if from New York, USA, driven through Keiroid's tools by
 
 ## Sign-ins and handing a step to a person
 
-An agent never types a password, a card number or a one-time code. The field is refused, and the agent has three ways forward:
+Agents can't read or fill password, card and one-time code fields: not by typing, not with a script or DevTools, not from a screenshot, and not after "Show password". On pages that have one, `run_js` is off (your own localhost pages excepted). When a field is refused, the agent has three ways forward:
 
 1. **Hand it to you.** The agent says what it needs, then calls `handoff`. Keiroid shows you the tab, flashes the window, notifies you, and the agent waits. You sign in, click **Done** (or leave a note for the agent), and it carries on. `background: true` lets the agent keep working elsewhere while you do it.
 2. **Human checks** (Cloudflare, CAPTCHAs) are never solved by the agent. Keiroid brings the tab to you the same way.
@@ -237,9 +237,9 @@ The same abilities that let an agent do your chores can be pointed at things you
 
 What Keiroid does to make misuse harder, and to keep you in charge:
 
-- **It never types passwords, cards or codes, and never solves a human check.** Both always go back to a person.
+- **It keeps agents away from passwords, cards and codes, and never solves a human check.** Both go back to a person. `npm run e2e:safety` tries to get past the first on a fake bank. It knows a secret field by its type, name or label, so a site that marks one in no way at all can still be missed.
 - **Your sign-ins stay yours.** Agents work in a separate profile with none of your logins. Sharing one site's sign-in is a question you answer each time, until you say Always for that site.
-- **Web pages can't give it orders.** Text a person can't see is removed, text that reads like instructions to an AI is flagged, and a page can't forge or redirect a click.
+- **Web pages have a harder time giving it orders.** No browser can rule that out. Text a person can't see is removed, text that reads like instructions to an AI is flagged, and a page can't forge or redirect a click.
 - **It won't reach your private network.** `crawl` and `extract` refuse private and local addresses, including after redirects and DNS tricks.
 - **Local only.** The agent server listens on `127.0.0.1`, needs a token kept in a file only you can read, and refuses requests from web pages.
 - **You can see and stop it.** Every call is in a timeline (time, site, how long); Pause stops all agents at once; site rules can block, ask or allow per site; no `file:` URLs, no downloads by agents.
@@ -300,7 +300,7 @@ Run `Keiroid --background` (or `npm start -- --background`), or let the bridge s
 
 Settings, Agents & MCP:
 
-- **Ask** (default): agents get their own tabs and profile, with none of your logins. Your tabs are off limits unless you share one, and each action on a shared tab asks you.
+- **Ask** (default): agents get their own tabs and profile, with none of your logins. Your tabs are off limits unless you share one. Actions on a shared tab ask you once "No stops for agents" is off; it is on by default.
 - **Full control**: agents can also use your tabs without asking, read history and downloads, show or hide the window and change settings. Private tabs and Settings stay off limits, and agents can never change their own permissions, ports or API keys.
 - **Autonomous**: full control, and closing the window doesn't quit. Keiroid keeps running in the tray so agents can keep working; quit from the tray icon. If a human check comes up, the window comes back and asks you.
 
@@ -308,7 +308,8 @@ Either way:
 
 - Text a person can't see is removed before an agent reads the page. Hidden text written as instructions to an AI is reported.
 - Page text reaches the agent fenced as untrusted.
-- Password, card and code fields are never typed into by an agent.
+- Password, card and code fields can't be read or filled by any tool, and scripts are off on pages that have one (localhost excepted). Before you take over a tab, it is loaded again if an agent ran a script in it.
+- Outside localhost, `devtools` only does layout, styles and speed: no input, scripts, cookies, storage or response bodies.
 - Agents can't open `file:` URLs or download files.
 - The agent server listens on `127.0.0.1` only, needs a token, and refuses any request from a web page.
 - Human checks (Cloudflare, hCaptcha, reCAPTCHA and similar) are never solved by an agent. If one doesn't pass on its own within a few seconds, Keiroid brings the tab to the front, flashes the window and asks you; the agent waits until you finish. Agents can also hand you a step with the `handoff` tool.

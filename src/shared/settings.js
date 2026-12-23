@@ -80,6 +80,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {boolean} closeAgentTabs  Close an agent's tabs once it disconnects, and any agent tab left unused.
  * @property {boolean} keepRunning  Keep running in the tray when the window closes, so agents can still use the browser.
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
+ * @property {string[]} signInLent  Every site whose sign-in was ever copied into the agent profile: agent scripts stay off there.
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
  * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
@@ -171,6 +172,7 @@ export const DEFAULTS = Object.freeze({
   systemNotifications: 'important',
   memorySaver: true,
   signInSites: [],
+  signInLent: [],
   siteRules: {},
 });
 
@@ -291,7 +293,10 @@ export function cleanSettings(input, current = DEFAULTS) {
   if (input.askSide === 'right' || input.askSide === 'left') s.askSide = input.askSide;
   if (RUNNER_IDS.includes(/** @type {any} */ (input.agentRunner))) s.agentRunner = /** @type {any} */ (input.agentRunner);
   if (input.systemNotifications === 'all' || input.systemNotifications === 'important' || input.systemNotifications === 'off') s.systemNotifications = input.systemNotifications;
-  if (Array.isArray(input.signInSites)) s.signInSites = [...new Set(input.signInSites.filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(h)))].slice(0, 100).sort();
+  for (const [key, most] of /** @type {const} */ ([['signInSites', 100], ['signInLent', 1000]])) {
+    const hosts = input[key];
+    if (Array.isArray(hosts)) s[key] = [...new Set(hosts.filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/.test(h)))].slice(0, most).sort();
+  }
   if (input.siteRules && typeof input.siteRules === 'object' && !Array.isArray(input.siteRules)) {
     /** @type {Record<string, 'allow' | 'ask' | 'block'>} */
     const rules = {};

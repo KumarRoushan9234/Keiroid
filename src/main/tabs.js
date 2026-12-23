@@ -7,6 +7,7 @@ import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder 
 import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
 import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
 import * as cdp from './cdp.js';
+import { watchDocument } from './in-page.js';
 
 /** @typedef {import('../shared/menu.js').MenuItem} MenuItem */
 
@@ -58,6 +59,10 @@ export class Tab {
     this.agentId = '';
     /** The tab whose link or window.open made this one (a sign-in popup), so the agent can be told. @type {number | null} */
     this.opener = null;
+    /** An agent's script ran on the page shown now (outside localhost). */
+    this.scripted = false;
+    /** Agent tool calls working in this tab right now. It isn't put to sleep under them. */
+    this.busy = 0;
     /** The agent has been told about this popup. */
     this.announced = false;
     /** A user tab the user has shared with agents. */
@@ -167,12 +172,12 @@ export class Tabs extends EventEmitter {
 
   /**
    * @param {string} url
-   * @param {{ owner?: Owner, agent?: string, agentId?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string }} [options]  internal: open the Settings page at this #section. agentId: the MCP connection that owns an agent tab.
+   * @param {{ owner?: Owner, agent?: string, agentId?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string, adopt?: Electron.WebContents }} [options]  adopt: a page Chromium already made for a popup, which keeps its link to the page that opened it. internal: open the Settings page at this #section. agentId: the MCP connection that owns an agent tab.
    */
-  create(url = NEW_TAB, { owner = 'user', agent = '', agentId = '', activate = true, restore, incognito = false, internal } = {}) {
+  create(url = NEW_TAB, { owner = 'user', agent = '', agentId = '', activate = true, restore, incognito = false, internal, adopt } = {}) {
     const isPrivate = owner === 'user' && incognito;
     if (internal !== undefined && !this.internalPage) throw new Error('No settings page');
-    const view = new WebContentsView({
+    const view = adopt ? new WebContentsView({ webContents: adopt }) : new WebContentsView({
       webPreferences: internal !== undefined ? { partition: 'keiro-internal', preload: this.internalPage?.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false } : {
         // No "persist:" prefix: the private profile lives in memory only.
         partition: owner === 'agent' ? 'persist:agent' : isPrivate ? 'keiro-private' : 'persist:main',
@@ -214,7 +219,7 @@ export class Tabs extends EventEmitter {
       tab.wc.setWindowOpenHandler(() => ({ action: 'deny' }));
       tab.wc.on('did-finish-load', () => this.emit('internal-ready', tab));
       void tab.wc.loadFile(this.internalPage.file, { hash: internal || '' }).catch(() => {});
-    } else void tab.wc.loadURL(url).catch(() => {});
+    } else if (!adopt) void tab.wc.loadURL(url).catch(() => {}); // Chromium loads an adopted page itself.
     if (activate) this.activate(tab.id);
     else this.changed();
     return tab;
@@ -222,8 +227,9 @@ export class Tabs extends EventEmitter {
 
   /** @param {Tab} tab */
   wire(tab) {
-    const wc = tab.wc;
+    const { wc, id } = tab;
     const changed = () => this.changed();
+    watchDocument(wc);
     wc.on('page-title-updated', () => {
       this.emit('titled', tab);
       changed();
@@ -268,6 +274,7 @@ export class Tabs extends EventEmitter {
       this.emit('visited', tab);
       changed();
     };
+    wc.on('did-navigate', () => { tab.scripted = false; });
     wc.on('did-navigate', visited);
     wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => (isMainFrame ? visited() : changed()));
     wc.on('console-message', (event) => {
@@ -281,18 +288,31 @@ export class Tabs extends EventEmitter {
       changed();
     });
     wc.setWindowOpenHandler(({ url, disposition }) => {
-      // Real popups (window.open with a size) from the user's tabs open as popups, keeping window.opener:
-      // "Sign in with Google / GitHub / Apple" flows report back to the page through it.
-      // While an agent drives this tab (full control) a popup becomes a tab instead, which the agent can reach. The page loses
-      // window.opener then, so a login that reports back through it needs the user's own window.
-      if (tab.owner === 'user' && disposition === 'new-window' && /^https:/.test(url) && !this.popupAsTab(tab)) {
+      const web = /^https?:/.test(url);
+      // Real popups (window.open with a size) from the user's tabs open as popups. While an agent drives this tab (full
+      // control) a popup becomes a tab instead, which the agent can reach.
+      if (web && tab.owner === 'user' && disposition === 'new-window' && !tab.scripted && !this.popupAsTab(tab)) {
         return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, autoHideMenuBar: true, backgroundColor: this.popupBackground() } };
       }
-      if (/^(https?|keiroid):/.test(url)) {
-        const child = this.create(url, { ...this.lineage(tab), activate: tab.owner === 'user' && disposition !== 'background-tab' });
+      const open = (/** @type {Electron.WebContents | undefined} */ adopt) => {
+        const child = this.create(url, { ...this.lineage(tab), activate: tab.owner === 'user' && disposition !== 'background-tab', adopt });
         child.opener = tab.id;
+        return child.wc;
+      };
+      // The new tab stays linked to this page (window.opener): "Sign in with Google / GitHub / Apple" reports back through it.
+      // Not after an agent's script ran here: it could keep hold of the new page and read what is typed there.
+      if (web && disposition !== 'background-tab' && !tab.scripted) {
+        return { action: 'allow', outlivesOpener: true, createWindow: (options) => open(/** @type {{ webContents?: Electron.WebContents }} */ (options).webContents) };
       }
+      if (web || url.startsWith('keiroid:')) open(undefined);
       return { action: 'deny' };
+    });
+    // A page that closes itself (a finished sign-in) takes its tab with it, and you are back where you started it.
+    wc.once('destroyed', () => {
+      if (this.all.get(id) !== tab || this.win.isDestroyed()) return;
+      const back = this.activeId === id && tab.opener !== null && this.all.has(tab.opener) ? tab.opener : null;
+      this.close(id);
+      if (back !== null) this.activate(back);
     });
     wc.on('context-menu', (_e, params) => this.contextMenu(tab, params));
     // A sign-in popup stays a popup: anything it opens goes to a normal tab.
@@ -551,14 +571,14 @@ export class Tabs extends EventEmitter {
   close(id) {
     const tab = this.all.get(id);
     if (!tab) return;
-    if (tab.owner === 'user' && !tab.private && !tab.wc.isDestroyed()) this.emit('closed', this.historyOf(tab));
+    if (tab.owner === 'user' && !tab.private && tab.wc && !tab.wc.isDestroyed()) this.emit('closed', this.historyOf(tab));
     if (this.fullscreenId === id) this.setFullscreen(tab, false);
     const order = [...this.all.keys()];
     const index = order.indexOf(id);
     this.all.delete(id);
     this.dropDevTools(tab);
     this.win.contentView.removeChildView(tab.view);
-    tab.wc.close();
+    if (tab.wc && !tab.wc.isDestroyed()) tab.wc.close();
     if (tab.group) this.dropEmptyGroups();
     if (this.split && (this.split.left === id || this.split.right === id)) {
       this.split = null;
@@ -589,9 +609,11 @@ export class Tabs extends EventEmitter {
    */
   sleepIdle(idleMs) {
     const now = Date.now();
+    // A page waiting for a sign-in it opened must stay awake to hear back from it.
+    const waiting = new Set([...this.all.values()].map((t) => t.opener));
     const idle = (/** @type {Tab} */ tab) => {
       const wc = tab.wc;
-      return tab.id !== this.activeId && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
+      return tab.id !== this.activeId && !waiting.has(tab.id) && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
     };
     this.sleepTabs([...this.all.values()].filter((t) => !t.sleeping && idle(t)));
   }
@@ -634,7 +656,7 @@ export class Tabs extends EventEmitter {
     const awake = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping);
     if (awake.length < limit) return;
     const candidates = awake
-      .filter((t) => t.id !== this.activeId && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
+      .filter((t) => t.id !== this.activeId && !t.busy && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
       .sort((a, b) => a.lastUsed - b.lastUsed);
     const excess = awake.length - limit + 1;
     if (excess > 0) this.sleepTabs(candidates.slice(0, excess));

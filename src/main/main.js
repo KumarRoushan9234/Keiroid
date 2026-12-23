@@ -38,6 +38,7 @@ import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
 import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
 import { summarize } from '../shared/stats.js';
+import { GUARD_FILE } from './secrets.js';
 import { chromiumSwitches } from '../shared/switches.js';
 import { EXTRA_SHORTCUTS, tabForNumber } from '../shared/shortcuts.js';
 import { PAGE_SCROLLBAR_CSS, wantsPageScrollbar } from '../shared/scrollbar.js';
@@ -168,6 +169,8 @@ async function start() {
   // The password manager's page script runs in the user's own tabs only, never in agent tabs.
   userSession.registerPreloadScript({ type: 'frame', filePath: LOGIN_PRELOAD });
   const agentSession = prepareSession(session.fromPartition('persist:agent'), 'agent');
+  // Remembers which fields are secret, wherever an agent may work.
+  for (const s of [userSession, agentSession]) s.registerPreloadScript({ type: 'frame', filePath: GUARD_FILE });
   // Private tabs: an in-memory profile (no "persist:"), no password capture, nothing kept.
   const privateSession = prepareSession(session.fromPartition('keiro-private'), 'private');
 

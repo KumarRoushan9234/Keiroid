@@ -133,10 +133,7 @@ details.app[open] .chev { transform: rotate(180deg); }
 .dots span.on { width: 18px; background: var(--on); }
 
 @media (max-width: 720px) {
-  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  aside { min-width: 0; border-right: 0; border-bottom: 1px solid var(--line); }
-  .brand { height: 48px; }
-  aside nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 0 10px 8px; }
+  #app { grid-template-columns: 184px minmax(0, 1fr); }
   main { padding-top: 0; }
   .content { padding: 20px 16px 48px; }
   .levels, .levels.two { grid-template-columns: 1fr; }
@@ -146,7 +143,14 @@ details.app[open] .chev { transform: rotate(180deg); }
   .row input.text, .row select { width: 100%; max-width: none; }
   .stage { padding: 8px 16px 16px; }
 }
-@media (prefers-reduced-motion: reduce) { .dots span { transition: none; } }
+/* Very narrow: the sidebar folds to its icons, and opens over the page while you point at it or tab into it. */
+@media (max-width: 560px) {
+  #app { grid-template-columns: 56px minmax(0, 1fr); }
+  aside { z-index: 3; width: 56px; overflow: hidden; transition: width var(--t) var(--ease); }
+  aside:hover, aside:has(:focus-visible) { width: 224px; box-shadow: 0 0 0 1px var(--line); }
+  aside:not(:hover, :has(:focus-visible)) :is(.brand, nav a) { overflow: hidden; font-size: 0; gap: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .dots span, aside { transition: none; } }
 .row .choice button { white-space: nowrap; }
 /* Lists that load later (never-saved sites, apps) leave no empty box behind. */
 .group:has(> .card:empty) { display: none; }
