@@ -104,7 +104,7 @@ const asked = async (/** @type {string} */ button, /** @type {Promise<{ error: b
   for (let i = 0; i < 60 && !q; i++) { q = await question(); if (!q) await wait(100); }
   assert.ok(q, `nothing was asked: ${JSON.stringify(await Promise.race([working, wait(500)]))}`);
   assert.equal(await shownTab(), before, 'asking switched the tab');
-  await app.ui.evaluate(`[...document.querySelectorAll('#agent-bar button')].find((b) => b.textContent === ${JSON.stringify(button)}).click()`);
+  await press('agent-bar', button);
   return { q, result: await working };
 };
 

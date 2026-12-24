@@ -623,7 +623,7 @@ export class Agents extends EventEmitter {
   googleClosed(tab) {
     const url = tab.wc.getURL();
     const { signInLent, signInSites } = this.store.settings;
-    if (tab.owner !== 'agent' || !googlePrivate(url) || !signInLent.includes(GOOGLE_SIGN_IN) || this.siteRule(url) === 'allow') return false;
+    if (tab.owner !== 'agent' || !googlePrivate(url) || !signInLent.some((s) => s === GOOGLE_SIGN_IN) || this.siteRule(url) === 'allow') return false;
     return !signInShared([...signInSites, ...signInLent.filter((s) => s !== GOOGLE_SIGN_IN)], siteOf(url));
   }
 
