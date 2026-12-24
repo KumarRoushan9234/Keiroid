@@ -6,6 +6,8 @@ import { WebContentsView } from 'electron';
 
 const STACK_WIDTH = 380;
 const MARGIN = 12;
+/** With nothing to show for this long, the view goes, and its process with it. The next menu or notice makes a new one. */
+const RELEASE_MS = 60_000;
 
 export class Overlay {
   /** @param {Electron.BaseWindow} win @param {{ page: string, preload: string }} options */
@@ -20,6 +22,10 @@ export class Overlay {
     this.loaded = false;
     /** @type {(() => void)[]} */
     this.onLoad = [];
+    /** Run at the next load only. @type {(() => void)[]} */
+    this.onceLoaded = [];
+    /** @type {NodeJS.Timeout | undefined} */
+    this.releaseTimer = undefined;
     /** @type {((wc: Electron.WebContents) => void)[]} */
     this.viewers = [];
     /** @type {WebContentsView | null} */
@@ -40,7 +46,7 @@ export class Overlay {
     view.webContents.on('will-navigate', (e) => e.preventDefault());
     view.webContents.on('did-finish-load', () => {
       this.loaded = true;
-      for (const run of this.onLoad) run();
+      for (const run of [...this.onLoad, ...this.onceLoaded.splice(0)]) run();
     });
     void view.webContents.loadFile(this.options.page);
     this.win.contentView.addChildView(view);
@@ -70,7 +76,7 @@ export class Overlay {
   /** Run `cb` once the overlay page is loaded (now if it already is). @param {() => void} cb */
   whenLoaded(cb) {
     if (this.loaded) cb();
-    else this.onLoad.push(cb);
+    else this.onceLoaded.push(cb);
   }
 
   /** Size and show the view for what it holds now, and keep it on top. */
@@ -85,14 +91,28 @@ export class Overlay {
       const h = Math.min(this.stackHeight, height - MARGIN * 2);
       view.setBounds({ x: width - w - MARGIN, y: height - h - MARGIN, width: w, height: h });
     }
-    const visible = this.menuOpen || this.dragging || this.stackHeight > 0;
-    view.setVisible(visible);
-    if (visible) this.raise();
+    view.setVisible(this.showing);
+    clearTimeout(this.releaseTimer);
+    if (this.showing) this.raise();
+    else this.releaseTimer = setTimeout(() => this.release(), RELEASE_MS);
+  }
+
+  get showing() {
+    return this.menuOpen || this.dragging || this.stackHeight > 0;
+  }
+
+  release() {
+    const view = this.instance;
+    if (!view || this.showing || !this.loaded) return;
+    this.instance = null;
+    this.loaded = false;
+    if (!this.win.isDestroyed()) this.win.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close();
   }
 
   /** Tabs move to the top when shown; put the overlay back above them. */
   raise() {
     const view = this.instance;
-    if (view && (this.menuOpen || this.dragging || this.stackHeight > 0) && !this.win.isDestroyed()) this.win.contentView.addChildView(view);
+    if (view && this.showing && !this.win.isDestroyed()) this.win.contentView.addChildView(view);
   }
 }

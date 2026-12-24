@@ -5,6 +5,7 @@ import { EFFECTS, fromQuery, start as startBackground } from '../page/bg/engine.
 import { copyBlock, switchButton } from './controls.js';
 import { $, call, cleanError, h } from './dom.js';
 import { homeSection } from './settings-home.js';
+import { KINDS, KIND_NAMES } from '../shared/permissions.js';
 import { KEIRO_IDS, POPULAR_IDS, allEngines, engineById, findEngines, usableEngines } from '../shared/engines.js';
 
 const REPO = 'https://github.com/KumarRoushan9234/Keiroid';
@@ -241,6 +242,18 @@ function search(s) {
   ];
 }
 
+/** Camera, microphone, location and notifications, as answered per site. */
+function sitePermissions(s) {
+  const rows = Object.entries(s.sitePermissions).flatMap(([origin, kinds]) => KINDS.filter((k) => kinds[k]).map((kind) => {
+    const host = new URL(origin).host;
+    const change = (choice) => call('permission:set', origin, kind, choice).catch(fail);
+    return h('div', { class: 'row site' }, h('div', { class: 'label selectable' }, host, h('div', { class: 'sub' }, KIND_NAMES[kind])),
+      h('div', { class: 'choice' }, ...[['allow', 'Allow'], ['block', 'Block']].map(([value, label]) => h('button', { class: kinds[kind] === value ? 'on' : '', onclick: () => change(value) }, label))),
+      h('button', { class: 'icon', icon: 'x', title: `Forget ${host}`, 'aria-label': `Forget ${KIND_NAMES[kind].toLowerCase()} for ${host}`, onclick: () => change(null) }));
+  }));
+  return rows.length ? [group('Site permissions', ...rows)] : [];
+}
+
 function privacy(s) {
   return [
     group('Shields', row('Level', h('div', { class: 'choice' }, ...['standard', 'strict'].map((level) => h('button', { class: s.shieldsLevel === level ? 'on' : '',
@@ -253,6 +266,7 @@ function privacy(s) {
       toggle('blockFingerprinting', 'Block fingerprinting')),
     group('Your rules', h('div', { class: 'pad' }, h('textarea', { rows: 6, spellcheck: false, placeholder: '||ads.example.com^\nexample.com##.banner', value: s.customRules,
       onchange: (e) => set({ customRules: e.target.value }) }))),
+    ...sitePermissions(s),
     s.shieldsOff.length ? group('Shields off for', ...s.shieldsOff.map((host) => row(host, button('Turn on', () => set({ shieldsOff: s.shieldsOff.filter((x) => x !== host) }))))) : null,
   ];
 }
@@ -306,10 +320,10 @@ function connectApps() {
     list.replaceChildren(...apps.filter((x) => x.installed || x.connected).map((x) =>
       h('details', { class: 'app' },
         h('summary', { class: 'row' }, h('div', { class: 'label' }, x.name, x.file ? h('div', { class: 'sub path' }, x.file) : null),
-          x.connected ? badge('Connected', 'good') : h('button', { class: 'btn primary', onclick: (e) => {
+          x.connected && !x.outdated ? badge('Connected', 'good') : h('button', { class: `btn${x.outdated ? '' : ' primary'}`, onclick: (e) => {
             e.preventDefault();
             call('connect:write', x.id).then((message) => { toast(message); load(); }, fail);
-          } }, 'Connect')),
+          } }, x.outdated ? 'Update' : 'Connect')),
         h('div', { class: 'pad' }, copyBlock(x.preview, x.preview, () => toast('Copied'))))));
     // No coding apps found: the card would be an empty box.
     const card = list.closest('.card');

@@ -16,6 +16,8 @@
  * @property {string} [note]  Why it failed or was refused, or how a handoff ended.
  * @property {string} [url]
  * @property {string} [title]
+ * @property {number} [mb]   Memory all of Keiroid used at the time.
+ * @property {number} [cpu]  Percent of one core.
  * @property {boolean} [shot]  A screenshot after the action is kept (in memory only).
  */
 
@@ -27,6 +29,8 @@
  * @property {LogEntry[]} entries  Oldest first.
  * @property {number} denied
  * @property {number} errors
+ * @property {number} peakMB   The most memory Keiroid used during it (0: not known).
+ * @property {number} peakCpu
  */
 
 /** A pause longer than this starts a new session. */
@@ -45,12 +49,14 @@ export function sessions(log, gap = SESSION_GAP_MS) {
   for (const e of [...log].sort((a, b) => a.at - b.at || a.id - b.id)) {
     let s = open.get(e.agent);
     if (!s || e.at - s.end > gap) {
-      s = { agent: e.agent, start: e.at, end: e.at, entries: [], denied: 0, errors: 0 };
+      s = { agent: e.agent, start: e.at, end: e.at, entries: [], denied: 0, errors: 0, peakMB: 0, peakCpu: 0 };
       open.set(e.agent, s);
       all.push(s);
     }
     s.entries.push(e);
     s.end = e.at;
+    s.peakMB = Math.max(s.peakMB, e.mb ?? 0);
+    s.peakCpu = Math.max(s.peakCpu, e.cpu ?? 0);
     if (e.result === 'denied') s.denied++;
     if (e.result === 'error') s.errors++;
   }
@@ -120,12 +126,14 @@ export function cleanLog(data, limit) {
   const out = [];
   for (const e of data.slice(-limit)) {
     if (!e || typeof e !== 'object') continue;
-    const { id, at, agent, tool, detail, result, ms, tab, site, target, note, url, title } = /** @type {Record<string, unknown>} */ (e);
+    const { id, at, agent, tool, detail, result, ms, tab, site, target, note, url, title, mb, cpu } = /** @type {Record<string, unknown>} */ (e);
     if (!Number.isInteger(id) || !Number.isFinite(at) || typeof agent !== 'string' || typeof tool !== 'string' || typeof detail !== 'string') continue;
     if (result !== 'ok' && result !== 'denied' && result !== 'error') continue;
     out.push({
       id: /** @type {number} */ (id), at: /** @type {number} */ (at), agent: agent.slice(0, 80), tool: tool.slice(0, 40), detail: detail.slice(0, 200), result,
       ...(Number.isFinite(ms) ? { ms: /** @type {number} */ (ms) } : {}),
+      ...(Number.isFinite(mb) && Number(mb) >= 0 ? { mb: Number(mb) } : {}),
+      ...(Number.isFinite(cpu) && Number(cpu) >= 0 ? { cpu: Number(cpu) } : {}),
       ...(Number.isInteger(tab) ? { tab: /** @type {number} */ (tab) } : {}),
       ...(typeof site === 'string' ? { site: site.slice(0, 260) } : {}),
       ...(typeof target === 'string' ? { target: target.slice(0, 120) } : {}),

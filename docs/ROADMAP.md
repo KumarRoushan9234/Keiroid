@@ -110,7 +110,7 @@ Ordered by severity. File references are where the fix goes.
 ## Releases: automatic
 
 - **Push to `main`**: checks on Windows, Linux and macOS; a `version` job picks the next version from commit messages
-  since the last tag (`feat:` or a breaking change bumps the minor, anything else the patch; first one `v0.2.0`);
+  since the last tag (a breaking change, `feat!:`, bumps the minor, anything else the patch; first one `v0.2.0`);
   only `docs/`, `site/` or `*.md` changed means no release; `workflow_dispatch` with `force` releases anyway. It
   creates the tag and a draft release with generated notes.
 - **Builds** set the version with `npm version <v> --no-git-tag-version` (no commit back), build, upload to the draft;

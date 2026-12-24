@@ -2,6 +2,8 @@
 import { DatabaseSync } from 'node:sqlite';
 
 const MAX_HISTORY = 100_000;
+/** Visits between trims back to MAX_HISTORY. */
+const PRUNE_EVERY = 200;
 /** Agent visits kept: newest first, the rest dropped. */
 export const MAX_AGENT_VISITS = 5000;
 const VISIT_LEAD_MS = 30_000;
@@ -44,8 +46,10 @@ function historyWhere(f) {
 }
 
 export class Library {
-  /** @param {string} file  Path to the database, or ':memory:' for tests. */
-  constructor(file) {
+  /** @param {string} file  Path to the database, or ':memory:' for tests. @param {{ maxHistory?: number }} [options] */
+  constructor(file, { maxHistory = MAX_HISTORY } = {}) {
+    this.maxHistory = maxHistory;
+    this.visitsSincePrune = 0;
     this.db = new DatabaseSync(file);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
@@ -69,6 +73,7 @@ export class Library {
   visit(url, title, at = Date.now()) {
     if (!rememberable(url)) return;
     this.visitStmt.run(url, title.slice(0, 500), at);
+    if (++this.visitsSincePrune >= PRUNE_EVERY) this.prune();
   }
 
   /**
@@ -286,7 +291,8 @@ export class Library {
 
   /** Keep the newest entries only. */
   prune() {
-    this.db.prepare(`DELETE FROM history WHERE url IN (SELECT url FROM history ORDER BY last_at DESC LIMIT -1 OFFSET ?)`).run(MAX_HISTORY);
+    this.visitsSincePrune = 0;
+    this.db.prepare(`DELETE FROM history WHERE url IN (SELECT url FROM history ORDER BY last_at DESC LIMIT -1 OFFSET ?)`).run(this.maxHistory);
   }
 
   /** @returns {Bookmark[]} */

@@ -5,8 +5,11 @@ import { pathToFileURL } from 'node:url';
 
 export const NEW_TAB = 'keiroid://newtab';
 const ALLOWED_SCHEMES = new Set(['http:', 'https:', 'keiroid:', 'file:', 'about:']);
-const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|[\w-]+\.(localhost|test))(:\d+)?(\/.*)?$/i;
-const HOST_LIKE = /^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/;
+const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|[\w-]+\.(localhost|test))(:\d+)?([/?#].*)?$/i;
+/** Host, port, and the rest from the first / ? or #. Letters of any alphabet: münchen.de. */
+const HOST_LIKE = /^([\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+)(:\d+)?([/?#].*)?$/u;
+/** Routers, printers and other devices: they rarely have https, and an address you typed has no way back to http. */
+const DEVICE_HOST = /^(\d{1,3}(\.\d{1,3}){3}|.+\.(local|lan|internal|home\.arpa))$/i;
 
 /** Internal page addresses saved or typed under the product's old name. @param {string} url */
 export const renamedUrl = (url) => url.replace(/^keiro:/i, 'keiroid:');
@@ -49,7 +52,7 @@ export function toUrl(input, options = {}) {
   const byKeyword = keyword && engineByKeyword(keyword[1], options.custom);
   if (keyword && byKeyword) return engineUrl(byKeyword, keyword[2].trim());
   if (/\s/.test(text)) return search(text);
-  if (/^[a-z][\w+.-]*:/i.test(text) && !/^[\w-]+:\d+/.test(text)) {
+  if (/^[a-z][\w+.-]*:/i.test(text) && !/^[\w.-]+:\d+([/?#]|$)/.test(text)) {
     try {
       const url = new URL(text);
       if (ALLOWED_SCHEMES.has(url.protocol)) return url.toString();
@@ -59,7 +62,10 @@ export function toUrl(input, options = {}) {
     return search(text);
   }
   if (LOCAL_HOST.test(text)) return `http://${text}`;
-  if (HOST_LIKE.test(text)) return `https://${text}`;
+  const host = HOST_LIKE.exec(text)?.[1];
+  if (host && DEVICE_HOST.test(host)) return `http://${text}`;
+  // Nothing on the web ends in a number: 3.14 is a search.
+  if (host && !/\.\d+$/.test(host)) return `https://${text}`;
   return search(text);
 }
 

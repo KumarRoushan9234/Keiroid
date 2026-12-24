@@ -1,13 +1,15 @@
 // Tabs: one WebContentsView each. User tabs use your profile; agent tabs use the separate agent profile.
-import { WebContentsView, clipboard } from 'electron';
+import { WebContentsView, clipboard, webContents } from 'electron';
 import { EventEmitter } from 'node:events';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
 import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
+import { idleEnough, idleFor, stoppable } from '../shared/sleep.js';
 import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
 import * as cdp from './cdp.js';
-import { watchDocument } from './in-page.js';
+import { runInPage, watchDocument } from './in-page.js';
+import { GUARD_WORLD } from './secrets.js';
 
 /** @typedef {import('../shared/menu.js').MenuItem} MenuItem */
 
@@ -27,7 +29,21 @@ export const AGENT_PAINT_BACKGROUND_MS = 1_500;
 export const isFailed = (n) => (n.error ? n.error !== 'net::ERR_BLOCKED_BY_CLIENT' && n.error !== 'net::ERR_ABORTED' : n.status >= 400);
 
 const LOG_LIMIT = 300;
+const BLANK = 'about:blank';
 const WAKE_TIMEOUT_MS = 15_000;
+/** A page that doesn't answer in this long is left awake. */
+const UNSAVED_CHECK_MS = 1500;
+/** Runs in a page: something typed that a reload would lose, or a picture-in-picture window. Search boxes don't count. */
+const UNSAVED = `(() => {
+  if (document.pictureInPictureElement) return true;
+  const skip = /^(hidden|search|submit|button|reset|image|checkbox|radio|range|color)$/;
+  for (const el of document.querySelectorAll('input, textarea')) {
+    if (skip.test(el.type) || el.disabled || el.readOnly || /^(searchbox|combobox)$/.test(el.getAttribute('role') ?? '') || el.closest('[role=search]')) continue;
+    if (el.value.trim() && el.value !== el.defaultValue) return true;
+  }
+  const editing = document.activeElement;
+  return Boolean(editing?.isContentEditable && editing.textContent.trim());
+})()`;
 /** Space between the two pages in split view, where the divider is. */
 const SPLIT_GAP = 8;
 /** The gap between a page and its DevTools, where the UI draws the divider. */
@@ -41,6 +57,12 @@ const DEVTOOLS_GAP = 6;
 function pushCapped(list, item) {
   list.push(item);
   if (list.length > LOG_LIMIT) list.splice(0, list.length - LOG_LIMIT);
+}
+
+/** The processes a page is drawn by: its own first, then those of the frames inside it. @param {Electron.WebContents} wc @returns {number[]} */
+function processesOf(wc) {
+  const main = wc.getOSProcessId();
+  return main ? [main, ...wc.mainFrame.framesInSubtree.map((f) => f.osProcessId)] : [];
 }
 
 export class Tab {
@@ -76,6 +98,16 @@ export class Tab {
     this.activity = null;
     /** Asleep: its page process was shut down to free memory. It reloads when you or an agent come back. */
     this.sleeping = false;
+    /** Asleep in a page process that other tabs still use: its page was swapped for an empty one, and `restore` says what it was. */
+    this.emptied = false;
+    /** Settles once the page is gone (true), or wouldn't go (false). @type {Promise<boolean> | null} */
+    this.emptying = null;
+    /** Where the empty page is in the tab's history, until it is taken out again; -1 for none. */
+    this.blankAt = -1;
+    /** Popup windows this page has open. */
+    this.popups = 0;
+    /** Given the camera or microphone since the page opened. */
+    this.capturing = false;
     this.lastUsed = Date.now();
     /** When the agent that used this tab disconnected (0 while it's still connected). */
     this.agentDone = 0;
@@ -231,6 +263,7 @@ export class Tabs extends EventEmitter {
     const changed = () => this.changed();
     watchDocument(wc);
     wc.on('page-title-updated', () => {
+      if (tab.emptied) return;
       this.emit('titled', tab);
       changed();
     });
@@ -256,7 +289,10 @@ export class Tabs extends EventEmitter {
     wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') takeFocus(); });
     wc.on('enter-html-full-screen', () => this.setFullscreen(tab, true));
     wc.on('leave-html-full-screen', () => this.setFullscreen(tab, false));
-    wc.on('did-stop-loading', changed);
+    wc.on('did-stop-loading', () => {
+      if (!tab.emptied) this.dropBlank(tab);
+      changed();
+    });
     wc.on('page-favicon-updated', (_e, favicons) => {
       tab.favicon = favicons.find((f) => /^(https|data):/.test(f)) ?? '';
       if (tab.favicon) this.emit('favicon', tab);
@@ -264,13 +300,17 @@ export class Tabs extends EventEmitter {
     });
     wc.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument) {
-        tab.console = [];
-        tab.network = [];
-        tab.favicon = '';
+        if (!tab.emptied) {
+          tab.console = [];
+          tab.network = [];
+          tab.favicon = '';
+        }
         this.emit('navigated', tab);
       }
     });
     const visited = () => {
+      if (tab.emptied) return;
+      this.dropBlank(tab);
       this.emit('visited', tab);
       changed();
     };
@@ -317,6 +357,8 @@ export class Tabs extends EventEmitter {
     wc.on('context-menu', (_e, params) => this.contextMenu(tab, params));
     // A sign-in popup stays a popup: anything it opens goes to a normal tab.
     wc.on('did-create-window', (popup) => {
+      tab.popups++;
+      popup.once('closed', () => { tab.popups--; });
       popup.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https?:/.test(url)) this.create(url, { incognito: tab.private });
         return { action: 'deny' };
@@ -438,7 +480,7 @@ export class Tabs extends EventEmitter {
       items.push(
         { label: 'Back', icon: 'back', accelerator: 'Alt+Left', enabled: tab.wc.navigationHistory.canGoBack(), click: () => tab.wc.navigationHistory.goBack() },
         { label: 'Forward', icon: 'forward', accelerator: 'Alt+Right', enabled: tab.wc.navigationHistory.canGoForward(), click: () => tab.wc.navigationHistory.goForward() },
-        { label: 'Reload', icon: 'reload', accelerator: 'CmdOrCtrl+R', click: () => tab.wc.reload() },
+        { label: 'Reload', icon: 'reload', accelerator: 'CmdOrCtrl+R', click: () => this.reload(tab) },
         { type: 'separator' },
         { label: 'Print…', icon: 'print', accelerator: 'CmdOrCtrl+P', click: () => tab.wc.print() },
       );
@@ -603,39 +645,75 @@ export class Tabs extends EventEmitter {
 
   /**
    * Put background tabs to sleep after they sit unused, the way Chrome discards tabs: the page's process is shut down
-   * and the tab keeps its title, address and history. Skips tabs playing sound, loading, inspected, not on the web,
-   * or sharing a process with another awake tab (shutting it down would take that tab too).
-   * @param {number} idleMs
+   * and the tab keeps its title, address and history. Skips tabs on screen, playing sound, loading, inspected, not on the
+   * web, or with something typed in them.
+   * @param {number} idleMs @param {Set<number>} [heavy]  Page processes using a lot: their tabs sleep sooner.
    */
-  sleepIdle(idleMs) {
-    const now = Date.now();
-    // A page waiting for a sign-in it opened must stay awake to hear back from it.
-    const waiting = new Set([...this.all.values()].map((t) => t.opener));
-    const idle = (/** @type {Tab} */ tab) => {
-      const wc = tab.wc;
-      return tab.id !== this.activeId && !waiting.has(tab.id) && now - tab.lastUsed >= idleMs && /^https?:/.test(wc.getURL()) && !wc.isLoading() && !wc.isCurrentlyAudible() && !wc.isDevToolsOpened();
+  async sleepIdle(idleMs, heavy = new Set()) {
+    const idle = () => [...this.all.values()].filter((t) => idleEnough(this.sleepFacts(t), idleFor(idleMs, heavy.has(t.wc.getOSProcessId())), Date.now()));
+    const unsaved = new Set();
+    await Promise.all(idle().map(async (tab) => { if (await this.holdsWork(tab)) unsaved.add(tab.id); }));
+    // Asked again: a tab may have been opened or used while the pages answered.
+    this.sleepTabs(idle().filter((t) => !unsaved.has(t.id)));
+  }
+
+  /** @param {Tab} tab @returns {import('../shared/sleep.js').TabFacts} */
+  sleepFacts(tab) {
+    const { wc } = tab;
+    return {
+      sleeping: tab.sleeping, onScreen: this.onScreen(tab) && !this.unseen, waiting: this.waitedOn(tab), busy: tab.busy > 0, lastUsed: tab.lastUsed, url: wc.getURL(),
+      loading: wc.isLoading(), audible: wc.isCurrentlyAudible(), live: tab.capturing || this.notifies(tab), inspected: wc.isDevToolsOpened() || Boolean(tab.devtools),
     };
-    this.sleepTabs([...this.all.values()].filter((t) => !t.sleeping && idle(t)));
+  }
+
+  /** The window is minimised or in the tray: nobody is looking at the open tab either. */
+  unseen = false;
+
+  /** The window went out of sight or came back: the open tab may sleep from now on, or wakes. @param {boolean} unseen */
+  setUnseen(unseen) {
+    if (unseen === this.unseen) return;
+    this.unseen = unseen;
+    for (const tab of this.all.values()) {
+      if (!this.onScreen(tab)) continue;
+      if (unseen) tab.lastUsed = Date.now();
+      else if (tab.sleeping) void this.wake(tab);
+    }
+  }
+
+  /** Whether its site may send notifications. Set by main. @type {(tab: Tab) => boolean} */
+  notifies = () => false;
+
+  /** The tab you are looking at, or the other half of a split view. @param {Tab} tab */
+  onScreen(tab) {
+    return tab.id === this.activeId || (this.splitShown() && this.inSplit(tab));
+  }
+
+  /** A sign-in this page opened must be able to report back to it. @param {Tab} tab */
+  waitedOn(tab) {
+    return tab.popups > 0 || [...this.all.values()].some((t) => t.opener === tab.id);
+  }
+
+  /** Whether sleeping would lose something you typed. A page that doesn't answer is taken to hold something. @param {Tab} tab */
+  async holdsWork(tab) {
+    const asked = runInPage(tab.wc, GUARD_WORLD, UNSAVED).catch(() => true);
+    return Boolean(await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, UNSAVED_CHECK_MS, true))]));
   }
 
   /**
-   * Put these tabs to sleep, grouping by renderer process: a process is stopped only when every tab in it is among
-   * the candidates (shutting it down would take the other tabs too), and then they sleep together.
+   * Put these tabs to sleep, grouping by renderer process: a process is stopped only when everything it draws is among
+   * the candidates (other tabs, frames inside them, popup windows), and then they sleep together. The others are emptied.
    * @param {Tab[]} candidates
    * @returns {boolean} Whether any tab was put to sleep.
    */
   sleepTabs(candidates) {
-    const wanted = new Set(candidates.map((t) => t.id));
-    /** @type {Map<number, Tab[]>} */
-    const byProcess = new Map();
-    for (const tab of this.all.values()) {
-      if (tab.sleeping) continue;
-      const pid = tab.wc.getOSProcessId();
-      if (pid) byProcess.set(pid, [...(byProcess.get(pid) ?? []), tab]);
-    }
+    if (!candidates.length) return false;
+    const awake = [...this.all.values()].filter((t) => !t.sleeping && !t.wc.isDestroyed());
+    const ofTabs = new Set([...this.all.values()].map((t) => t.wc));
+    const others = webContents.getAllWebContents().filter((wc) => !ofTabs.has(wc) && !wc.isDestroyed()).flatMap(processesOf);
+    const groups = stoppable(awake.map((t) => ({ id: t.id, pids: processesOf(t.wc) })), new Set(candidates.map((t) => t.id)), new Set(others));
     let slept = false;
-    for (const group of byProcess.values()) {
-      if (!group.every((t) => wanted.has(t.id))) continue;
+    for (const ids of groups) {
+      const group = ids.flatMap((id) => this.all.get(id) ?? []);
       for (const tab of group) {
         tab.sleeping = true;
         if (tab.wc.debugger.isAttached()) tab.wc.debugger.detach();
@@ -643,8 +721,51 @@ export class Tabs extends EventEmitter {
       group[0].wc.forcefullyCrashRenderer();
       slept = true;
     }
+    for (const tab of candidates) {
+      // Loading the empty page would lose the pages you could go forward to.
+      if (tab.sleeping || tab.wc.isDestroyed() || tab.wc.navigationHistory.canGoForward()) continue;
+      this.empty(tab);
+      slept = true;
+    }
     if (slept) this.changed();
     return slept;
+  }
+
+  /** Put a tab to sleep whose process has to stay: an empty page takes the place of its page, whose memory is freed. @param {Tab} tab */
+  empty(tab) {
+    const { wc } = tab;
+    const history = wc.navigationHistory;
+    tab.restore = this.historyOf(tab);
+    tab.sleeping = tab.emptied = true;
+    if (wc.debugger.isAttached()) wc.debugger.detach();
+    tab.emptying = new Promise((resolve) => {
+      const done = () => {
+        wc.off('will-prevent-unload', done);
+        if (wc.isDestroyed()) return resolve(false);
+        const gone = history.getEntryAtIndex(history.getActiveIndex())?.url === BLANK;
+        if (gone) tab.blankAt = history.getActiveIndex();
+        else {
+          // It would ask "Leave?": there is something in it to lose.
+          tab.sleeping = tab.emptied = false;
+          tab.restore = null;
+          tab.lastUsed = Date.now();
+          this.changed();
+        }
+        resolve(gone);
+      };
+      wc.once('will-prevent-unload', done);
+      wc.loadURL(BLANK).then(done, done);
+    });
+  }
+
+  /** Take the empty page out of the tab's history, once another page is there. @param {Tab} tab */
+  dropBlank(tab) {
+    if (tab.blankAt < 0) return;
+    const history = tab.wc.navigationHistory;
+    if (history.getActiveIndex() === tab.blankAt) return;
+    if (history.getEntryAtIndex(tab.blankAt)?.url === BLANK) history.removeEntryAtIndex(tab.blankAt);
+    tab.blankAt = -1;
+    tab.restore = null;
   }
 
   /**
@@ -656,17 +777,31 @@ export class Tabs extends EventEmitter {
     const awake = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping);
     if (awake.length < limit) return;
     const candidates = awake
-      .filter((t) => t.id !== this.activeId && !t.busy && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
+      .filter((t) => !this.onScreen(t) && !this.waitedOn(t) && !t.busy && !t.wc.isCurrentlyAudible() && !t.wc.isLoading())
       .sort((a, b) => a.lastUsed - b.lastUsed);
     const excess = awake.length - limit + 1;
     if (excess > 0) this.sleepTabs(candidates.slice(0, excess));
   }
 
-  /** Reload a sleeping tab in a fresh process; resolves when it has loaded. @param {Tab} tab */
+  /** Reload a tab, waking it if it sleeps. @param {Tab} tab */
+  reload(tab) {
+    if (tab.sleeping) void this.wake(tab);
+    else tab.wc.reload();
+  }
+
+  /** Load a sleeping tab's page again; resolves when it has loaded. @param {Tab} tab @returns {Promise<unknown>} */
   wake(tab) {
     if (!tab.sleeping) return Promise.resolve();
     tab.sleeping = false;
     tab.lastUsed = Date.now();
+    const loaded = tab.emptying ? tab.emptying.then((gone) => (gone && !tab.wc.isDestroyed() ? this.loadAgain(tab) : undefined)) : this.loadAgain(tab);
+    tab.emptying = null;
+    this.changed();
+    return loaded;
+  }
+
+  /** @param {Tab} tab */
+  loadAgain(tab) {
     const loaded = new Promise((resolve) => {
       const timer = setTimeout(resolve, WAKE_TIMEOUT_MS);
       tab.wc.once('did-stop-loading', () => {
@@ -674,9 +809,11 @@ export class Tabs extends EventEmitter {
         resolve(undefined);
       });
     });
-    if (tab.restore) this.applyRestore(tab);
+    if (tab.emptied) {
+      tab.emptied = false;
+      tab.wc.navigationHistory.goToIndex(tab.blankAt - 1);
+    } else if (tab.restore) this.applyRestore(tab);
     else tab.wc.reload();
-    this.changed();
     return loaded;
   }
 

@@ -165,19 +165,41 @@ export async function setFiles(wc, ref, files) {
 /** @typedef {{ type: string, message: string, defaultPrompt: string }} OpenDialog */
 /** @type {WeakMap<Electron.WebContents, OpenDialog | null>} */
 const dialogs = new WeakMap();
+/** Tabs whose page events are on right now. @type {WeakSet<Electron.WebContents>} */
+const watchingPage = new WeakSet();
+/** Who wants to know the moment a tab's dialog opens. @type {WeakMap<Electron.WebContents, Set<() => void>>} */
+const dialogWaiters = new WeakMap();
 
 /**
  * Track alert/confirm/prompt dialogs in a tab. A page waiting on one can't run scripts, so agents answer it first.
  * @param {Electron.WebContents} wc
  */
 export async function watchDialogs(wc) {
-  if (dialogs.has(wc)) return;
-  dialogs.set(wc, null);
-  wc.debugger.on('message', (_e, method, params) => {
-    if (method === 'Page.javascriptDialogOpening') dialogs.set(wc, { type: params.type, message: String(params.message ?? '').slice(0, 2000), defaultPrompt: String(params.defaultPrompt ?? '') });
-    else if (method === 'Page.javascriptDialogClosed') dialogs.set(wc, null);
-  });
+  if (!dialogs.has(wc)) {
+    dialogs.set(wc, null);
+    // A dialog goes with its page, and the protocol forgets what it was watching when it lets go (a tab put to sleep).
+    const gone = () => { dialogs.set(wc, null); };
+    wc.on('did-navigate', gone);
+    wc.on('render-process-gone', gone);
+    wc.debugger.on('detach', () => { gone(); watchingPage.delete(wc); });
+    wc.debugger.on('message', (_e, method, params) => {
+      if (method === 'Page.javascriptDialogOpening') {
+        dialogs.set(wc, { type: params.type, message: String(params.message ?? '').slice(0, 2000), defaultPrompt: String(params.defaultPrompt ?? '') });
+        for (const tell of dialogWaiters.get(wc) ?? []) tell();
+      }
+      else if (method === 'Page.javascriptDialogClosed') dialogs.set(wc, null);
+    });
+  }
+  if (watchingPage.has(wc)) return;
   await send(wc, 'Page.enable');
+  watchingPage.add(wc);
+}
+
+/** Call `tell` each time a dialog opens in a tab. Returns how to stop. @param {Electron.WebContents} wc @param {() => void} tell */
+export function onDialog(wc, tell) {
+  const waiters = dialogWaiters.get(wc) ?? new Set();
+  dialogWaiters.set(wc, waiters.add(tell));
+  return () => { waiters.delete(tell); };
 }
 
 /** @param {Electron.WebContents} wc */

@@ -354,3 +354,22 @@ test('sign-ins: only the site the user shared, its subdomains and the parent dom
   assert.ok(!signInShared(['amazon.in'], 'evilamazon.in'));
   assert.ok(!signInShared([], 'amazon.in'));
 });
+
+test('address bar: an address with only a query or a #part is an address, and local devices open over http', () => {
+  assert.equal(toUrl('example.com?x=1'), 'https://example.com?x=1');
+  assert.equal(toUrl('example.com#top'), 'https://example.com#top');
+  assert.equal(toUrl('localhost:3000?x=1'), 'http://localhost:3000?x=1');
+  assert.equal(toUrl('münchen.de/plan'), 'https://münchen.de/plan');
+  // Routers and printers rarely have https, and nothing falls back to http for an address you typed.
+  assert.equal(toUrl('192.168.1.1'), 'http://192.168.1.1');
+  assert.equal(toUrl('10.0.0.5:8080/admin'), 'http://10.0.0.5:8080/admin');
+  assert.equal(toUrl('printer.local'), 'http://printer.local');
+  // A number is a search, not the address 3.0.0.14.
+  assert.equal(toUrl('3.14'), 'keiroid://search?q=3.14');
+});
+
+test('shields: taking tracking out of a link leaves the rest exactly as it was', () => {
+  assert.equal(stripTracking('https://a.example/?raw&utm_source=x'), 'https://a.example/?raw');
+  assert.equal(stripTracking('https://a.example/?q=a%20b&sig=%7e1&gclid=x#end'), 'https://a.example/?q=a%20b&sig=%7e1#end');
+  assert.equal(stripTracking('https://a.example/?utm_source=x'), 'https://a.example/');
+});

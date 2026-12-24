@@ -277,7 +277,7 @@ function newTabBackground(ctx) {
 /** @param {string} url */
 const hostName = (url) => {
   try {
-    return new URL(url).host.replace(/^www./, '');
+    return new URL(url).host.replace(/^www\./, '');
   } catch {
     return '';
   }
@@ -790,7 +790,7 @@ ${f.host ? `<a class="btn danger" href="${escapeHtml(del({ do: 'site' }))}">Dele
     const day = d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
     const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
     const host = hostName(e.url);
-    days.set(day, [...(days.get(day) ?? []), `<label class="lrow h"><input type="checkbox" name="u" value="${escapeHtml(e.url)}" aria-label="Select"><span class="when">${time}</span><a class="t" href="${escapeHtml(e.url)}" title="${escapeHtml(e.url)}">${iconFor(e.url)}<span>${escapeHtml(e.title || e.url)}</span></a><a class="site" href="${escapeHtml(historyHref({ ...f, host: host.toLowerCase(), pageNo: 0 }))}">${escapeHtml(host)}</a><a class="x del" href="${escapeHtml(del({ do: 'selected', u: e.url }))}" aria-label="Delete" title="Delete">${icon('x')}</a></label>`]);
+    days.set(day, [...(days.get(day) ?? []), `<label class="lrow h"><input type="checkbox" name="u" value="${escapeHtml(e.url)}" aria-label="Select"><span class="when">${time}</span><a class="t" href="${escapeHtml(e.url)}" title="${escapeHtml(e.url)}">${iconFor(e.url)}<span>${escapeHtml(e.title || e.url)}</span></a><a class="site" href="${escapeHtml(historyHref({ ...f, host: new URL(e.url).host, pageNo: 0 }))}">${escapeHtml(host)}</a><a class="x del" href="${escapeHtml(del({ do: 'selected', u: e.url }))}" aria-label="Delete" title="Delete">${icon('x')}</a></label>`]);
   }
   const list = entries.length ? [...days].map(([day, rows]) => `<h3 class="day">${escapeHtml(day)}</h3>${rows.join('')}`).join('') : empty('history', filtered ? 'Nothing found' : 'No history yet');
   const more = (f.pageNo + 1) * PAGE < total ? `<div class="more"><a class="btn" href="${escapeHtml(historyHref({ ...f, pageNo: f.pageNo + 1 }))}">Show more</a></div>` : '';
@@ -1006,7 +1006,7 @@ function readerPage(url, ctx) {
   if (!article) return page('Reader', '<p class="note">This article is no longer open. Go back and open reader mode again.</p>', ctx);
   let host = '';
   try {
-    host = new URL(article.url).host.replace(/^www./, '');
+    host = new URL(article.url).host.replace(/^www\./, '');
   } catch {
     // only http(s) pages reach reader mode
   }

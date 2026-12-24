@@ -116,6 +116,7 @@ export function initPalette(getState) {
 
   input.addEventListener('input', update);
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return; // the keys belong to the input method
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       index = (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % Math.max(items.length, 1);

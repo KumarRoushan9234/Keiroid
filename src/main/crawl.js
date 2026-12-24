@@ -4,6 +4,7 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { createRequire } from 'node:module';
+import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 import { isPrivateAddress, isPrivateHost } from '../shared/net.js';
 
@@ -68,11 +69,13 @@ function open(url, signal) {
 }
 
 /** The response body as text, decompressed and cut at MAX_BYTES. @param {import('node:http').IncomingMessage} response */
-async function readBody(response) {
+export async function readBody(response) {
   const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
-  const stream = encoding === 'gzip' ? response.pipe(zlib.createGunzip())
-    : encoding === 'deflate' ? response.pipe(zlib.createInflate())
-      : encoding === 'br' ? response.pipe(zlib.createBrotliDecompress()) : response;
+  const unpack = encoding === 'gzip' ? zlib.createGunzip()
+    : encoding === 'deflate' ? zlib.createInflate()
+      : encoding === 'br' ? zlib.createBrotliDecompress() : null;
+  // pipeline, not pipe: a connection that drops halfway then ends the unpacking with its error, instead of leaving it waiting.
+  const stream = unpack ? pipeline(response, unpack, () => {}) : response;
   /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;

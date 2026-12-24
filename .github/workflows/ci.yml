@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/node
       - run: npm run check
+      - run: cargo test --release --locked --manifest-path native/bridge/Cargo.toml
+      - run: npm run bridge
 
   # On its own: GitHub sometimes has no free Mac and gives up on the job after 15 minutes. ci-ok lets that pass, but not a
   # check that ran and failed.
@@ -162,7 +164,8 @@ jobs:
           fi
           log=$(git log --format='%s%n%b' "$last..HEAD")
           ver=${last#v}; major=${ver%%.*}; rest=${ver#*.}; minor=${rest%%.*}; patch=${rest#*.}
-          if echo "$log" | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE|^feat(\(.+\))?:'; then
+          # 0.5.0, 0.5.1, 0.5.2: features count up the last number too; only a breaking change (`feat!:`) makes 0.6.0.
+          if echo "$log" | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE'; then
             minor=$((minor + 1)); patch=0
           else
             patch=$((patch + 1))
@@ -202,6 +205,8 @@ jobs:
       - uses: ./.github/actions/node
       # The version lives in the tag and the release; package.json is not committed back.
       - run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - name: Native bridge
+        run: npm run bridge
       - name: Build and upload
         shell: bash
         # An empty CSC_LINK still counts as "set" to electron-builder, which then reads the

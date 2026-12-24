@@ -252,6 +252,7 @@ What it can't do: stop you from asking an agent to do something harmful with you
 npm install
 npm start               # run the browser
 npm run check           # types, unit tests, brand and design checks
+npm run bridge          # the native MCP bridge (needs Rust; optional)
 npm run dist            # Windows installer in dist\Keiroid-Setup-<version>.exe
 npm run dist:dir        # the app folder without the installer
 ```
@@ -260,7 +261,7 @@ npm run dist:dir        # the app folder without the installer
 
 **Releases are automatic.** Every push and pull request is checked on Windows, macOS and Linux. A push to `main` that changes more than docs or the site then:
 
-1. picks the next version from the commit messages since the last tag (`feat:` or a breaking change is a minor release, anything else a patch; the first release uses `package.json`),
+1. picks the next version from the commit messages since the last tag (0.5.0, 0.5.1, 0.5.2 and so on; only a breaking change, `feat!:`, makes it 0.6.0; the first release uses `package.json`),
 2. makes a draft GitHub release with generated notes,
 3. builds the installers for Windows, macOS and Linux into it,
 4. adds `SHA256SUMS.txt` and publishes it.
@@ -277,7 +278,7 @@ Settings, Agents & MCP lists every coding or AI app on this computer with a Conn
 claude mcp add keiroid -- node "<path to>\bin\keiroid-mcp.js"
 ```
 
-Installed builds run the bridge with the browser itself, so Node isn't needed; Settings shows the right line.
+Installed builds come with a small native bridge (Rust, `native/bridge`, about 1 MB of memory per connected app), so Node isn't needed; Settings shows the right line, and an Update button for apps connected before it existed.
 
 If Keiroid isn't running, the bridge starts it with no window and waits for it, so an MCP client works from a cold start. Set `KEIRO_NO_LAUNCH=1` to turn that off.
 
@@ -354,7 +355,7 @@ Each password is encrypted with your system's keychain (Windows DPAPI, macOS Key
 
 ## History, bookmarks, profiles
 
-Ctrl+D bookmarks a page. Ctrl+H opens history, Ctrl+Shift+O bookmarks. Settings, Your data imports bookmarks and history from Chrome, Edge and Brave (never passwords or cookies), clears history, and manages profiles. Each profile is its own folder with its own logins, history and window.
+Ctrl+D bookmarks a page. Ctrl+H opens history, Ctrl+Shift+O bookmarks. Settings, Your data imports bookmarks and history from Chrome, Edge, Brave and Arc, whose spaces and folders become bookmark folders (never passwords or cookies), clears history, and manages profiles. Each profile is its own folder with its own logins, history and window.
 
 ## Tabs
 

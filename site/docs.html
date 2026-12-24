@@ -32,6 +32,7 @@
 <p>Keiroid keeps everything in one folder per user, and has no server of its own. Where it is: Windows <code>%APPDATA%\Keiroid</code>, macOS <code>~/Library/Application Support/Keiroid</code>, Linux <code>~/.config/Keiroid</code>.</p>
 <table><thead><tr><th>What</th><th>Where and how</th></tr></thead><tbody>
 <tr><td>Settings</td><td>A JSON file. Never holds secrets.</td></tr>
+<tr><td>What sites may use</td><td>Your Allow or Block for camera, microphone, location and notifications, per site, in the same settings file. Change them in Settings → Privacy. Agent tabs never get any of these, and private tabs save none.</td></tr>
 <tr><td>Passwords, API keys</td><td>Encrypted with your operating system's key store (Windows DPAPI, macOS Keychain, Linux Secret Service). Only the main process decrypts them, to fill a login on its own site or to copy. They are never sent to the interface, to logs or to agents.</td></tr>
 <tr><td>History, bookmarks, site icons</td><td>A local SQLite database. Only your own tabs write to it, never private tabs or agent tabs. Clear it from the History page.</td></tr>
 <tr><td>Cookies and site storage</td><td>In your profile's Partitions folder. Your tabs use one profile; agent tabs use a separate one, so agents never see your logins unless you give them a tab.</td></tr>

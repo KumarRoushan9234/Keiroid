@@ -11,6 +11,8 @@ import { addNotice, sendSystem } from '../shared/notices.js';
  * @property {import('../shared/notices.js').NoticeKind} [kind]
  * @property {string} [key]  Same key replaces the earlier notice.
  * @property {{ label: string, run: () => void }[]} [actions]
+ * @property {() => void} [open]  What a click on the system notification itself does; without it, the first action.
+ * @property {{ label: string, run: () => void }[]} [answers]  Buttons on the system notification, so it can be answered without opening the window.
  * @property {boolean} [sticky]  Stays until closed.
  * @property {boolean} [system]  Worth a system notification even with "important only".
  * @property {boolean} [quiet]  Not in the corner: the window already shows it (the agent bar). The system notification still goes out.
@@ -57,6 +59,7 @@ export class Notices {
       const system = new Notification({
         title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon,
         silent: notice.kind === 'info' || notice.kind === 'success', timeoutType: urgent ? 'never' : 'default',
+        actions: (input.answers ?? []).map(({ label }) => ({ type: /** @type {const} */ ('button'), text: label })),
       });
       const held = input.key ?? id;
       // The same thing again replaces its notification instead of piling up in the action centre.
@@ -66,7 +69,12 @@ export class Notices {
       system.on('click', () => {
         forget();
         this.options.bringBack();
-        input.actions?.[0]?.run();
+        (input.open ?? input.actions?.[0]?.run)?.();
+        this.close(id);
+      });
+      system.on('action', (details) => {
+        forget();
+        input.answers?.[details.actionIndex]?.run();
         this.close(id);
       });
       system.on('close', forget);
@@ -115,6 +123,7 @@ export class Notices {
 
   /** Send the list and colours to the stack. */
   send() {
+    if (!this.list.length && !this.overlay.instance) return; // nothing to show, and nothing showing
     if (!this.wc.isDestroyed() && !this.wc.isLoading()) this.wc.send('notices', this.list, this.options.theme());
   }
 }

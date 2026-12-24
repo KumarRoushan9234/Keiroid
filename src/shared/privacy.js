@@ -8,6 +8,12 @@ const TRACKING_PARAMS = new Set([
   'mkt_tok', 'oly_anon_id', 'oly_enc_id', 'vero_id', 'rb_clickid', 's_cid', 'ss_email_id', 'wickedid', '_openstat', 'srsltid',
 ]);
 
+/** @param {string} name  As written in the address. */
+function isTracking(name) {
+  const plain = name.toLowerCase();
+  return TRACKING_PARAMS.has(plain) || plain.startsWith('utm_');
+}
+
 /** The URL without tracking parameters, or null when there were none. @param {string} url */
 export function stripTracking(url) {
   let parsed;
@@ -17,9 +23,12 @@ export function stripTracking(url) {
     return null;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-  const drop = [...parsed.searchParams.keys()].filter((k) => TRACKING_PARAMS.has(k.toLowerCase()) || k.toLowerCase().startsWith('utm_'));
-  if (!drop.length) return null;
-  for (const k of drop) parsed.searchParams.delete(k);
+  // The parts that stay are kept letter for letter: writing the whole query out again would change them, and a site that
+  // signs its links would then refuse this one.
+  const parts = parsed.search.slice(1).split('&');
+  const kept = parts.filter((part) => !isTracking(part.split('=')[0]));
+  if (kept.length === parts.length) return null;
+  parsed.search = kept.join('&');
   return parsed.toString();
 }
 

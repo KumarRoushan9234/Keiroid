@@ -21,6 +21,7 @@ export function initFind() {
     call('find:query', input.value, true, false);
   });
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return; // the keys belong to the input method
     if (e.key === 'Enter') {
       e.preventDefault();
       step(!e.shiftKey);

@@ -113,3 +113,12 @@ test('import: importing the same pages again counts none as added', () => {
   assert.equal(lib.import({ history: [...data.history, { url: 'https://c.example/', title: 'C', visits: 1, lastAt: 3000 }], bookmarks: [] }).history, 1);
   lib.close();
 });
+
+test('history: it stays within its limit as you browse, not only after an import', () => {
+  const lib = new Library(':memory:', { maxHistory: 50 });
+  for (let i = 0; i < 400; i++) lib.visit(`https://a.example/${i}`, 'A', 1000 + i);
+  const { total } = lib.browse({}, 0, 1);
+  assert.ok(total < 400, `${total} kept`);
+  assert.equal(lib.history('', 1)[0].url, 'https://a.example/399');
+  lib.close();
+});

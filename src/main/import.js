@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseArcSidebar } from '../shared/arc-sidebar.js';
 
 const MAX_HISTORY_ROWS = 50_000;
 /** Chromium counts microseconds from 1601-01-01. */
@@ -17,12 +18,21 @@ export const chromeTime = (t) => {
   return ms > 0 ? ms : 0;
 };
 
-const BROWSERS = /** @type {const} */ ({ chrome: 'Chrome', edge: 'Edge', brave: 'Brave' });
+const BROWSERS = /** @type {const} */ ({ chrome: 'Chrome', edge: 'Edge', brave: 'Brave', arc: 'Arc' });
+/** Arc's spaces, folders and pinned tabs, beside its profiles folder. */
+const ARC_SIDEBAR = 'StorableSidebar.json';
+
+/** Windows keeps Arc's files in its Store package, whose name ends in a publisher code. @param {string} local */
+function arcOnWindows(local) {
+  const packages = path.join(local, 'Packages');
+  const name = fs.existsSync(packages) ? fs.readdirSync(packages).find((n) => n.startsWith('TheBrowserCompany.Arc_')) : undefined;
+  return [packages, name ?? 'TheBrowserCompany.Arc', 'LocalCache', 'Local', 'Arc', 'User Data'];
+}
 
 /** The folder that holds each browser's profiles. @param {Where} where */
 function roots({ home = os.homedir(), local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), platform = process.platform } = {}) {
-  if (platform === 'win32') return { chrome: [local, 'Google', 'Chrome', 'User Data'], edge: [local, 'Microsoft', 'Edge', 'User Data'], brave: [local, 'BraveSoftware', 'Brave-Browser', 'User Data'] };
-  if (platform === 'darwin') return { chrome: [home, 'Library', 'Application Support', 'Google', 'Chrome'], edge: [home, 'Library', 'Application Support', 'Microsoft Edge'], brave: [home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'] };
+  if (platform === 'win32') return { chrome: [local, 'Google', 'Chrome', 'User Data'], edge: [local, 'Microsoft', 'Edge', 'User Data'], brave: [local, 'BraveSoftware', 'Brave-Browser', 'User Data'], arc: arcOnWindows(local) };
+  if (platform === 'darwin') return { chrome: [home, 'Library', 'Application Support', 'Google', 'Chrome'], edge: [home, 'Library', 'Application Support', 'Microsoft Edge'], brave: [home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser'], arc: [home, 'Library', 'Application Support', 'Arc', 'User Data'] };
   return { chrome: [home, '.config', 'google-chrome'], edge: [home, '.config', 'microsoft-edge'], brave: [home, '.config', 'BraveSoftware', 'Brave-Browser'] };
 }
 
@@ -124,6 +134,11 @@ export function readSource(id, where = {}) {
   const bookmarksFile = path.join(source.dir, 'Bookmarks');
   const historyFile = path.join(source.dir, 'History');
   const bookmarks = fs.existsSync(bookmarksFile) ? parseBookmarks(fs.readFileSync(bookmarksFile, 'utf8')).map((b) => ({ ...b, folder: b.folder ? `${source.name}/${b.folder}` : source.name })) : [];
+  // One sidebar for all of Arc's profiles: it comes with the first.
+  if (id.startsWith('arc:') && sources(where).find((s) => s.id.startsWith('arc:'))?.id === id) {
+    const sidebar = path.join(source.dir, '..', '..', ARC_SIDEBAR);
+    if (fs.existsSync(sidebar)) bookmarks.push(...parseArcSidebar(fs.readFileSync(sidebar, 'utf8')).map((b) => ({ ...b, folder: `${source.name}/${b.folder}`, addedAt: Date.now() })));
+  }
   const history = fs.existsSync(historyFile) ? readHistory(historyFile) : [];
   return { name: source.name, bookmarks, history };
 }
