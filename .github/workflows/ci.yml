@@ -164,7 +164,8 @@ jobs:
           fi
           log=$(git log --format='%s%n%b' "$last..HEAD")
           ver=${last#v}; major=${ver%%.*}; rest=${ver#*.}; minor=${rest%%.*}; patch=${rest#*.}
-          if echo "$log" | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE|^feat(\(.+\))?:'; then
+          # 0.5.0, 0.5.1, 0.5.2: features count up the last number too; only a breaking change (`feat!:`) makes 0.6.0.
+          if echo "$log" | grep -qE '^[a-z]+(\(.+\))?!:|BREAKING CHANGE'; then
             minor=$((minor + 1)); patch=0
           else
             patch=$((patch + 1))

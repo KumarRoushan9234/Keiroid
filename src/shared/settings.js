@@ -1,4 +1,5 @@
 // Settings shape, defaults and validation. Pure: no Electron, so tests can import it.
+import { cleanRules } from './permissions.js';
 import { RENAMED_ENGINES, cleanCustomEngines, engineById } from './engines.js';
 import { DEFAULT_WIDGETS, MAX_HIDDEN, cleanShortcuts, cleanWidgets } from './home.js';
 import { PANEL, clampPanel } from './panel.js';
@@ -83,6 +84,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {string[]} signInLent  Every site whose sign-in was ever copied into the agent profile: agent scripts stay off there.
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
  * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
+ * @property {import('./permissions.js').Rules} sitePermissions  Camera, microphone, location and notifications, decided per site (its origin).
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
  */
 
@@ -174,6 +176,7 @@ export const DEFAULTS = Object.freeze({
   signInSites: [],
   signInLent: [],
   siteRules: {},
+  sitePermissions: {},
 });
 
 /** Secrets live encrypted, apart from settings, and never go back to the UI. */
@@ -306,6 +309,7 @@ export function cleanSettings(input, current = DEFAULTS) {
     }
     s.siteRules = rules;
   }
+  if (input.sitePermissions !== undefined) s.sitePermissions = cleanRules(input.sitePermissions);
   if (Array.isArray(input.toolbar)) {
     const wanted = /** @type {unknown[]} */ (input.toolbar);
     s.toolbar = TOOLBAR_ITEMS.filter((item) => wanted.includes(item));

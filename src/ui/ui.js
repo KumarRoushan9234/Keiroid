@@ -11,6 +11,7 @@ import { switchButton } from './controls.js';
 import { foldConsole } from '../shared/devlog.js';
 import { formatMemory } from '../shared/stats.js';
 import { PANEL } from '../shared/panel.js';
+import { wantsText } from '../shared/permissions.js';
 import { describeAction, duration, sessions } from '../shared/timeline.js';
 import { stripOrder } from '../shared/groups.js';
 import { DEVICES, THROTTLE, screenSize } from '../shared/devices.js';
@@ -38,6 +39,10 @@ $('key').innerHTML = svg('key');
 $('key').onclick = () => {
   const r = $('key').getBoundingClientRect();
   call('logins:menu', { x: r.left, y: r.bottom + 6 });
+};
+$('allowed-btn').onclick = () => {
+  const r = $('allowed-btn').getBoundingClientRect();
+  call('permission:menu', { x: r.left, y: r.bottom + 6 });
 };
 $('new-tab').onclick = () => call('tab:new').then(focusAddress);
 $('back').onclick = () => call('nav:back');
@@ -220,6 +225,7 @@ function render() {
   if (changedFor('nav', base)) {
     renderNav();
     renderAgentBar();
+    renderPermissionBar();
     renderLoginBar();
   }
   const panelInputs = state.panel === 'stats' ? [state.panel, state.stats] : state.panel === 'agents' ? [base, log] : state.panel ? base : '';
@@ -556,6 +562,13 @@ function renderNav() {
     if (suggest.open) showSuggestions([]);
   }
   $('key').hidden = !state.logins;
+  const decided = Object.entries(state.permission?.decided ?? {});
+  const allowed = decided.filter(([, choice]) => choice === 'allow');
+  const allowedBtn = $('allowed-btn');
+  allowedBtn.hidden = !decided.length;
+  allowedBtn.classList.toggle('off', !allowed.length);
+  if (decided.length) allowedBtn.replaceChildren(h('span', { icon: KIND_ICONS[(allowed[0] ?? decided[0])[0]] }));
+  $('address-form').classList.toggle('decided', decided.length > 0);
   $('reader-btn').hidden = !/^https?:/.test(tab?.url ?? '');
   $('address-form').classList.toggle('readable', !$('reader-btn').hidden);
   const dl = state.downloads;
@@ -628,6 +641,26 @@ const glyph = (icon) => h('span', { class: 'glyph', icon });
 const compact = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`);
 const WORKING_MS = 4000;
 const PANEL_NUDGE = 24;
+
+const KIND_ICONS = { camera: 'camera', microphone: 'mic', location: 'location', notifications: 'bell' };
+
+function renderPermissionBar() {
+  const bar = $('permission-bar');
+  const ask = state.permission?.question;
+  bar.hidden = !ask;
+  if (!ask) return void (bar.dataset.ask = '');
+  // Built once per question, so a click is never lost to a redraw.
+  if (bar.dataset.ask === String(ask.id)) return;
+  bar.dataset.ask = String(ask.id);
+  const text = `${ask.host} ${wantsText(ask.kinds)}`;
+  const answer = (choice) => () => call('permission:answer', ask.id, choice);
+  bar.replaceChildren(
+    h('span', { icon: KIND_ICONS[ask.kinds[0]], class: 'kind' }),
+    h('span', { class: 'what', title: text }, text),
+    h('button', { class: 'btn primary', onclick: answer('allow') }, 'Allow'),
+    h('button', { class: 'btn', onclick: answer('block') }, 'Block'),
+    h('button', { class: 'icon', icon: 'x', title: 'Not now', onclick: answer('dismiss') }));
+}
 
 function renderLoginBar() {
   const bar = $('login-bar');
@@ -896,7 +929,7 @@ function timeline() {
         h('summary', {},
           h('span', { class: 'chev', icon: 'right' }),
           h('span', { class: 'who' }, g.agent),
-          h('span', { class: 'meta' }, `${g.entries.length} · ${clock(g.start).slice(0, 5)}`),
+          h('span', { class: 'meta', title: g.peakMB ? `At most ${formatMemory(g.peakMB)} and ${g.peakCpu}% CPU` : null }, [g.entries.length, clock(g.start).slice(0, 5), g.peakMB ? formatMemory(g.peakMB) : ''].filter(Boolean).join(' · ')),
           g.denied + g.errors ? h('span', { class: 'bad' }, String(g.denied + g.errors)) : null,
           h('button', { class: 'icon', icon: 'trash', title: 'Delete this session', 'aria-label': 'Delete this session', onclick: (e) => { e.preventDefault(); call('agents:clear-log', g.agent, g.start, g.end); } })),
         h('ol', { class: 'steps' }, ...g.entries.slice().reverse().map(step)));
@@ -954,7 +987,9 @@ function statsPanel() {
   return h('div', { class: 'scroll' },
     h('div', { class: 'stats' },
       h('div', { class: 'stat' }, h('div', { class: 'num' }, st.memory ? formatMemory(st.memory) : '…'), h('div', { class: 'muted' }, 'memory')),
-      h('div', { class: 'stat' }, h('div', { class: 'num' }, `${st.cpu}%`), h('div', { class: 'muted' }, 'CPU'))),
+      h('div', { class: 'stat' }, h('div', { class: 'num' }, `${st.cpu}%`), h('div', { class: 'muted' }, 'CPU')),
+      st.computer ? h('div', { class: 'stat' }, h('div', { class: 'num' }, formatMemory(st.computer.memoryMB)), h('div', { class: 'muted' }, `of ${formatMemory(st.computer.totalMB)} on this computer`)) : null,
+      st.computer ? h('div', { class: 'stat' }, h('div', { class: 'num' }, `${st.computer.cpu}%`), h('div', { class: 'muted' }, 'computer CPU')) : null),
     h('div', { class: 'procs' }, ...st.processes.map((p) => h('div', { class: 'proc' },
       h('span', { class: 'name', title: p.name }, p.name),
       h('span', { class: 'num-s' }, formatMemory(p.memory)),

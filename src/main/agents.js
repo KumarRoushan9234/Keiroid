@@ -26,7 +26,7 @@ import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.j
 import { copySignIn } from './signins.js';
 import { siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
-import { cleanLog, duration, matches } from '../shared/timeline.js';
+import { cleanLog, duration, matches, sessions } from '../shared/timeline.js';
 import { AGENT_SETTINGS } from '../shared/settings.js';
 import { safeName, uniquePath } from '../shared/downloads.js';
 import { BACKGROUNDS } from '../shared/backgrounds.js';
@@ -86,11 +86,13 @@ function asExpression(code) {
  * @property {(visible: boolean) => void} setVisible  Show the window, or keep running invisibly (pages still render).
  * @property {(changes: Record<string, unknown>) => object} setSettings  Returns the settings after the change.
  * @property {(file: string) => void} setBackgroundImage  Use a picture file as the new tab background.
+ * @property {() => import('../shared/computer.js').Computer} computer
+ * @property {() => { mb: number, cpu: number }} load  What Keiroid uses now, for the timeline.
  * @property {() => import('../shared/stats.js').Stats} stats
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
  * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string, id: string, title?: string) => void} attention  Bring the window up on this tab and tell the user why.
+ * @property {(tabId: number, message: string, id: string, title?: string, answerable?: boolean) => void} attention  Bring the window up on this tab and tell the user why; answerable adds Allow and Deny to the system notification.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
@@ -490,7 +492,7 @@ export class Agents extends EventEmitter {
         },
       });
       this.tabs.activate(tab.id);
-      this.control?.attention(tab.id, `${sentence(action)}${site ? ` on ${site}` : ''}. Allow or Deny in Keiroid.`, id, `${agent} is asking`);
+      this.control?.attention(tab.id, `${sentence(action)}${site ? ` on ${site}` : ''}.`, id, `${agent} is asking`, true);
       this.changed();
     });
     if (!allowed) throw new Refused('The user said no to this action.');
@@ -511,7 +513,7 @@ export class Agents extends EventEmitter {
           id, tabId: tab.id, agent, action: `use your signed-in ${site} session`, kind: 'approve', site, signin: true, started, until: started + APPROVAL_TIMEOUT_MS,
           resolve: (/** @type {boolean} */ ok) => { clearTimeout(timer); resolve(ok); },
         });
-        this.control?.attention(tab.id, `Use your signed-in ${site} session. Allow or Deny in Keiroid.`, id, `${agent} is asking`);
+        this.control?.attention(tab.id, `Use your signed-in ${site} session.`, id, `${agent} is asking`, true);
         this.changed();
       });
       if (!allowed) throw new Refused('The user said no to using their sign-in.');
@@ -844,14 +846,14 @@ export class Agents extends EventEmitter {
         used();
         await this.hideSecrets(ctx.tab, result);
         this.announcePopups(tabId, result);
-        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where() });
+        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
         if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
         return result;
       } catch (error) {
         used();
         const refused = error instanceof Refused || error instanceof keiro.KeiroError;
         ctx.note = (error instanceof Error ? error.message : String(error)).split('\n')[0];
-        this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where() });
+        this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
         return fail(error instanceof Error ? error.message : String(error));
       } finally {
@@ -1598,7 +1600,10 @@ ${formatRead(page, max_chars)}`);
       description: 'Read Keiroid settings, or change them with full control (theme, accent, background, searchEngine, toolbar, startup, …). Only the user changes protection, passwords, updates, notifications, AI and agent permissions.',
       inputSchema: { set: z.record(z.string(), z.unknown()).optional() },
     }, guarded('settings', (/** @type {any} */ a) => (a.set ? Object.keys(a.set).join(', ') : 'get'), async (/** @type {any} */ { set }) => {
-      if (!set) return json(this.store.settings);
+      if (!set) {
+        const { sitePermissions: _sites, ...settings } = this.store.settings; // which sites you use is yours
+        return json(settings);
+      }
       needFull();
       const locked = Object.keys(set).filter((k) => !AGENT_SETTINGS.has(k) && k in this.store.settings);
       if (locked.length) throw new Refused(`These can only be changed by the user: ${locked.join(', ')}`);
@@ -1675,9 +1680,9 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('usage', {
-      description: 'Memory and CPU used by Keiroid, per process, with the tabs each page process serves.',
+      description: 'Memory and CPU: the whole computer, Keiroid per process with its tabs, and the most your session used. Close heavy tabs you are done with.',
       annotations: { readOnlyHint: true },
-    }, guarded('usage', () => '', async () => {
+    }, guarded('usage', () => '', async (/** @type {any} */ _args, /** @type {string} */ agent) => {
       const s = control.stats();
       // Without full control, the user's own tabs stay anonymous: memory only, no titles or ids.
       const visible = (/** @type {number} */ id) => { const t = this.tabs.get(id); return Boolean(t && this.reachable(t)); };
@@ -1686,7 +1691,14 @@ ${formatRead(page, max_chars)}`);
         const name = hidden ? 'Your tab' : `${p.name}${p.tabs.length ? ` (tab ${p.tabs.join(', ')})` : ''}`;
         return `${p.type.padEnd(8)} ${String(p.memory).padStart(5)} MB ${String(p.cpu).padStart(5)}%  ${name}`;
       };
-      return text([`Total: ${s.memory} MB, ${s.cpu}% CPU`, ...s.processes.map(line)].join('\n'));
+      const pc = control.computer();
+      const mine = sessions(this.log.filter((e) => e.agent === agent))[0];
+      return text([
+        `Computer: ${pc.memoryMB} of ${pc.totalMB} MB memory in use, ${pc.cpu}% CPU (${pc.cores} cores)`,
+        `Keiroid: ${s.memory} MB, ${s.cpu}% of one core`,
+        ...(mine?.peakMB ? [`Your session since ${new Date(mine.start).toISOString()}: at most ${mine.peakMB} MB, ${mine.peakCpu}% of one core`] : []),
+        ...s.processes.map(line),
+      ].join('\n'));
     }));
 
     mcp.registerTool('history', {

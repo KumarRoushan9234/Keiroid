@@ -261,7 +261,7 @@ npm run dist:dir        # the app folder without the installer
 
 **Releases are automatic.** Every push and pull request is checked on Windows, macOS and Linux. A push to `main` that changes more than docs or the site then:
 
-1. picks the next version from the commit messages since the last tag (`feat:` or a breaking change is a minor release, anything else a patch; the first release uses `package.json`),
+1. picks the next version from the commit messages since the last tag (0.5.0, 0.5.1, 0.5.2 and so on; only a breaking change, `feat!:`, makes it 0.6.0; the first release uses `package.json`),
 2. makes a draft GitHub release with generated notes,
 3. builds the installers for Windows, macOS and Linux into it,
 4. adds `SHA256SUMS.txt` and publishes it.

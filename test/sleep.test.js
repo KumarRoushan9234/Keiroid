@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { idleEnough, stoppable } from '../src/shared/sleep.js';
+import { idleEnough, idleFor, stoppable } from '../src/shared/sleep.js';
 
 const HOUR = 3_600_000;
-const tab = { sleeping: false, onScreen: false, waiting: false, busy: false, lastUsed: 0, url: 'https://a.example/', loading: false, audible: false, inspected: false };
+const tab = { sleeping: false, onScreen: false, waiting: false, busy: false, lastUsed: 0, url: 'https://a.example/', loading: false, audible: false, live: false, inspected: false };
 
 test('sleep: only a tab nobody is looking at or working in may sleep', () => {
   assert.equal(idleEnough(tab, HOUR, HOUR), true);
   assert.equal(idleEnough(tab, HOUR, HOUR - 1), false, 'used too recently');
-  for (const why of ['sleeping', 'onScreen', 'waiting', 'busy', 'loading', 'audible', 'inspected']) assert.equal(idleEnough({ ...tab, [why]: true }, HOUR, HOUR), false, why);
+  for (const why of ['sleeping', 'onScreen', 'waiting', 'busy', 'loading', 'audible', 'live', 'inspected']) assert.equal(idleEnough({ ...tab, [why]: true }, HOUR, HOUR), false, why);
   assert.equal(idleEnough({ ...tab, url: 'keiroid://newtab' }, HOUR, HOUR), false);
+});
+
+test('sleep: a heavy page sleeps sooner, but never one in use', () => {
+  assert.equal(idleFor(5 * 60_000, true), 60_000);
+  assert.equal(idleFor(5 * 60_000, false), 5 * 60_000);
+  assert.equal(idleFor(30_000, true), 30_000);
+  assert.equal(idleEnough({ ...tab, onScreen: true }, idleFor(HOUR, true), HOUR), false);
 });
 
 test('sleep: a process is stopped only when everything it draws may sleep', () => {

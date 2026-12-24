@@ -19,8 +19,10 @@
     "e2e:safety": "node test/safety-e2e.mjs",
     "e2e:parallel": "node test/parallel-e2e.mjs",
     "e2e:sleep": "node test/sleep-e2e.mjs",
+    "e2e:tray": "node test/tray-e2e.mjs",
     "e2e:dialogs": "node test/dialogs-e2e.mjs",
     "e2e:bridge": "node test/bridge-e2e.mjs",
+    "e2e:permissions": "node test/permissions-e2e.mjs",
     "e2e:installed": "node test/installed-e2e.mjs",
     "typecheck": "tsc -p .",
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",
@@ -139,6 +141,11 @@
       ],
       "category": "public.app-category.productivity",
       "icon": "build/icon.png",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Sites you allow can use your camera.",
+        "NSMicrophoneUsageDescription": "Sites you allow can use your microphone.",
+        "NSLocationUsageDescription": "Sites you allow can know your location."
+      },
       "artifactName": "Keiroid-${version}-mac-${arch}.${ext}"
     },
     "linux": {

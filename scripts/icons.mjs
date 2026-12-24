@@ -20,7 +20,7 @@ const LIST = {
   import: 'tray-arrow-down', trash: 'trash', window: 'app-window', ghost: 'ghost', keyboard: 'keyboard', rocket: 'rocket-launch',
   tabs: 'stack', wand: 'magic-wand', fullscreen: 'arrows-out', print: 'printer', zoomIn: 'magnifying-glass-plus',
   zoomOut: 'magnifying-glass-minus', activity: 'pulse', layout: 'sidebar-simple', hand: 'hand', power: 'power',
-  warning: 'warning-circle', bell: 'bell-simple', heart: 'heart', infinity: 'infinity', code2: 'brackets-curly',
+  warning: 'warning-circle', camera: 'video-camera', location: 'map-pin', bell: 'bell-simple', heart: 'heart', infinity: 'infinity', code2: 'brackets-curly',
   crosshair: 'crosshair', pick: 'cursor-click', scan: 'scan',
   chevron: 'caret-down', contrast: 'circle-half', folderOpen: 'folder-open', group: 'stack', handWave: 'hand-waving',
   image: 'image', mic: 'microphone', pencil: 'pencil-simple', phone: 'device-mobile', rotate: 'device-rotate',

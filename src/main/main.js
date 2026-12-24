@@ -1,6 +1,6 @@
 // Keiroid: the window, the UI's IPC, keyboard shortcuts. Everything else lives in its own module.
 import { execFile, spawn } from 'node:child_process';
-import { BaseWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell } from 'electron';
+import { BaseWindow, Menu, Notification, Tray, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, protocol, safeStorage, session, shell, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +32,10 @@ import { MAX_CLOSED, cleanTab, loadSession, saveSession } from './session.js';
 import { SECRET_NAMES } from '../shared/settings.js';
 import { PANEL, clampPanel } from '../shared/panel.js';
 import { Shields } from './shields.js';
+import { SitePermissions } from './site-permissions.js';
+import { cpuLoad } from '../shared/computer.js';
+import { HEAVY_MB } from '../shared/sleep.js';
+import { KINDS, KIND_NAMES, kindsOf, siteOrigin, wantsText } from '../shared/permissions.js';
 import { Store } from './store.js';
 import { Tabs, isFailed } from './tabs.js';
 import { Updater } from './updater.js';
@@ -46,6 +50,7 @@ import { PAGE_SCROLLBAR_CSS, wantsPageScrollbar } from '../shared/scrollbar.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(here, '..');
+/** Every page has these; camera, microphone, location and notifications are asked for (SitePermissions); the rest is refused. */
 const ALLOWED_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock']);
 const STATE_THROTTLE_MS = 50;
 /** Settings that change how the new tab looks: its pages reload. */
@@ -115,6 +120,10 @@ const vault = new Vault(library.db, {
   decrypt: (data) => safeStorage.decryptString(data),
   available: () => safeStorage.isEncryptionAvailable(),
 });
+const sitePermissions = new SitePermissions({ rules: () => store.settings.sitePermissions, save: (rules) => store.update({ sitePermissions: rules }) });
+/** The tab a page belongs to; set once there are tabs. @type {(wc: Electron.WebContents) => import('./tabs.js').Tab | undefined} */
+let tabOf = () => undefined;
+const PERMISSION_PRELOAD = path.join(SRC, 'preload', 'permission-preload.cjs');
 const LOGIN_PRELOAD = path.join(SRC, 'preload', 'login-preload.cjs');
 const OFFER_TTL_MS = 10 * 60_000;
 const CLIPBOARD_CLEAR_MS = 30_000;
@@ -141,14 +150,53 @@ function prepareSession(s, kind) {
   const own = kind === 'user';
   // Sites treat the default Electron user agent as an unknown browser; present as the Chromium it is.
   s.setUserAgent(chromiumUserAgent(s.getUserAgent()));
-  s.setPermissionRequestHandler((_wc, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)));
-  s.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMISSIONS.has(permission));
+  const isPrivate = kind === 'private';
+  s.setPermissionRequestHandler(async (wc, permission, callback, details) => {
+    if (ALLOWED_PERMISSIONS.has(permission)) return callback(true);
+    const kinds = kind === 'agent' ? null : kindsOf(permission, 'mediaTypes' in details ? details.mediaTypes : undefined);
+    if (!kinds) return callback(false);
+    const url = wc.getURL();
+    // A frame may use the camera, microphone or location only if the page around it passes that on, so the question is
+    // about the page. Notifications can't be passed on.
+    if (permission === 'notifications' && siteOrigin(details.requestingUrl) !== siteOrigin(url)) return callback(false);
+    if (!details.isMainFrame && !(await passedOn(wc, details.requestingUrl, kinds))) return callback(false);
+    const tab = tabOf(wc);
+    if (!tab) return callback(sitePermissions.state(url, kinds, isPrivate) === 'allow'); // a popup window has nowhere to ask
+    sitePermissions.request({ tabId: tab.id, url, kinds, isPrivate }, (allowed) => void grant(tab, kinds, allowed).then(callback));
+  });
+  s.setPermissionCheckHandler((wc, permission, origin, details) => {
+    if (ALLOWED_PERMISSIONS.has(permission)) return true;
+    const kinds = kind === 'agent' ? null : kindsOf(permission, details.mediaType ? [details.mediaType] : undefined);
+    if (!kinds || (permission === 'notifications' && details.embeddingOrigin && siteOrigin(details.embeddingOrigin) !== siteOrigin(origin))) return false;
+    return sitePermissions.state(wc?.getURL() || origin, kinds, isPrivate) === 'allow';
+  });
   s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { backgroundImage: featurePages.backgroundImage, library, agentsCleared: (which) => featurePages.agentsCleared?.(which), home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
     // Chromium clears cookies and cache for all time only; the history page labels them that way.
     if (what.cookies) await s.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'filesystem', 'shadercache'] });
     if (what.cache) await s.clearCache();
   } } : {}) }));
   return s;
+}
+
+/**
+ * Whether the page lets the frame at this address use these. Chromium refuses the others too, but only after the
+ * question: an ad could make every page ask. @param {Electron.WebContents} wc @param {string} url @param {import('../shared/permissions.js').Kind[]} kinds
+ */
+async function passedOn(wc, url, kinds) {
+  const features = kinds.map((k) => (k === 'location' ? 'geolocation' : k));
+  const allows = `${JSON.stringify(features)}.every((f) => document.featurePolicy.allowsFeature(f))`;
+  const frames = wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && f.url === url);
+  const answers = await Promise.all(frames.map((f) => f.executeJavaScript(allows).catch(() => false)));
+  return answers.includes(true) && !wc.isDestroyed();
+}
+
+/** An allowed request, once the system agrees too: a Mac asks for each app. @param {import('./tabs.js').Tab} tab @param {import('../shared/permissions.js').Kind[]} kinds @param {boolean} allowed */
+async function grant(tab, kinds, allowed) {
+  const media = kinds.filter((k) => k === 'camera' || k === 'microphone');
+  if (!allowed || !media.length) return allowed;
+  if (process.platform === 'darwin') for (const k of media) if (!(await systemPreferences.askForMediaAccess(k))) return false;
+  tab.capturing = true;
+  return true;
 }
 
 /** Default engine for typed searches. Keiroid needs a KeiroLabs key, so without one searches go to the fallback. */
@@ -179,6 +227,7 @@ async function start() {
   for (const s of [userSession, agentSession]) s.registerPreloadScript({ type: 'frame', filePath: GUARD_FILE });
   // Private tabs: an in-memory profile (no "persist:"), no password capture, nothing kept.
   const privateSession = prepareSession(session.fromPartition('keiro-private'), 'private');
+  for (const s of [userSession, privateSession]) s.registerPreloadScript({ type: 'frame', filePath: PERMISSION_PRELOAD });
 
   const win = new BaseWindow({
     width: 1320,
@@ -224,6 +273,14 @@ async function start() {
 
   const tabs = new Tabs(win, { user: userSession, agent: agentSession, private: privateSession });
   tabs.searchOptions = searchOptions;
+  tabOf = (wc) => [...tabs.all.values()].find((t) => t.wc === wc);
+  tabs.notifies = (tab) => sitePermissions.state(tab.wc.getURL(), ['notifications'], tab.private) === 'allow';
+  ipcMain.on('keiroid:permission', (event, name) => {
+    const kinds = kindsOf(name) ?? KINDS.filter((k) => k === name);
+    const known = kinds.length && (event.sender.session === userSession || event.sender.session === privateSession);
+    const state = known ? sitePermissions.state(event.sender.getURL(), kinds, event.sender.session === privateSession) : 'block';
+    event.returnValue = { allow: 'granted', block: 'denied', ask: 'prompt' }[state];
+  });
   tabs.popupBackground = () => currentTheme().vars.bg;
   // Notices and menus share one transparent view above the tabs (one renderer process for both).
   const overlay = new Overlay(win, { page: path.join(SRC, 'ui', 'overlay.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs') });
@@ -318,6 +375,7 @@ async function start() {
     background = on;
     // Invisible window: agent tabs stop painting shortly after each tool call (they were burning CPU compositing).
     tabs.backgroundMode = on;
+    tabs.setUnseen(on || win.isMinimized());
     tabs.layout(false);
     tabs.schedulePaintIdle();
     if (on) {
@@ -335,14 +393,16 @@ async function start() {
     syncTray();
     push();
   };
+  win.on('minimize', () => tabs.setUnseen(true));
+  for (const event of /** @type {const} */ (['restore', 'show', 'focus'])) win.on(/** @type {any} */ (event), () => { if (!background) tabs.setUnseen(false); });
   const showWindow = () => {
     if (background) setBackground(false, 'showWindow');
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
   };
-  // A notification left in Windows' list from before: its own click handler is gone, so just show the window.
-  if (process.platform === 'win32') Notification.handleActivation(() => showWindow());
+  // A notification left in Windows' list from before: its own click handler is gone, so just show the window. Its buttons answer without it.
+  if (process.platform === 'win32') Notification.handleActivation(({ type }) => { if (type !== 'action') showWindow(); });
   // Autonomous mode, or "keep running": closing the window hides it, and agents keep the browser.
   const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto';
   let toldHidden = false;
@@ -372,12 +432,13 @@ async function start() {
         notices.closeKey(`attention:${id}`);
         win.flashFrame(false);
       },
-      attention: (tabId, message, id, title) => {
+      attention: (tabId, message, id, title, answerable) => {
         // A person is needed: show the window on that tab, and say why if they're looking elsewhere.
         const away = background || win.isMinimized() || !win.isFocused();
         tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
+          answers: answerable ? [{ label: 'Allow', run: () => agents.answer(id, true) }, { label: 'Deny', run: () => agents.answer(id, false) }] : [],
           actions: [{ label: 'Show', run: () => {
             showWindow();
             // Windows can report a toast click as the user switches tabs; a switch just made wins.
@@ -397,6 +458,15 @@ async function start() {
       stats: () => {
         stats = measure();
         return stats;
+      },
+      computer,
+      load: () => {
+        // Agents can make many calls a second; one look at a time is enough.
+        if (Date.now() - loadAt > LOAD_MS) {
+          loadAt = Date.now();
+          stats = measure();
+        }
+        return { mb: stats.memory, cpu: stats.cpu };
       },
       history: (query) => library.suggest(query, 30).map((r) => ({ title: r.title, url: r.url })),
       deleteHistory: (/** @type {{ urls?: string[], host?: string, range?: string }} */ del) => {
@@ -420,11 +490,25 @@ async function start() {
     return summarize(app.getAppMetrics(), awake.map((t) => ({ id: t.id, title: t.internal ? 'Settings' : t.wc.getTitle(), pid: t.wc.getOSProcessId() })),
       { [ui.webContents.getOSProcessId()]: 'Toolbar and tabs' });
   }
+  const LOAD_MS = 1000;
+  let loadAt = 0;
+  let cpusBefore = os.cpus();
+  /** Everything running on this computer, not only Keiroid; the processor since the last look. @returns {import('../shared/computer.js').Computer} */
+  function computer() {
+    const cpus = os.cpus();
+    const cpu = cpuLoad(cpusBefore, cpus);
+    cpusBefore = cpus;
+    const mb = (/** @type {number} */ bytes) => Math.round(bytes / 1024 / 1024);
+    return { cpu, cores: cpus.length, memoryMB: mb(os.totalmem() - os.freemem()), totalMB: mb(os.totalmem()) };
+  }
+  /** @type {import('../shared/computer.js').Computer | null} */
+  let pc = null;
   const STATS_MS = 5000;
   const sampleStats = () => {
     if (!store.settings.toolbar.includes('stats') && panel !== 'stats') return;
     if (background || win.isMinimized() || !win.isVisible()) return;
     stats = measure();
+    if (panel === 'stats') pc = computer();
     push();
   };
   const statsTimer = setInterval(sampleStats, STATS_MS);
@@ -468,6 +552,7 @@ async function start() {
         theme: currentTheme(),
         bookmarked: active ? library.isBookmarked(active.wc.getURL()) : false,
         logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length : 0,
+        permission: active ? { question: sitePermissions.question(active.id), decided: sitePermissions.rules(active.private)[siteOrigin(active.wc.getURL())] ?? null } : null,
         loginOffer: active ? offerView(active.id) : null,
         profile: PROFILE,
         version: app.getVersion(),
@@ -477,7 +562,7 @@ async function start() {
         fullscreen: tabs.fullscreenId !== null,
         background,
         framed: process.platform !== 'darwin' && !win.isMaximized() && !win.isFullScreen(),
-        stats: { memory: stats.memory, cpu: stats.cpu, processes: panel === 'stats' ? stats.processes : [] },
+        stats: { memory: stats.memory, cpu: stats.cpu, processes: panel === 'stats' ? stats.processes : [], computer: panel === 'stats' ? pc : null },
       };
       ui.webContents.send('state', snapshot);
       const st = settingsTab();
@@ -549,6 +634,8 @@ async function start() {
   });
   tabs.on('navigated', (/** @type {import('./tabs.js').Tab} */ tab) => {
     shields.resetCount(tab.id);
+    tab.capturing = false;
+    sitePermissions.leave(tab.id);
     push();
   });
   tabs.on('removed', (/** @type {number} */ id) => {
@@ -556,10 +643,21 @@ async function start() {
     agents.forgetTab(id);
     offers.delete(id);
     names.delete(id);
+    sitePermissions.leave(id);
+    if (![...tabs.all.values()].some((t) => t.private)) sitePermissions.forgetPrivate();
   });
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
+  sitePermissions.on('change', push);
+  // The bar above the page asks. Looking at another tab, or at another app: a notice asks too, and can be answered there.
+  sitePermissions.on('ask', (/** @type {import('./site-permissions.js').Ask} */ ask) => {
+    sitePermissions.question(ask.tabId);
+    const answers = [{ label: 'Allow', run: () => sitePermissions.answer(ask.id, 'allow') }, { label: 'Block', run: () => sitePermissions.answer(ask.id, 'block') }];
+    notices.show({ kind: 'info', title: new URL(ask.origin).host, body: `${wantsText(ask.kinds).replace(/^w/, 'W')}`, key: `permission:${ask.id}`, sticky: true, system: true,
+      quiet: ask.tabId === tabs.activeId, actions: answers, answers, open: () => { showWindow(); tabs.activate(ask.tabId); } });
+  });
+  sitePermissions.on('settled', (/** @type {import('./site-permissions.js').Ask} */ ask) => notices.closeKey(`permission:${ask.id}`));
   // Agent history: every action, kept in the library after the panel's own timeline has moved on.
   if (!library.agentActions({}, 0, 1).total) for (const e of agents.log) library.agentAction(e);
   agents.on('recorded', (/** @type {import('../shared/timeline.js').LogEntry} */ e) => library.agentAction(e));
@@ -883,6 +981,32 @@ async function start() {
     if (fs.statSync(file).size > 5_000_000) throw new Error('That file is too large.');
     const added = vault.import(parsePasswordCsv(fs.readFileSync(file, 'utf8')));
     return `Imported ${added} passwords. Delete the CSV file now: it has your passwords in plain text.`;
+  });
+
+  // ---------- what sites may use ----------
+  handle('permission:answer', (id, choice) => {
+    if (choice === 'allow' || choice === 'block' || choice === 'dismiss') sitePermissions.answer(num(id), choice);
+  });
+  /** @param {string} origin @param {import('../shared/permissions.js').Kind} kind @param {import('../shared/permissions.js').Choice | null} choice @param {boolean} isPrivate */
+  const changePermission = (origin, kind, choice, isPrivate) => {
+    sitePermissions.decide(origin, [kind], choice, isPrivate);
+    if (choice === 'allow' || (kind !== 'camera' && kind !== 'microphone')) return;
+    // A page keeps a camera it already has until it is loaded again.
+    for (const tab of tabs.all.values()) if (tab.capturing && tab.private === isPrivate && siteOrigin(tab.wc.getURL()) === origin) tabs.reload(tab);
+  };
+  handle('permission:set', (origin, kind, choice) => {
+    if (!siteOrigin(str(origin, 300)) || !KINDS.includes(kind) || ![null, 'allow', 'block'].includes(choice)) throw new Error('Bad permission');
+    changePermission(origin, kind, choice, false);
+  });
+  handle('permission:menu', (at) => {
+    const tab = activeTab();
+    const origin = siteOrigin(tab.wc.getURL());
+    const decided = sitePermissions.rules(tab.private)[origin] ?? {};
+    menus.show([
+      ...KINDS.filter((k) => decided[k]).map((k) => ({ label: KIND_NAMES[k], type: /** @type {const} */ ('checkbox'), checked: decided[k] === 'allow', click: () => changePermission(origin, k, decided[k] === 'allow' ? 'block' : 'allow', tab.private) })),
+      { type: 'separator' },
+      { label: 'All sites', icon: 'sliders', click: () => openSettings('privacy') },
+    ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 });
   });
 
   // ---------- accounts ----------
@@ -1323,7 +1447,7 @@ async function start() {
   const sleepTimer = setInterval(() => {
     // Short on memory: sleep idle tabs after a minute instead of waiting for the setting.
     const low = os.freemem() / os.totalmem() < LOW_MEMORY_SHARE;
-    if (store.settings.sleepAfterMin || low) void tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000);
+    if (store.settings.sleepAfterMin || low) void tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000, new Set(measure().processes.filter((p) => p.memory >= HEAVY_MB).map((p) => p.pid)));
     if (store.settings.closeAgentTabs) agents.closeFinished();
     tabs.layout(false);
   }, 30_000);
