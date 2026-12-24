@@ -152,8 +152,13 @@ details.app[open] .chev { transform: rotate(180deg); }
 }
 @media (prefers-reduced-motion: reduce) { .dots span, aside { transition: none; } }
 .row .choice button { white-space: nowrap; }
+/* Agents → Hands-off: the user's details. */
+.details { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; }
+.details:empty { display: none; }
+.details label { display: grid; gap: 4px; min-width: 0; }
+.details input.text { width: 100%; }
 /* Lists that load later (never-saved sites, apps) leave no empty box behind. */
-.group:has(> .card:empty) { display: none; }
+.group:has(> .card:empty), .group:has(> .card > :only-child:empty) { display: none; }
 /* Cards you pick from: a soft lift on hover, a press on click. */
 .engine, .level, .bgopt { transition: border-color var(--t-fast) var(--ease), box-shadow var(--t) var(--ease), transform var(--t) var(--ease), background-color var(--t-fast) var(--ease); }
 .engine:hover, .level:hover, .bgopt:hover { transform: translateY(-1px); }
@@ -162,6 +167,11 @@ details.app[open] .chev { transform: rotate(180deg); }
 .dots span { transition: width var(--t-slow) var(--spring), background-color var(--t) var(--ease); }
 /* Agents → Sites: host, Allow / Ask / Block, remove. */
 .row.site .label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .row.site:has(.choice) { flex-wrap: wrap; }
+  .row.site:has(.choice) .label { flex-basis: calc(100% - 48px); }
+  .row.site .choice { order: 1; }
+}
 .row.add input.text { flex: 1; width: auto; }
 
 /* Home: where a widget sits (a 3 x 3 grid, the middle is under the search box) */

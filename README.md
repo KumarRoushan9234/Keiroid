@@ -97,11 +97,14 @@ Real pages, browsing as if from New York, USA, driven through Keiroid's tools by
 
 ## Sign-ins and handing a step to a person
 
-Agents can't read or fill password, card and one-time code fields: not by typing, not with a script or DevTools, not from a screenshot, and not after "Show password". On pages that have one, `run_js` is off (your own localhost pages excepted). When a field is refused, the agent has three ways forward:
+Agents can't read or fill password, card and one-time code fields: not by typing, not with a script or DevTools, not from a screenshot, and not after "Show password". On pages that have one, `run_js` is off (your own localhost pages excepted). When a field is refused, the agent has these ways forward:
 
 1. **Hand it to you.** The agent says what it needs, then calls `handoff`. Keiroid shows you the tab, flashes the window, notifies you, and the agent waits. You sign in, click **Done** (or leave a note for the agent), and it carries on. `background: true` lets the agent keep working elsewhere while you do it.
 2. **Human checks** (Cloudflare, CAPTCHAs) are never solved by the agent. Keiroid brings the tab to you the same way.
 3. **Use a sign-in you already have.** With `signed_in: true` on `open`, an agent tab gets your cookies for that one site, after you say yes. Your history, bookmarks and saved passwords stay out of reach, and every other site stays signed out. Say Always and the site joins the list in Settings, Agents & MCP, Sign-ins agents may use, where you can remove it. Agents can't edit that list. (Sites that keep the login in page storage instead of cookies won't carry over.)
+4. **Hands-off.** One switch in Settings, Agents & MCP, off until you turn it on. Agents may then sign in, sign up, fill forms and use "Continue with Google" on any site, new ones included, without asking each time. Keiroid fills the passwords itself: the agent never sees them, and a new account gets a random password saved with your others. Accounts agents made are listed there. Turning it off signs agents out of everything it signed them in to.
+
+What still asks with hands-off on: banks, government sites, payment services and mailboxes; an app that wants more of your Google account than your name, email and picture; and paying. A button that says Pay, Buy now or Place order asks every time, in every mode. Keiroid knows them by their words, so a pay button that says something unusual, or one pressed by a script, can be missed. Codes sent to your phone or email still come to you.
 
 ![A handoff](docs/demo/bank-handoff.gif)
 
@@ -238,7 +241,7 @@ The same abilities that let an agent do your chores can be pointed at things you
 What Keiroid does to make misuse harder, and to keep you in charge:
 
 - **It keeps agents away from passwords, cards and codes, and never solves a human check.** Both go back to a person. `npm run e2e:safety` tries to get past the first on a fake bank. It knows a secret field by its type, name or label, so a site that marks one in no way at all can still be missed.
-- **Your sign-ins stay yours.** Agents work in a separate profile with none of your logins. Sharing one site's sign-in is a question you answer each time, until you say Always for that site.
+- **Your sign-ins stay yours.** Agents work in a separate profile with none of your logins. Sharing one site's sign-in is a question you answer each time, until you say Always for that site, or turn on hands-off for all but the sensitive ones.
 - **Web pages have a harder time giving it orders.** No browser can rule that out. Text a person can't see is removed, text that reads like instructions to an AI is flagged, and a page can't forge or redirect a click.
 - **It won't reach your private network.** `crawl` and `extract` refuse private and local addresses, including after redirects and DNS tricks.
 - **Local only.** The agent server listens on `127.0.0.1`, needs a token kept in a file only you can read, and refuses requests from web pages.

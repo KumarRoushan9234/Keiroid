@@ -120,10 +120,20 @@ details.add > :not(summary) { margin-top: 10px; }
 /* Status: shields, agents, developer, downloads and usage. Plain buttons like the rest of the toolbar; the icon carries
    the state (green: protecting, amber: an agent is working, red: page errors) and the number sits beside it. */
 /* One tray of equal buttons: the icon's colour carries the state, a bar under it marks the open panel. */
-#status { display: flex; align-items: center; gap: 2px; flex: none; padding: 2px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+#status, #uses { display: flex; align-items: center; gap: 2px; flex: none; padding: 2px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
 #status:not(:has(> :not([hidden]))) { display: none; }
-#status > .pill { position: relative; height: 28px; min-width: 32px; justify-content: center; gap: 4px; padding: 0 8px; border-radius: 6px; color: var(--muted); }
-#status > .pill svg { width: 18px; height: 18px; }
+#status > .pill, #uses > .pill { position: relative; height: 28px; min-width: 32px; justify-content: center; gap: 4px; padding: 0 8px; border-radius: 6px; color: var(--muted); }
+#status > .pill svg, #uses > .pill svg { width: 18px; height: 18px; }
+/* Camera, microphone, location, notifications, folded into one button: quiet until allowed, struck through when blocked, lit while in use. */
+#uses { margin-left: 4px; }
+#uses { gap: 0; }
+#uses > .pill { min-width: 28px; padding: 0 4px; transition: min-width var(--t) var(--ease), opacity var(--t) var(--ease), visibility var(--t); }
+#uses:not(.open) > .pill:not(.lit, #uses-btn) { width: 0; min-width: 0; padding: 0; opacity: 0; visibility: hidden; overflow: hidden; }
+#uses > .lit + .pill { margin-left: 2px; }
+#uses > .pill:is(:hover, .allow) { color: var(--fg); }
+#uses > .pill.block .glyph::after { content: ''; position: absolute; inset: 0; margin: auto; width: 20px; height: 1.5px; rotate: 45deg; background: currentColor; box-shadow: 0 1.5px 0 var(--bg); }
+#uses > .pill.lit { color: var(--good); background: color-mix(in srgb, var(--good) 18%, transparent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--good) 40%, transparent); }
+#uses > .pill:focus-visible { outline: 2px solid var(--on); outline-offset: -2px; }
 #status > .pill .count { font: 500 var(--fs-xs)/1 var(--mono); color: var(--fg); }
 #status > .pill:is(:hover, .active) { color: var(--fg); }
 #status > .pill.active { background: var(--raised); box-shadow: 0 0 0 1px var(--line); }
@@ -339,6 +349,8 @@ textarea { resize: vertical; min-height: 80px; font-family: var(--mono); font-si
   /* Nowhere to go back or forward to: the address box gets that room. */
   :is(#back, #forward):disabled { display: none; }
   #status > .pill { padding: 0 4px; min-width: 28px; }
+  /* The permission buttons open over the address. */
+  nav:has(#uses.open) #address-form { visibility: hidden; }
   /* What it needs on its own line, the buttons under it. */
   #agent-bar { flex-wrap: wrap; }
   #agent-bar .what { flex-basis: calc(100% - 96px); }
@@ -382,16 +394,19 @@ html.suggesting header { background: var(--bg); }
 /* passwords */
 #key { position: absolute; right: 26px; top: 50%; margin-top: -12px; width: 24px; height: 24px; color: var(--muted); }
 #address-form.keyed #address { padding-right: 56px; }
-#allowed-btn { position: absolute; right: 50px; top: 50%; margin-top: -12px; width: 24px; height: 24px; color: var(--fg); }
-#allowed-btn span { display: contents; }
-#allowed-btn.off { color: var(--muted); }
-#address-form.keyed #allowed-btn { right: 74px; }
 #login-bar, #permission-bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
 #login-bar .kind, #permission-bar .kind { width: 16px; height: 16px; color: var(--muted); flex: none; }
 #login-bar .kind svg, #permission-bar .kind svg { width: 16px; height: 16px; }
 #permission-bar { height: auto; min-height: 36px; padding-block: 1px; }
 #login-bar .what { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #permission-bar .what { flex: 1; min-width: 0; padding-block: 4px; overflow-wrap: anywhere; }
+/* Narrow: the question on its own line, the buttons under it. */
+@media (max-width: 480px) {
+  #permission-bar { flex-wrap: wrap; padding-block: 4px 8px; }
+  #permission-bar .what { flex-basis: calc(100% - 72px); }
+  #permission-bar .icon { order: 1; }
+  #permission-bar .btn { order: 2; flex: 1; }
+}
 .logins { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }
 .logins .login { display: flex; flex-direction: column; min-width: 0; }
 .logins .login > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -401,8 +416,7 @@ html.suggesting header { background: var(--bg); }
 #reader-btn { position: absolute; right: 26px; top: 50%; margin-top: -12px; width: 24px; height: 24px; color: var(--muted); }
 #address-form.readable #address { padding-right: 56px; }
 #address-form.readable #key { right: 50px; }
-#address-form.readable.keyed #address, #address-form.readable.decided #address { padding-right: 80px; }
-#address-form.readable.keyed.decided #address { padding-right: 104px; }
+#address-form.readable.keyed #address { padding-right: 80px; }
 /* tabs: pinned, private, sound */
 .tab.pinned { width: 44px; flex: none; justify-content: center; padding: 0; }
 .tab.private { box-shadow: inset 0 2px 0 var(--muted); }

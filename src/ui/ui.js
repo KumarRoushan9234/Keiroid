@@ -40,10 +40,39 @@ $('key').onclick = () => {
   const r = $('key').getBoundingClientRect();
   call('logins:menu', { x: r.left, y: r.bottom + 6 });
 };
-$('allowed-btn').onclick = () => {
-  const r = $('allowed-btn').getBoundingClientRect();
-  call('permission:menu', { x: r.left, y: r.bottom + 6 });
-};
+// What the open site may use. One button that opens into four when pointed at or pressed, and closes when left; one that is
+// in use stays out, lit.
+const KIND_ICONS = { camera: 'camera', microphone: 'mic', location: 'location', notifications: 'bell' };
+const KIND_LABELS = { camera: 'Camera', microphone: 'Microphone', location: 'Location', notifications: 'Notifications' };
+const useButtons = Object.entries(KIND_ICONS).map(([kind, icon]) => {
+  const button = h('button', { class: 'pill', onclick: () => {
+    const r = button.getBoundingClientRect();
+    usesHeld = true;
+    call('permission:menu', kind, { x: r.left, y: r.bottom + 6 }).finally(() => { usesHeld = false; if (!$('uses').matches(':hover')) openUses(false, USES_CLOSE_MS); });
+  } }, h('span', { class: 'glyph', icon }));
+  return { kind, button };
+});
+const USES_OPEN_MS = 120;
+const USES_CLOSE_MS = 400;
+let usesTimer = 0;
+/** Its menu is open. */
+let usesHeld = false;
+/** @param {boolean} open @param {number} delay */
+function openUses(open, delay) {
+  clearTimeout(usesTimer);
+  usesTimer = window.setTimeout(() => {
+    if (usesHeld) return;
+    $('uses').classList.toggle('open', open);
+    usesBtn.setAttribute('aria-expanded', String(open));
+  }, delay);
+}
+const usesBtn = h('button', { class: 'pill', id: 'uses-btn', title: 'Site permissions', 'aria-expanded': 'false', onclick: () => openUses(true, 0) }, h('span', { class: 'glyph', icon: 'sliders' }));
+// The button is last, so it stays under the pointer while the others open beside it.
+$('uses').replaceChildren(...useButtons.map((u) => u.button), usesBtn);
+$('uses').onmouseenter = () => openUses(true, USES_OPEN_MS);
+$('uses').onmouseleave = () => openUses(false, USES_CLOSE_MS);
+$('uses').addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) openUses(true, 0); });
+$('uses').addEventListener('focusout', (e) => { if (!$('uses').contains(e.relatedTarget)) openUses(false, USES_CLOSE_MS); });
 $('new-tab').onclick = () => call('tab:new').then(focusAddress);
 $('back').onclick = () => call('nav:back');
 $('forward').onclick = () => call('nav:forward');
@@ -562,13 +591,15 @@ function renderNav() {
     if (suggest.open) showSuggestions([]);
   }
   $('key').hidden = !state.logins;
-  const decided = Object.entries(state.permission?.decided ?? {});
-  const allowed = decided.filter(([, choice]) => choice === 'allow');
-  const allowedBtn = $('allowed-btn');
-  allowedBtn.hidden = !decided.length;
-  allowedBtn.classList.toggle('off', !allowed.length);
-  if (decided.length) allowedBtn.replaceChildren(h('span', { icon: KIND_ICONS[(allowed[0] ?? decided[0])[0]] }));
-  $('address-form').classList.toggle('decided', decided.length > 0);
+  for (const { kind, button } of useButtons) {
+    const choice = state.permission?.decided?.[kind];
+    const elsewhere = state.using.find((u) => u.kinds.includes(kind));
+    const lit = Boolean(state.permission?.using.includes(kind) || elsewhere);
+    button.className = `pill${lit ? ' lit' : choice ? ` ${choice === 'once' ? 'allow' : choice}` : ''}`;
+    const where = !state.permission?.using.includes(kind) && elsewhere ? ` by ${elsewhere.host || 'a private tab'}` : '';
+    button.title = `${KIND_LABELS[kind]}${lit ? `: in use${where}` : choice ? `: ${{ allow: 'allowed', once: 'allowed this time', ask: 'asks every time', block: 'blocked' }[choice]}` : ''}`;
+    button.setAttribute('aria-label', button.title);
+  }
   $('reader-btn').hidden = !/^https?:/.test(tab?.url ?? '');
   $('address-form').classList.toggle('readable', !$('reader-btn').hidden);
   const dl = state.downloads;
@@ -642,7 +673,6 @@ const compact = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10_000 
 const WORKING_MS = 4000;
 const PANEL_NUDGE = 24;
 
-const KIND_ICONS = { camera: 'camera', microphone: 'mic', location: 'location', notifications: 'bell' };
 
 function renderPermissionBar() {
   const bar = $('permission-bar');
@@ -657,7 +687,8 @@ function renderPermissionBar() {
   bar.replaceChildren(
     h('span', { icon: KIND_ICONS[ask.kinds[0]], class: 'kind' }),
     h('span', { class: 'what', title: text }, text),
-    h('button', { class: 'btn primary', onclick: answer('allow') }, 'Allow'),
+    h('button', { class: 'btn primary', onclick: answer('allow') }, 'Allow always'),
+    h('button', { class: 'btn', onclick: answer('once') }, 'This time'),
     h('button', { class: 'btn', onclick: answer('block') }, 'Block'),
     h('button', { class: 'icon', icon: 'x', title: 'Not now', onclick: answer('dismiss') }));
 }
@@ -700,15 +731,15 @@ function renderAgentBar() {
     bar.hidden = false;
     const others = state.agents.pending.length - 1;
     const what = `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`;
-    bar.replaceChildren(
+    bar.replaceChildren(.../** @type {Node[]} */ ([
       h('span', { class: 'hand', icon: 'hand' }),
       h('span', { class: 'what' }, h('span', { class: 'task', title: what }, what),
         h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), [request.site, others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join(''))),
       h('span', { class: 'left', role: 'timer', title: 'Auto-denies when the time runs out' }),
       h('button', { class: 'btn primary', onclick: () => call('agents:answer', request.id, true) }, 'Allow'),
-      request.site ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id).then((site) => site && toast(`Always allowed on ${site}`)) }, 'Always') : null,
+      request.site && !request.once ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id).then((site) => site && toast(`Always allowed on ${site}`)) }, 'Always') : null,
       h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false) }, 'Deny'),
-    );
+    ].filter(Boolean)));
     // Countdown to the automatic denial, so the user knows how long the request stays open.
     const tick = () => {
       const left = bar.querySelector('.left');
@@ -882,7 +913,7 @@ function agentsPanel() {
   const mode = ({ full: 'Full control', auto: 'Autonomous' })[state.settings.agentControl] ?? (liberal ? 'Shared tabs' : 'Ask first');
   return h('div', { class: 'scroll' },
     h('div', { class: 'row' }, h('span', { class: 'big' }, 'Agent server'), switchButton(a.enabled, () => call('settings:set', { agentsEnabled: !a.enabled }))),
-    a.enabled ? h('div', { class: 'row' }, h('span', { title: liberal ? 'Only uploads ask; blocked sites and protected fields still stop agents' : 'Agents ask before acting on your tabs' }, liberal ? `${mode}, no stops` : mode),
+    a.enabled ? h('div', { class: 'row' }, h('span', { title: liberal ? 'Only uploads and paying ask; blocked sites and protected fields still stop agents' : 'Agents ask before acting on your tabs' }, liberal ? `${mode}, no stops` : mode),
       h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Change')) : null,
     a.enabled && a.connected.length ? h('div', { class: 'row' }, h('span', {}, a.connected.join(', ')),
       h('button', { class: `btn${a.paused ? ' primary' : ' danger'}`, onclick: () => call('agents:pause', !a.paused) }, a.paused ? 'Resume' : 'Stop')) : null,

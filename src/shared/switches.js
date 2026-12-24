@@ -8,8 +8,9 @@ export const CACHE_BYTES = 128 * 1024 * 1024;
  * @returns {[string, string][]}
  */
 export function chromiumSwitches({ memorySaver, cdpPort, agentsEnabled }) {
-  /** @type {string[]} */
-  const disabled = [];
+  // Handing camera frames to the graphics card crashes Chromium's camera process on Windows a few seconds in, and the page is then
+  // told there is no camera. Frames go through memory instead.
+  const disabled = ['MediaFoundationD3D11VideoCapture'];
   // Thin overlay scrollbars that fade out when the page is idle, on every page and in Keiroid's own screens.
   const enabled = ['OverlayScrollbar', 'FluentOverlayScrollbar'];
   // With agents on, keep painting when other windows cover Keiroid (or it runs hidden): agents read, click and screenshot
@@ -24,7 +25,10 @@ export function chromiumSwitches({ memorySaver, cdpPort, agentsEnabled }) {
     switches.push(['process-per-site', '']);
   }
   switches.push(['enable-features', enabled.join(',')]);
-  if (disabled.length) switches.push(['disable-features', disabled.join(',')]);
+  switches.push(['disable-features', disabled.join(',')]);
+  // Chromium's own camera, microphone and location buttons (Google Meet uses them) do nothing in Electron. Without them sites
+  // ask the ordinary way, which works.
+  switches.push(['disable-blink-features', 'UserMediaElement,GeolocationElement']);
   if (cdpPort) switches.push(['remote-debugging-port', String(cdpPort)]);
   return switches;
 }

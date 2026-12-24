@@ -1,5 +1,6 @@
 // Drives a built Keiroid (KEIRO_E2E_EXE) on throwaway folders: an agent tab opened with signed_in gets the user's cookie for that site only.
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,7 +22,10 @@ const other = `http://localhost:${/** @type {import('node:net').AddressInfo} */ 
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keiroid-signin-'));
 for (const d of ['data', 'profiles', 'connect', 'downloads']) fs.mkdirSync(path.join(dir, d));
-fs.writeFileSync(path.join(dir, 'data', 'settings.json'), JSON.stringify({ setupDone: true, agentsEnabled: true, agentControl: 'full', agentLaunch: 'tray', signInSites: [base.replace('http://', '')] }));
+fs.writeFileSync(path.join(dir, 'data', 'settings.json'), JSON.stringify({ setupDone: true, agentsEnabled: true, agentControl: 'full', agentLaunch: 'tray', signInSites: ['127.0.0.1'] }));
+/** Copies of the built app that are running. */
+const running = () => execFileSync('powershell', ['-NoProfile', '-Command', `Get-Process Keiroid -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${path.resolve(exe)}' } | ForEach-Object { $_.Id }`]).toString().split(/\s+/).filter(Boolean);
+const before = new Set(running());
 const client = new Client({ name: 'signin-e2e', version: '1.0.0' });
 await client.connect(new StdioClientTransport({
   command: exe, args: [path.join(path.dirname(exe), 'resources', 'app.asar', 'bin', 'keiroid-mcp.js')],
@@ -54,6 +58,10 @@ try {
 } finally {
   await client.close().catch(() => {});
   site.close();
+  // The bridge started it in the tray, where it would stay.
+  for (const pid of running()) if (!before.has(pid)) spawnSync('taskkill', ['/F', '/PID', pid]);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

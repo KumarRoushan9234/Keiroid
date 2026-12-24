@@ -1,6 +1,7 @@
 // Agent input and screenshots through the DevTools protocol, which reaches tabs that are not on screen
 // (Electron's sendInputEvent and capturePage only work for the tab you are looking at).
 import { pageCall } from './reader.js';
+import { nativeImage } from 'electron';
 import { withCover } from './secrets.js';
 import { Inflight } from '../shared/readiness.js';
 import { SHOT, shotPlan } from '../shared/screenshot.js';
@@ -235,6 +236,11 @@ export function screenshot(wc, options = {}) {
   return pictureOf(wc, () => capture(wc, options));
 }
 
+/** Before it is made smaller, a picture is kept close to what the page shows. */
+const RAW_QUALITY = 90;
+/** The last picture Chromium was asked for in each tab. @type {WeakMap<Electron.WebContents, Promise<unknown>>} */
+const unfinished = new WeakMap();
+
 /** The last picture asked for in each tab. @type {WeakMap<Electron.WebContents, Promise<unknown>>} */
 const pictures = new WeakMap();
 
@@ -252,21 +258,32 @@ export function pictureOf(wc, take) {
 /** @param {Electron.WebContents} wc @param {{ scale?: number, full?: boolean, maxWidth?: number, maxFullHeight?: number, quality?: number, wanted?: number }} [options]  wanted: the width asked for. @returns {Promise<Shot>} */
 async function capture(wc, { scale = 1, full = false, maxWidth = SHOT.maxWidth, maxFullHeight = SHOT.maxFullHeight, quality = SHOT.quality, wanted = 0 } = {}) {
   const attempt = async () => {
+    await unfinished.get(wc);
     const { cssVisualViewport: view, cssContentSize: content } = /** @type {any} */ (await send(wc, 'Page.getLayoutMetrics'));
     // Chromium multiplies the clip scale by the device pixel ratio; the plan divides it out so output stays CSS pixels.
-    const dpr = Number(/** @type {any} */ (await send(wc, 'Runtime.evaluate', { expression: 'devicePixelRatio', returnByValue: true })).result?.value) || 1;
+    const sizes = /** @type {any} */ (await send(wc, 'Runtime.evaluate', { expression: '[devicePixelRatio, innerWidth, innerHeight]', returnByValue: true })).result?.value ?? [];
+    const [dpr, innerWidth, innerHeight] = sizes.map((/** @type {unknown} */ n) => Number(n) || 0);
     // The page's scrollbar is part of the width asked for, but not of clientWidth.
     const width = wanted - view.clientWidth > 0 && wanted - view.clientWidth <= SCROLLBAR_MOST ? wanted : view.clientWidth;
     const plan = shotPlan({ width, height: view.clientHeight, contentHeight: content.height, full, scale, dpr, maxWidth, maxFullHeight });
-    const shot = send(wc, 'Page.captureScreenshot', {
-      format: 'jpeg', quality, captureBeyondViewport: full,
-      clip: { x: full ? 0 : view.pageX, y: full ? 0 : view.pageY, width: plan.width, height: plan.height, scale: plan.scale },
-    });
+    // Asked for a part or a size, Chromium shrinks the page itself while it takes the picture, and someone looking at the tab
+    // sees that. So the page is taken as it stands and sized here; only a full-page picture needs the other way.
+    const shot = send(wc, 'Page.captureScreenshot', full
+      ? { format: 'jpeg', quality, captureBeyondViewport: true, clip: { x: 0, y: 0, width: plan.width, height: plan.height, scale: plan.scale } }
+      : { format: 'jpeg', quality: RAW_QUALITY });
+    // One that comes late must end before the next starts: two at once leave the page small for good.
+    unfinished.set(wc, Promise.race([shot.catch(() => {}), new Promise((resolve) => setTimeout(resolve, SCREENSHOT_TIMEOUT_MS))]));
     // The capture waits for the next frame; a minimized window or a tab just drawn again only makes one when asked.
     setTimeout(() => { if (!wc.isDestroyed()) wc.invalidate(); }, 50);
     const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('The tab did not paint in time. Try again.')), SCREENSHOT_TIMEOUT_MS));
     const { data } = /** @type {{ data: string }} */ (await Promise.race([shot, timeout]));
-    return { data, outWidth: plan.outWidth, outHeight: plan.outHeight, width: plan.width, height: plan.height };
+    const size = { outWidth: plan.outWidth, outHeight: plan.outHeight, width: plan.width, height: plan.height };
+    if (full) return { data, ...size };
+    const taken = nativeImage.createFromBuffer(Buffer.from(data, 'base64'));
+    const raw = taken.getSize();
+    // The page's scrollbars are in the picture but not in its CSS size.
+    const part = { x: 0, y: 0, width: Math.min(raw.width, Math.round(raw.width * plan.width / Math.max(innerWidth, plan.width))), height: Math.min(raw.height, Math.round(raw.height * plan.height / Math.max(innerHeight, plan.height))) };
+    return { data: taken.crop(part).resize({ width: plan.outWidth, height: plan.outHeight, quality: 'good' }).toJPEG(quality).toString('base64'), ...size };
   };
   return attempt().catch(attempt);
 }

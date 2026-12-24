@@ -38,7 +38,7 @@ export class Menus {
    * Open a menu at a point in window coordinates.
    * @param {import('../shared/menu.js').MenuItem[]} items
    * @param {{ x: number, y: number, align?: 'left' | 'right' }} at
-   * @param {{ returnTo?: Electron.WebContents }} [options]  Who gets focus back when it closes (the toolbar by default).
+   * @param {{ returnTo?: Electron.WebContents, onClose?: () => void }} [options]  returnTo gets focus back when it closes (the toolbar by default).
    */
   show(items, at, options = {}) {
     if (this.win.isDestroyed() || this.wc.isDestroyed()) return;
@@ -46,6 +46,8 @@ export class Menus {
     if (!model.length) return;
     this.runs = runs;
     this.returnTo = options.returnTo ?? null;
+    this.onClose?.();
+    this.onClose = options.onClose;
     this.open = true;
     this.overlay.menuOpen = true;
     this.overlay.ensure();
@@ -73,6 +75,8 @@ export class Menus {
     this.overlay.menuOpen = false;
     this.overlay.layout();
     if (!this.wc.isDestroyed()) this.wc.send('menu', null);
+    this.onClose?.();
+    this.onClose = undefined;
     const back = this.returnTo;
     this.returnTo = null;
     if (back && !back.isDestroyed()) back.focus();

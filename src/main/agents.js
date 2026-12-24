@@ -12,7 +12,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { isLocalDev, toUrl } from '../shared/address.js';
 import { SERVER } from '../shared/brand.js';
-import { CDP_RESULT_LIMIT, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, selectorReadsValues, withoutSecrets, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
+import { CDP_RESULT_LIMIT, HANDS_OFF_NOTE, INSTRUCTIONS, agentName, agentTabFinished, cdpRefusal, describeChanges, selectorReadsValues, withoutSecrets, formatRead, signInShared, passagesWith, snapshotOf, humanCheck, isCheckControl, parseKey, requestAllowed, siteOf, siteRuleFor } from '../shared/agent-rules.js';
 import * as cdp from './cdp.js';
 import { DEVICES, DEVICE_IDS, THROTTLE, VISION, isPlainScreen, screenSize } from '../shared/devices.js';
 import { PrivateAddressError, crawl } from './crawl.js';
@@ -23,8 +23,10 @@ import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { documentReady, runInPage } from './in-page.js';
 import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.js';
-import { copySignIn } from './signins.js';
-import { siteOf as wholeSite } from '../shared/privacy.js';
+import { clearSignIn, copySignIn, googleSignedIn } from './signins.js';
+import { AccountError } from './accounts.js';
+import { extraGoogleAccess, googlePrivate, isPayment, isSensitiveSite } from '../shared/hands-off.js';
+import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { cleanLog, duration, matches, sessions } from '../shared/timeline.js';
 import { AGENT_SETTINGS } from '../shared/settings.js';
@@ -68,6 +70,11 @@ const fail = (message) => ({ content: [{ type: /** @type {const} */ ('text'), te
 
 class Refused extends Error {}
 
+/** Where a Google sign-in lives, as signInLent keeps it. */
+const GOOGLE_SIGN_IN = 'accounts.google.com';
+/** Passwords filled for agents, kept out of everything they read after that. */
+const FILLED_KEPT = 50;
+
 const AsyncFunction = /** @type {FunctionConstructor} */ (Object.getPrototypeOf(async () => {}).constructor);
 /** Whether a script is one expression, so run_js can return it. Only parsed here, never run. @param {string} code */
 function asExpression(code) {
@@ -92,7 +99,7 @@ function asExpression(code) {
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
  * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string, id: string, title?: string, answerable?: boolean) => void} attention  Bring the window up on this tab and tell the user why; answerable adds Allow and Deny to the system notification.
+ * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always') => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too); without, only they can do it, so the window comes up on this tab.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
@@ -144,10 +151,10 @@ const dialogText = (open) => `${open.type === 'alert' ? 'an' : 'a'} ${open.type}
 
 export class Agents extends EventEmitter {
   /**
-   * @param {{ tabs: import('./tabs.js').Tabs, store: import('./store.js').Store, shields: import('./shields.js').Shields, dir: string, control?: BrowserControl, downloadsDir?: () => string, privateDirs?: string[] }} deps
+   * @param {{ tabs: import('./tabs.js').Tabs, store: import('./store.js').Store, accounts: import('./accounts.js').Accounts, shields: import('./shields.js').Shields, dir: string, control?: BrowserControl, downloadsDir?: () => string, privateDirs?: string[] }} deps
    *   downloadsDir: where `pdf` saves. privateDirs: Keiroid's own data (profiles, secrets), never uploaded.
    */
-  constructor({ tabs, store, shields, dir, control, downloadsDir = () => dir, privateDirs = [] }) {
+  constructor({ tabs, store, accounts, shields, dir, control, downloadsDir = () => dir, privateDirs = [] }) {
     super();
     this.downloadsDir = downloadsDir;
     /** True inside a tool call from a restricted session (a model on this computer): no full control there. */
@@ -158,6 +165,7 @@ export class Agents extends EventEmitter {
     this.control = control;
     this.tabs = tabs;
     this.store = store;
+    this.accounts = accounts;
     this.shields = shields;
     this.discoveryFile = path.join(dir, 'agent.json');
     this.token = '';
@@ -177,6 +185,10 @@ export class Agents extends EventEmitter {
     this.used = new WeakMap();
     /** Each connection's own id. @type {WeakMap<McpServer, string>} */
     this.connections = new WeakMap();
+    /** Each connection's tools, to switch `account` with the hands-off setting. @type {WeakMap<McpServer, Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>>} */
+    this.tools = new WeakMap();
+    /** @type {Set<string>} */
+    this.filled = new Set();
     /** The MCP connection whose tool call is running: agent tabs belong to their connection, and names are per connection. */
     this.conn = new AsyncLocalStorage();
     this.logFile = path.join(dir, 'agent-log.json');
@@ -189,10 +201,54 @@ export class Agents extends EventEmitter {
     this.saveTimer = undefined;
     /**
      * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent).
-     * until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
-     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, signin?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     * once: asked every time, so there is no Always. until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
      */
     this.pending = new Map();
+  }
+
+  /**
+   * The account tool: sign in, sign up or fill a form in a tab, with what the agent is told about it.
+   * @param {import('./tabs.js').Tab} t @param {string} agent @param {'login' | 'signup' | 'fill' | 'google'} what @param {string} [username]
+   */
+  async account(t, agent, what, username) {
+    const url = t.wc.getURL();
+    if (!/^https:/.test(url) || isLocalDev(url)) throw new Refused('account works on https sites only: anyone on the way could read what is filled in here.');
+    const site = siteOf(url);
+    const action = { login: `sign in to ${site}`, signup: `make an account on ${site}`, fill: `fill in your details on ${site}`, google: `sign in to ${site} with your Google account` }[what];
+    await this.approve(t, agent, action);
+    // A site set to Ask was asked about just now.
+    if (this.siteRule(url) !== 'ask') await this.permitSignIn(t, agent, site, action);
+    if (what === 'google') return this.googleSignIn(t, agent);
+    if (what === 'signup' && this.accounts.busyDay() && !(await this.ask(t, agent, `make one more account today, on ${site}`, { once: true }))) throw new Refused('The user said no to another account today.');
+    // The page may have moved on while the user decided, and nothing an agent's script left there may see what is filled in.
+    if (siteOf(t.wc.getURL()) !== site) throw new Refused('The page went to another site while waiting. Call read again.');
+    await this.cleanForUser(t);
+    try {
+      const { said, secret } = await (what === 'login' ? this.accounts.login(t.wc, agent, username) : what === 'signup' ? this.accounts.signup(t.wc, agent) : this.accounts.form(t.wc));
+      if (secret) this.filled.add(secret);
+      if (this.filled.size > FILLED_KEPT) this.filled.delete(/** @type {string} */ (this.filled.values().next().value));
+      return said;
+    } catch (error) {
+      throw error instanceof AccountError ? new Refused(error.message) : error;
+    }
+  }
+
+  /** Lends the agent profile the user's Google sign-in, for "Continue with Google" only (see googleClosed). @param {import('./tabs.js').Tab} t @param {string} agent */
+  async googleSignIn(t, agent) {
+    if (!(await googleSignedIn())) throw new Refused('The user is not signed in to Google in Keiroid. Ask them to sign in under Settings, Accounts.');
+    if (t.owner === 'agent') {
+      this.lend(GOOGLE_SIGN_IN);
+      this.accounts.note(`https://${GOOGLE_SIGN_IN}`, '', agent, false);
+      this.accounts.note(t.wc.getURL(), '', agent, false);
+      await copySignIn(GOOGLE_SIGN_IN);
+      // Google's page was opened before the sign-in was there.
+      if (isGoogleAccounts(t.wc.getURL())) {
+        t.wc.reload();
+        await settled(t.wc);
+      }
+    }
+    return 'The user’s Google sign-in is ready here. Click the site’s Google button, pick their account in the tab that opens, and continue. Then come back to this tab.';
   }
 
   /** An agent disconnected: its tabs start their short wait before closing. @param {McpServer} mcp */
@@ -444,12 +500,14 @@ export class Agents extends EventEmitter {
   /**
    * A tab the agent may use, awake. While the page shows an alert, confirm or prompt it can't run anything, so every tool
    * but `dialog` refuses with what the dialog says.
-   * @param {number} tabId @param {{ dialog?: boolean }} [opts]
+   * @param {number} tabId @param {{ dialog?: boolean, handed?: boolean }} [opts]  handed: also while it is with the user, to ask whether they are done.
    */
   async usableTab(tabId, opts = {}) {
     const tab = this.tabs.get(tabId);
     if (!tab || !this.reachable(tab)) throw new Refused(`No tab ${tabId} you can use. Call tabs to list yours, or open one.`);
     this.checkSite(this.urlOf(tab));
+    // Nothing moves, reads or photographs the page while a person signs in or solves a check there.
+    if (!opts.handed && this.withUser(tab.id)) throw new Refused(`The user is busy in tab ${tab.id}. Leave it alone until they are done; the handoff tells you.`);
     tab.lastUsed = Date.now();
     if (tab.owner === 'agent') this.tabs.raise(tab);
     if (tab.sleeping) await this.tabs.wake(tab);
@@ -459,67 +517,143 @@ export class Agents extends EventEmitter {
       await settled(tab.wc);
     }
     await cdp.watchDialogs(tab.wc).catch(() => {});
+    if (this.googleClosed(tab)) await this.leaveBlocked(tab);
     const open = cdp.openDialog(tab.wc);
     if (open && !opts.dialog) throw new Refused(`The page shows ${dialogText(open)} Answer it with the dialog tool first.`);
     return tab;
   }
 
+  /** Whether a tab was handed to the user and they aren't done. @param {number} tabId */
+  withUser(tabId) {
+    return [...this.pending.values()].some((p) => p.kind === 'handoff' && p.tabId === tabId);
+  }
+
+  /** @param {string} label */
+  notACheck(label) {
+    if (isCheckControl(label)) throw new Refused(`"${label}" is a human check, which only the user may answer. Fill in everything else first, then call handoff and leave the tab alone until they are done.`);
+  }
+
   /**
    * Ask the user before acting on a tab they shared. Agent tabs need no approval. `always` asks whatever the tab, site
-   * rule or control level (sending the user's files to a site).
-   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {{ always?: boolean }} [opts]
+   * rule or control level (sending the user's files to a site); so does `says`, the words on the control, when they mean paying.
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {{ always?: boolean, says?: string[] }} [opts]
    */
   async approve(tab, agent, action, opts = {}) {
     const url = tab.wc.getURL();
     const rule = this.siteRule(url);
     this.checkSite(url);
     // Actions marked "always asked" (uploads) and sites the user set to Ask are never skipped, even for liberal agents.
-    const forced = Boolean(opts.always) || rule === 'ask';
+    await this.approveGoogle(tab, agent);
+    const pay = this.paying(url, opts.says);
+    const once = Boolean(opts.always || pay);
+    const forced = once || rule === 'ask';
     if (!forced) {
       // Liberal agents (the default) are never asked about anything else; "Allow" sites and full control never ask either.
       if (this.store.settings.agentLiberal || rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing) return;
     }
-    const site = siteOf(url) || undefined;
+    // The words that mean paying, even when the control is named something else.
+    if (!(await this.ask(tab, agent, pay && !action.includes(pay) ? `${action} ("${pay}")` : action, { once }))) throw new Refused('The user said no to this action.');
+  }
+
+  /** The words that mean paying, or '' (test shops on localhost take no money). @param {string} url @param {string[]} [says] */
+  paying(url, says = []) {
+    return isLocalDev(url) ? '' : says.find(isPayment) ?? '';
+  }
+
+  /**
+   * Ask the user yes or no. They can answer on the notification or in the window; no tab opens for it.
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action
+   * @param {{ once?: boolean, signin?: boolean, site?: string }} [opts]  once: no Always, this is asked every time. signin: Always is about sign-ins.
+   * @returns {Promise<boolean>}
+   */
+  ask(tab, agent, action, { once = false, signin = false, site = siteOf(tab.wc.getURL()) || undefined } = {}) {
     const id = crypto.randomUUID();
     const started = Date.now();
-    const allowed = await new Promise((resolve) => {
+    return new Promise((resolve) => {
       const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
       this.pending.set(id, {
-        id, tabId: tab.id, agent, action, kind: 'approve', site, started, until: started + APPROVAL_TIMEOUT_MS,
+        id, tabId: tab.id, agent, action, kind: 'approve', site, signin, once, started, until: started + APPROVAL_TIMEOUT_MS,
         resolve: (/** @type {boolean} */ ok) => {
           clearTimeout(timer);
           resolve(ok);
         },
       });
-      this.tabs.activate(tab.id);
-      this.control?.attention(tab.id, `${sentence(action)}${site ? ` on ${site}` : ''}.`, id, `${agent} is asking`, true);
+      this.control?.attention(tab.id, `${sentence(action)}${site && !action.includes(site) ? ` on ${site}` : ''}.`, id, `${agent} is asking`, site && !once ? 'always' : 'once');
       this.changed();
     });
-    if (!allowed) throw new Refused('The user said no to this action.');
+  }
+
+  /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer. */
+  get handsOff() {
+    return !this.restricted.getStore() && this.store.settings.handsOff;
   }
 
   /**
-   * Lets an agent tab use the user's sign-in on a site. Always asked the first time, even for liberal agents: this is the one
-   * thing that gives an agent more than the web gives anyone. "Always" remembers the site (Settings → Agents & MCP).
+   * Before an agent signs in somewhere as the user: fine where they said Always, and with hands-off on any site but banks,
+   * governments, payments and mailboxes. Otherwise they are asked.
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} site @param {string} action
+   */
+  async permitSignIn(tab, agent, site, action) {
+    if (signInShared(this.store.settings.signInSites, site)) return;
+    const rule = siteRuleFor(this.store.settings.siteRules, `https://${site}`);
+    if (this.handsOff && rule !== 'ask' && (rule === 'allow' || !isSensitiveSite(site))) return;
+    if (!(await this.ask(tab, agent, action, { signin: true, site }))) throw new Refused('The user said no to using their sign-in.');
+  }
+
+  /**
+   * On Google's own pages: an app that asks for more than name, email and picture (reading mail, files) needs a yes before an
+   * agent touches the page. @param {import('./tabs.js').Tab} tab @param {string} agent
+   */
+  async approveGoogle(tab, agent) {
+    const url = tab.wc.getURL();
+    if (!isGoogleAccounts(url)) return;
+    const wants = extraGoogleAccess(tab.googleScope);
+    const consent = new URL(url).pathname.startsWith('/signin/oauth');
+    if (!wants.length && (tab.googleScope || !consent)) return;
+    const key = tab.googleScope || 'unknown';
+    if (tab.googleAllowed === key) return;
+    if (!(await this.ask(tab, agent, `give this app more of your Google account: ${wants.join(', ') || 'Google does not say what'}`, { once: true }))) throw new Refused('The user said no to giving this app more of their Google account.');
+    tab.googleAllowed = key;
+  }
+
+  /**
+   * An agent tab on the user's Gmail, Drive or account page, when their Google sign-in was only lent to sign in elsewhere.
+   * @param {import('./tabs.js').Tab} tab
+   */
+  googleClosed(tab) {
+    const url = tab.wc.getURL();
+    const { signInLent, signInSites } = this.store.settings;
+    if (tab.owner !== 'agent' || !googlePrivate(url) || !signInLent.includes(GOOGLE_SIGN_IN) || this.siteRule(url) === 'allow') return false;
+    return !signInShared([...signInSites, ...signInLent.filter((s) => s !== GOOGLE_SIGN_IN)], siteOf(url));
+  }
+
+  /** @param {string} site */
+  lend(site) {
+    if (!this.store.settings.signInLent.includes(site)) this.store.update({ signInLent: [...this.store.settings.signInLent, site] });
+  }
+
+  /** The hands-off setting changed: show or hide the tool, and when it went off sign agents out everywhere it signed them in. */
+  async handsOffChanged() {
+    const on = this.store.settings.handsOff;
+    for (const { mcp } of this.sessions.values()) {
+      const tool = this.tools.get(mcp)?.get('account');
+      if (tool && tool.enabled !== on) tool.update({ enabled: on });
+    }
+    if (on) return;
+    for (const origin of this.accounts.takeBack()) await clearSignIn(origin);
+  }
+
+  /**
+   * Lets an agent tab use the user's sign-in on a site. Asked the first time, even for liberal agents: this is the one thing
+   * that gives an agent more than the web gives anyone. "Always" remembers the site (Settings → Agents & MCP), and hands-off
+   * covers most sites at once.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} site
    */
   async shareSignIn(tab, agent, site) {
-    if (!signInShared(this.store.settings.signInSites, site)) {
-      const id = crypto.randomUUID();
-      const started = Date.now();
-      const allowed = await new Promise((resolve) => {
-        const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
-        this.pending.set(id, {
-          id, tabId: tab.id, agent, action: `use your signed-in ${site} session`, kind: 'approve', site, signin: true, started, until: started + APPROVAL_TIMEOUT_MS,
-          resolve: (/** @type {boolean} */ ok) => { clearTimeout(timer); resolve(ok); },
-        });
-        this.control?.attention(tab.id, `Use your signed-in ${site} session.`, id, `${agent} is asking`, true);
-        this.changed();
-      });
-      if (!allowed) throw new Refused('The user said no to using their sign-in.');
-    }
+    await this.permitSignIn(tab, agent, site, `use your signed-in ${site} session`);
     // Remembered for good: the copied cookies stay in the agent profile too.
-    if (!this.store.settings.signInLent.includes(site)) this.store.update({ signInLent: [...this.store.settings.signInLent, site] });
+    this.lend(site);
+    if (this.handsOff) this.accounts.note(`https://${site}`, '', agent, false);
     return copySignIn(site);
   }
 
@@ -528,13 +662,19 @@ export class Agents extends EventEmitter {
     return [...this.tabs.all.values()].filter((t) => !t.wc.isDestroyed() && !t.sleeping && (t === tab || t.id === tab.opener || t.opener === tab.id));
   }
 
+  /** @param {import('./tabs.js').Tab} tab */
+  noGoogleScript(tab) {
+    if (isGoogleAccounts(tab.wc.getURL())) throw new Refused('Scripts are off on Google’s sign-in pages. Use read and click.');
+  }
+
   /**
    * Before an agent's script runs on a page outside localhost: refused where it could read or fill a secret, or use a
    * sign-in the user lent. From here on the page counts as scripted (see markScripted).
    * @param {import('./tabs.js').Tab} tab
    */
   async allowScript(tab) {
-    if ([...this.pending.values()].some((p) => p.kind === 'handoff' && p.tabId === tab.id)) throw new Refused('The user is busy in this tab. Wait until they are done.');
+    if (this.withUser(tab.id)) throw new Refused('The user is busy in this tab. Wait until they are done.');
+    this.noGoogleScript(tab);
     const site = wholeSite(tab.wc.getURL());
     if (!this.full && [...this.store.settings.signInLent, ...this.store.settings.signInSites].some((lent) => wholeSite(`https://${lent}`) === site)) {
       throw new Refused(`Scripts are off on ${site}: the user lent you their sign-in there. Use read, click and type.`);
@@ -564,12 +704,19 @@ export class Agents extends EventEmitter {
     }
   }
 
+  /** Who fills a protected field in. */
+  whoFills() {
+    return this.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a card or a code, call handoff.' : 'Ask the user to fill it in.';
+  }
+
   /** Take what is in a page's secret fields out of a tool's answer. @param {number | undefined} tabId @param {any} result */
   async hideSecrets(tabId, result) {
     const tab = tabId === undefined ? undefined : this.tabs.get(tabId);
+    const texts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ c) => c.type === 'text') : [];
+    // A site can show a new password again on a later page ("Your password is ...").
+    if (this.filled.size) for (const part of texts) part.text = withoutSecrets(part.text, [...this.filled]);
     // While a dialog is open the page can't answer, and no tool can read it either.
     if (!tab || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || !tab.wc.getURL() || isLocalDev(tab.wc.getURL()) || cdp.openDialog(tab.wc)) return;
-    const texts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ c) => c.type === 'text') : [];
     if (!texts.length) return;
     const secrets = await secretValues(tab.wc);
     if (secrets.length) for (const part of texts) part.text = withoutSecrets(part.text, secrets);
@@ -641,8 +788,10 @@ export class Agents extends EventEmitter {
   /** After a load: if the page ended up on a blocked site (a redirect), leave it. @param {import('./tabs.js').Tab} t */
   async leaveBlocked(t) {
     const url = t.wc.getURL();
-    if (this.siteRule(url) !== 'block') return;
+    const closed = this.googleClosed(t);
+    if (this.siteRule(url) !== 'block' && !closed) return;
     await t.wc.loadURL('about:blank').catch(() => {});
+    if (closed) throw new Refused(`The user's Google sign-in was lent to sign in to other sites, not to open ${siteOf(url)}.`);
     throw new Refused(`The page went to ${siteOf(url)}, where the user blocked agents.`);
   }
 
@@ -663,7 +812,7 @@ export class Agents extends EventEmitter {
     const open = cdp.openDialog(t.wc);
     if (open) return `\nThe page opened ${dialogText(open)} Answer it with the dialog tool.`;
     let check = await this.pageCheck(t);
-    if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. If it stops you, call handoff.`;
+    if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. Don't touch it: fill in everything else, then call handoff and leave the tab alone until the user is done.`;
     const until = Date.now() + CHECK_SETTLE_MS;
     while (check?.blocking && Date.now() < until) {
       await sleep(500);
@@ -748,7 +897,7 @@ export class Agents extends EventEmitter {
    */
   async snap(entry, tabId) {
     const tab = this.tabs.get(tabId);
-    if (!tab || tab.private || tab.internal || tab.wc.isDestroyed()) return;
+    if (!tab || tab.private || tab.internal || tab.wc.isDestroyed() || this.withUser(tabId)) return;
     // Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size.
     const restoreWindow = this.tabs.beginCapture();
     const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
@@ -768,12 +917,13 @@ export class Agents extends EventEmitter {
 
   /** @param {{ restricted?: boolean }} [opts] */
   buildServer(opts = {}) {
-    const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: INSTRUCTIONS, capabilities: { logging: {} } });
+    const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: `${INSTRUCTIONS}${this.store.settings.handsOff && !opts.restricted ? HANDS_OFF_NOTE : ''}`, capabilities: { logging: {} } });
     // The handlers of the single-step tools, so `act` runs each step through exactly the same checks as calling it alone.
     /** @type {Map<string, (args: any) => Promise<any>>} */
     const handlers = new Map();
     /** @type {Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>} */
     const registered = new Map();
+    this.tools.set(mcp, registered);
     const register = mcp.registerTool.bind(mcp);
     /** @type {any} */ (mcp).registerTool = (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ handler) => {
       handlers.set(name, handler);
@@ -829,7 +979,7 @@ export class Agents extends EventEmitter {
         const url = t && !t.wc.isDestroyed() && !t.private && !t.internal ? this.urlOf(t) : '';
         const site = siteOf(url);
         return {
-          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: url.slice(0, 2000), title: t.wc.getTitle().slice(0, 200) } : {}),
+          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: withoutSecrets(url, [...this.filled]).slice(0, 2000), title: withoutSecrets(t.wc.getTitle(), [...this.filled]).slice(0, 200) } : {}),
           ...(ctx.target ? { target: ctx.target.slice(0, 120) } : {}), ...(ctx.note ? { note: ctx.note.slice(0, 300) } : {}),
         };
       };
@@ -1018,10 +1168,12 @@ ${formatRead(page, max_chars)}`);
       const target = await pageCall(t.wc, 'target', r);
       if (!target) throw new Refused(`No control ${r} on this page. Call read again.`);
       ctx.target = target.label;
-      await this.approve(t, agent, `click "${target.label}"`);
+      this.notACheck(target.label);
+      await this.approve(t, agent, `click "${target.label}"`, { says: target.says });
       // The page can move while the user decides: find the control again, and refuse to click through an overlay.
       const fresh = await pageCall(t.wc, 'target', r).catch(() => null);
       if (!fresh) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
+      if (this.paying(t.wc.getURL(), fresh.says) && fresh.says.join() !== target.says.join()) throw new Refused(`"${fresh.label}" changed while waiting. Call read again.`);
       if (fresh.covered) throw new Refused(`Something is covering "${fresh.label}" (an overlay or popup), so the click could land on the wrong element. Close it or call read again.`);
       await cdp.click(t.wc, fresh.x, fresh.y);
       await ready(t.wc);
@@ -1037,12 +1189,13 @@ ${formatRead(page, max_chars)}`);
       const focus = await pageCall(t.wc, 'focus', r);
       if (!focus) throw new Refused(`No control ${r} on this page. Call read again.`);
       ctx.target = focus.label;
-      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). Ask the user to fill it in.`);
-      await this.approve(t, agent, `type into "${focus.label}"`);
+      this.notACheck(focus.label);
+      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). ${this.whoFills()}`);
+      await this.approve(t, agent, `type into "${focus.label}"`, { says: submit ? await pageCall(t.wc, 'pressSays') : [] });
       // Re-focus after approval: the page may have scrolled or moved focus while the user decided.
       const again = await pageCall(t.wc, 'focus', r).catch(() => null);
       if (!again) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
-      if (again.protected) throw new Refused(`"${again.label}" is a protected field (password, card or code). Ask the user to fill it in.`);
+      if (again.protected) throw new Refused(`"${again.label}" is a protected field (password, card or code). ${this.whoFills()}`);
       await cdp.insertText(t.wc, value);
       if (submit) await cdp.key(t.wc, parseKey('Enter'));
       await ready(t.wc);
@@ -1070,13 +1223,24 @@ ${formatRead(page, max_chars)}`);
       const parsed = parseKey(key);
       // Copying a shown password, or pasting what the user copied, would hand it over: only keys that leave the field.
       if (!['Enter', 'Tab', 'Escape'].includes(parsed.key) && (await pageCall(t.wc, 'activeIsProtected'))) {
-        throw new Refused('The focused field is protected. Ask the user to fill it in.');
+        throw new Refused(`The focused field is protected. ${this.whoFills()}`);
       }
       if (parsed.modifiers & 6 && parsed.key.toLowerCase() === 'v' && !isLocalDev(t.wc.getURL())) throw new Refused("Agents can't paste: the clipboard is the user's. Use type.");
-      await this.approve(t, agent, `press ${key}`);
+      await this.approve(t, agent, `press ${key}`, { says: ['Enter', ' '].includes(parsed.key) ? await pageCall(t.wc, 'pressSays') : [] });
       await cdp.key(t.wc, parsed);
       await ready(t.wc);
       return text(`Pressed ${key}.${await this.passCheck(t, agent)}${await this.afterAction(t)}`);
+    }));
+
+    mcp.registerTool('account', {
+      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button.',
+      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google']), username: z.string().max(200).optional().describe('login: which saved login, when there are several') },
+    }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username }, agent, ctx) => {
+      const t = await this.usableTab(id);
+      if (!this.handsOff) throw new Refused('The user has hands-off turned off. Call handoff for sign-ins.');
+      const said = await this.account(t, agent, what, username);
+      ctx.target = siteOf(t.wc.getURL());
+      return text(said);
     }));
 
     const stepShapes = z.discriminatedUnion('do', [
@@ -1142,6 +1306,7 @@ ${formatRead(page, max_chars)}`);
       if (start.protected) throw new Refused(`"${start.label}" is a protected field (password, card or code).`);
       const end = await pageCall(t.wc, 'target', to);
       if (!end) throw new Refused(`No control ${to} on this page. Call read again.`);
+      for (const { label } of [start, end]) this.notACheck(label);
       await this.approve(t, agent, `drag "${start.label}" onto "${end.label}"`);
       // Scrolling the second into view can move the first: measure it again.
       const again = await pageCall(t.wc, 'target', from);
@@ -1174,7 +1339,7 @@ ${formatRead(page, max_chars)}`);
       const open = cdp.openDialog(t.wc);
       if (!open) return text('No dialog is open.');
       if (accept === undefined) return text(`${open.type}: "${open.message}"${open.type === 'prompt' ? ` (default "${open.defaultPrompt}")` : ''}`);
-      await this.approve(t, agent, `${accept ? 'accept' : 'dismiss'} the ${open.type} "${open.message.slice(0, 80)}"`);
+      await this.approve(t, agent, `${accept ? 'accept' : 'dismiss'} the ${open.type} "${open.message.slice(0, 80)}"`, { says: accept ? [open.message] : [] });
       await cdp.answerDialog(t.wc, accept, open.type === 'prompt' && accept ? value ?? open.defaultPrompt : undefined);
       await settled(t.wc);
       return text(`${accept ? 'Accepted' : 'Dismissed'} the ${open.type}. Now: ${t.wc.getTitle()} ${t.wc.getURL()}`);
@@ -1190,7 +1355,7 @@ ${formatRead(page, max_chars)}`);
       },
       annotations: { readOnlyHint: true },
     }, guarded('wait', (a) => a.handoff ? `handoff ${a.handoff}` : a.text ?? a.selector ?? (a.network_idle ? 'network idle' : 'load'), async ({ tab: id, text: needle, selector, gone, network_idle, handoff, timeout_ms }) => {
-      const t = await this.usableTab(id, { dialog: Boolean(handoff) });
+      const t = await this.usableTab(id, { dialog: Boolean(handoff), handed: Boolean(handoff) });
       const timeout = timeout_ms ?? 10_000;
       const started = Date.now();
       if (handoff) {
@@ -1361,6 +1526,7 @@ ${formatRead(page, max_chars)}`);
     }, guarded('run_js', (a) => a.code.slice(0, 80), async ({ tab: id, code }, agent) => {
       const t = await this.usableTab(id);
       if (t.owner !== 'agent' && !this.full && !isLocalDev(t.wc.getURL())) throw new Refused('On shared tabs, scripts only run on localhost pages.');
+      this.noGoogleScript(t); // before a question about it
       await this.approve(t, agent, 'run a script');
       const url = t.wc.getURL();
       if (!isLocalDev(url)) await this.allowScript(t);
@@ -1552,6 +1718,7 @@ ${formatRead(page, max_chars)}`);
     }));
 
     this.browserTools(mcp, guarded, tab);
+    if (!this.store.settings.handsOff || opts.restricted) registered.get('account')?.disable();
     if (this.store.settings.agentTools === 'core') this.hideAdvanced(mcp, registered);
     return mcp;
   }
@@ -1739,7 +1906,7 @@ ${formatRead(page, max_chars)}`);
       token: this.token,
       discoveryFile: this.discoveryFile,
       connected: this.connectedAgents(),
-      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, started, until, auto }) => ({ id, tabId, agent, action, kind, site, started, until, auto })),
+      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, once, started, until, auto }) => ({ id, tabId, agent, action, kind, site, once, started, until, auto })),
       log: withLog ? this.log.slice(-200) : [],
     };
   }

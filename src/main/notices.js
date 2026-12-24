@@ -43,6 +43,11 @@ export class Notices {
     return this.overlay.wc;
   }
 
+  /** Whether system notifications work here (they are off in test runs). */
+  get canNotify() {
+    return this.options.system && Notification.isSupported();
+  }
+
   /** Show a notice. Returns its id. @param {NoticeOptions} input */
   show(input) {
     const id = this.nextId++;
@@ -54,7 +59,7 @@ export class Notices {
       if (input.actions?.length) this.runs.set(id, input.actions.map((a) => a.run));
       this.send();
     }
-    if (this.options.system && Notification.isSupported() && sendSystem(notice.kind, this.options.setting(), { inView: this.options.inView(), forced: Boolean(input.system) })) {
+    if (this.canNotify && sendSystem(notice.kind, this.options.setting(), { inView: this.options.inView(), forced: Boolean(input.system) })) {
       const urgent = notice.kind === 'attention';
       const system = new Notification({
         title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon,

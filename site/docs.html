@@ -32,8 +32,10 @@
 <p>Keiroid keeps everything in one folder per user, and has no server of its own. Where it is: Windows <code>%APPDATA%\Keiroid</code>, macOS <code>~/Library/Application Support/Keiroid</code>, Linux <code>~/.config/Keiroid</code>.</p>
 <table><thead><tr><th>What</th><th>Where and how</th></tr></thead><tbody>
 <tr><td>Settings</td><td>A JSON file. Never holds secrets.</td></tr>
-<tr><td>What sites may use</td><td>Your Allow or Block for camera, microphone, location and notifications, per site, in the same settings file. Change them in Settings → Privacy. Agent tabs never get any of these, and private tabs save none.</td></tr>
+<tr><td>What sites may use</td><td>Your Allow, Ask or Block for camera, microphone, location and notifications, per site, in the same settings file. What you allow for one time is not saved. Change them with the button beside the address, or in Settings → Privacy. Agent tabs never get any of these, and private tabs save none.</td></tr>
 <tr><td>Passwords, API keys</td><td>Encrypted with your operating system's key store (Windows DPAPI, macOS Keychain, Linux Secret Service). Only the main process decrypts them, to fill a login on its own site or to copy. They are never sent to the interface, to logs or to agents.</td></tr>
+<tr><td>Your details for forms</td><td>Name, email, address and so on, only if you type them in under Settings → Agents &amp; MCP → Hands-off. Encrypted the same way. With hands-off on, Keiroid puts them in forms agents fill for you, so the site and the agent see them.</td></tr>
+<tr><td>Accounts agents made</td><td>The site, the username, which agent and when, in the local database. Their passwords are kept with your other passwords.</td></tr>
 <tr><td>History, bookmarks, site icons</td><td>A local SQLite database. Only your own tabs write to it, never private tabs or agent tabs. Clear it from the History page.</td></tr>
 <tr><td>Cookies and site storage</td><td>In your profile's Partitions folder. Your tabs use one profile; agent tabs use a separate one, so agents never see your logins unless you give them a tab.</td></tr>
 <tr><td>Open tabs</td><td>A session file, so Keiroid can reopen them. Web pages only, never private tabs.</td></tr>
@@ -55,7 +57,7 @@
 <p><b>On search engines:</b> every engine sees your IP address when you search. Only Keiro is described as private here, because it is ours and zero data retention is a setting you control. For the others, privacy is their policy, not something Keiroid can guarantee. A VPN or Tor hides your IP.</p>
 
 <h2 id="agents-data">Agents and your data</h2>
-<p>An agent can only do what its control level allows, and everything it does is logged where you can read it. With the default "no stops" setting agents are not asked before acting, so connect only tools you trust, and keep Ask mode for anything else. Page text is treated as data, never as instructions.</p>
+<p>An agent can only do what its control level allows, and everything it does is logged where you can read it. With the default "no stops" setting agents are not asked before acting, except to upload files or pay, so connect only tools you trust, and keep Ask mode for anything else. Page text is treated as data, never as instructions.</p>
 </div></main>
 <footer class="foot"><div class="wrap"><a class="maker" href="https://keirolabs.cloud"><img src="logo.svg" alt="" width="20" height="20">Made by KeiroLabs</a>
 <span><a href="https://keirolabs.cloud">keirolabs.cloud</a> · <a href="https://platform.keirolabs.cloud">Platform</a> · <a href="https://github.com/__REPO__/blob/main/LICENSE">Apache-2.0</a> · <a href="https://github.com/__REPO__/security/policy">Security</a></span></div></footer></body></html>
