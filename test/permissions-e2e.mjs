@@ -13,7 +13,7 @@ const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
   const allow = req.url === '/passes-on' ? 'allow="microphone"' : '';
   res.end(`<!doctype html><title>${req.headers.host?.split('.')[0]}</title><h1>Page</h1>${/embeds|passes-on/.test(req.url ?? '') ? `<iframe ${allow} src="http://widget.localhost:${port}/frame"></iframe>` : ''}
-<script>window.cam = (want) => navigator.mediaDevices.getUserMedia(want).then((s) => { window.stream = s; return s.getTracks().map((t) => t.kind).sort().join(); }, (e) => e.name);
+<script>window.cam = (want) => (window.stream?.getTracks().forEach((t) => t.stop()), navigator.mediaDevices.getUserMedia(want).then((s) => { window.stream = s; return s.getTracks().map((t) => t.kind).sort().join(); }, (e) => e.name));
 window.where = () => new Promise((r) => navigator.geolocation.getCurrentPosition(() => r('position'), (e) => r('error ' + e.code), { timeout: 8000 }));
 window.state = (name) => navigator.permissions.query({ name }).then((s) => s.state);
 addEventListener('message', async (e) => { if (e.data === 'cam') parent.postMessage({ got: await cam({ audio: true }), state: await state('microphone'), notes: Notification.permission }, '*'); });
@@ -62,7 +62,7 @@ try {
     const got = page.evaluate('cam({ video: true, audio: true })');
     assert.equal(await asked(), `meet.localhost:${port} wants to use your camera and microphone`);
     await shot('bar');
-    await click('Allow');
+    await click('Allow always');
     assert.equal(await got, 'audio,video'); // the fake camera can take several seconds to start
     assert.equal(await question(), '');
     assert.equal(await page.evaluate(`state('camera')`), 'granted');
@@ -71,33 +71,71 @@ try {
     assert.deepEqual(saved(), { [url('meet').slice(0, -1)]: { camera: 'allow', microphone: 'allow' } });
     await shot('allowed');
   });
+  await check('the buttons are always there, and light up only while something is used', async () => {
+    const lit = () => app.ui.evaluate(`[...document.querySelectorAll('#uses .lit')].map((b) => b.title)`);
+    const until = async (/** @type {string[]} */ want) => { for (let i = 0; i < 40 && String(await lit()) !== String(want); i++) await wait(150); assert.deepEqual(await lit(), want); };
+    assert.equal(await app.ui.evaluate(`document.querySelectorAll('#uses button').length`), 5);
+    await page.evaluate(`window.stream?.getTracks().forEach((t) => t.stop())`);
+    await page.evaluate(`navigator.mediaDevices.getUserMedia({ video: true, audio: true }).then((s) => { window.mine = s; window.copy = s.getVideoTracks()[0].clone(); })`);
+    await until(['Camera: in use', 'Microphone: in use']);
+    await shot('lit');
+    await page.evaluate(`mine.getTracks().forEach((t) => t.stop())`);
+    await until(['Camera: in use']);
+    await app.ui.evaluate(`window.__state = null; keiroid.on('state', (s) => { window.__state = s; }); keiroid.invoke('tab:new')`);
+    await until([`Camera: in use by meet.localhost:${port}`]);
+    await invoke('tab:close', await app.ui.evaluate('__state.activeId')); // back to the page
+    await page.evaluate('copy.stop()');
+    await until([]);
+  });
+  await check('the buttons open from one when pointed at, and close when left', async () => {
+    const seen = () => app.ui.evaluate(`[...document.querySelectorAll('#uses button')].filter((b) => getComputedStyle(b).visibility === 'visible' && b.offsetWidth > 20).length`);
+    const at = await app.ui.evaluate(`(() => { const r = document.getElementById('uses-btn').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const move = (/** @type {number} */ x, /** @type {number} */ y) => app.ui.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    const until = async (/** @type {number} */ want, /** @type {string} */ why = '') => { for (let i = 0; i < 40 && (await seen()) !== want; i++) await wait(100); assert.equal(await seen(), want, why); };
+    await until(1);
+    await move(at.x, at.y);
+    await until(5);
+    assert.ok(await app.ui.evaluate(`document.getElementById('uses-btn').matches(':hover')`), 'it stays under the pointer');
+    await shot('open');
+    await move(300, 60);
+    await until(1);
+    await app.ui.evaluate(`document.getElementById('uses-btn').click()`);
+    await until(5, 'a press opens it too');
+    await move(at.x, at.y);
+    await move(300, 60);
+    await until(1);
+  });
   await check('notifications: allowed ones show', async () => {
     const got = page.evaluate('Notification.requestPermission()');
     assert.match(await asked(), /send notifications$/);
-    await click('Allow');
+    await click('Allow always');
     assert.equal(await got, 'granted');
     assert.equal(await page.evaluate(`new Promise((r) => { const n = new Notification('Test', { silent: true }); n.onshow = () => { n.close(); r('shown'); }; n.onerror = () => r('error'); setTimeout(() => r('nothing'), 4000); })`), 'shown');
   });
-  await check('the address bar button changes an answer', async () => {
-    const menuItem = async () => {
-      await app.ui.evaluate(`document.getElementById('allowed-btn').click()`);
+  await check('each button offers every choice: always, this time, ask, block', async () => {
+    const menuItem = async (/** @type {string} */ label) => {
+      await app.ui.evaluate(`document.querySelector('#uses [title^=Notifications]').click()`);
       await wait(700);
-      for (const t of (await app.targets()).filter((/** @type {{ url: string }} */ x) => /overlay|menu/.test(x.url))) {
+      for (let i = 0; i < 20; i++, await wait(200)) for (const t of (await app.targets()).filter((/** @type {{ url: string }} */ x) => /overlay|menu/.test(x.url))) {
         const view = await app.connect((/** @type {{ id: string }} */ x) => x.id === t.id);
-        const clicked = await view.evaluate(`(() => { const b = [...document.querySelectorAll('button, [role^=menuitem]')].find((x) => x.textContent.trim().startsWith('Notifications')); b?.click(); return Boolean(b); })()`);
+        const clicked = await view.evaluate(`(() => { const b = [...document.querySelectorAll('button, [role^=menuitem]')].find((x) => x.textContent.trim() === '${label}'); const all = [...document.querySelectorAll('[role^=menuitem]')].map((x) => x.textContent.trim()); b?.click(); return b ? all : null; })()`);
         view.close();
-        if (clicked) return;
+        if (clicked) return clicked;
       }
       throw new Error('no menu: ' + JSON.stringify((await app.targets()).map((/** @type {{ url: string }} */ x) => x.url)));
     };
-    await menuItem();
+    const stateAfter = async (/** @type {string} */ label) => { await menuItem(label); await wait(300); return page.evaluate(`state('notifications')`); };
+    await shot('menu');
+    assert.equal(await stateAfter('Block'), 'denied');
+    assert.deepEqual(await menuItem('Ask every time'), [`Notifications on meet.localhost:${port}`, 'Allow always', 'Allow this time', 'Ask every time', 'Block', 'All sites']);
     await wait(300);
-    assert.equal(await page.evaluate(`state('notifications')`), 'denied');
-    await menuItem();
-    await wait(300);
-    assert.equal(await page.evaluate(`state('notifications')`), 'granted');
+    assert.equal(await page.evaluate(`state('notifications')`), 'prompt');
+    assert.equal(await stateAfter('Allow this time'), 'granted');
+    assert.equal(saved()[url('meet').slice(0, -1)]?.notifications, undefined, 'this time is not saved');
+    assert.equal(await stateAfter('Allow always'), 'granted');
   });
   await check('blocking in Settings stops a running microphone', async () => {
+    assert.equal(await page.evaluate('cam({ audio: true })'), 'audio');
     await page.evaluate('window.mark = 1');
     await invoke('permission:set', url('meet').slice(0, -1), 'microphone', 'block');
     await wait(1200);
@@ -132,7 +170,7 @@ try {
     assert.equal(await question(), '', 'the open tab has no question');
     const corner = await app.connect((/** @type {{ url: string }} */ t) => /overlay\.html/.test(t.url));
     assert.match(await corner.evaluate('document.body.innerText'), /behind\.localhost.*\n[^]*Wants to use your microphone[^]*Allow[^]*Block/);
-    await corner.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow').click()`);
+    await corner.evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Allow always').click()`);
     assert.equal(await got, 'audio');
     const text = () => corner.evaluate('document.body.innerText');
     for (let i = 0; i < 40 && /microphone/.test(await text()); i++) await wait(100); // it fades out
@@ -155,8 +193,17 @@ try {
     page = await go(url('news', '/passes-on'));
     const got = page.evaluate('frameCam()');
     assert.match(await asked(), new RegExp(`^news.localhost:${port} wants to use your microphone$`));
-    await click('Allow');
+    await click('Allow always');
     assert.equal((await got).got, 'audio');
+    await wait(500);
+    assert.deepEqual(await app.ui.evaluate(`[...document.querySelectorAll('#uses .lit')].map((b) => b.title)`), ['Microphone: in use'], 'lit for a frame too');
+  });
+  await check('a page can not put the light out while it holds the microphone', async () => {
+    page = await go(url('news', '/tricks'));
+    assert.equal(await page.evaluate('cam({ audio: true })'), 'audio');
+    await page.evaluate(`(() => { Object.defineProperty(MediaStreamTrack.prototype, 'readyState', { get: () => 'ended' }); WeakRef.prototype.deref = () => undefined; Function.prototype.call = () => 'ended'; Array.prototype.includes = () => false; window.copy = stream.getAudioTracks()[0].clone(); })()`);
+    await wait(2500);
+    assert.deepEqual(await app.ui.evaluate(`[...document.querySelectorAll('#uses .lit')].map((b) => b.title)`), ['Microphone: in use']);
   });
   await check('private tabs ask for themselves and save nothing', async () => {
     const before = JSON.stringify(saved());
@@ -165,7 +212,7 @@ try {
     page = await go(url('meet', '/private'));
     const got = page.evaluate('cam({ audio: true })');
     assert.match(await asked(), /use your microphone$/, 'allowed in normal tabs, still asked here');
-    await click('Allow');
+    await click('Allow always');
     assert.equal(await got, 'audio');
     await wait(800);
     assert.equal(JSON.stringify(saved()), before);

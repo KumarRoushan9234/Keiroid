@@ -19,26 +19,6 @@ function chromeish(major) {
       return { ...values, brands: brands.map((b) => ({ ...b })), ...(hints.includes('fullVersionList') ? { fullVersionList: brands.map((b) => ({ brand: b.brand, version: b.brand === 'Not_A Brand' ? '24.0.0.0' : full })) } : {}) };
     };
   }
-  // Google asks for passkeys quietly, to list them under the email box. Electron can't do that and opens the full Windows
-  // passkey window over the page instead, so say it isn't available. "Use a passkey" still opens that window when chosen.
-  const Passkey = /** @type {any} */ (window).PublicKeyCredential;
-  if (Passkey) {
-    Passkey.isConditionalMediationAvailable = async () => false;
-    const capabilities = Passkey.getClientCapabilities?.bind(Passkey);
-    if (capabilities) Passkey.getClientCapabilities = async () => ({ ...(await capabilities()), conditionalGet: false });
-    const credentials = Object.getPrototypeOf(navigator.credentials);
-    const get = credentials.get;
-    credentials.get = function (/** @type {any} */ options) {
-      if (options?.mediation !== 'conditional') return get.call(this, options);
-      // What Chrome does while nobody picks a passkey: wait until the page gives up.
-      return new Promise((_resolve, reject) => {
-        const signal = options.signal;
-        const stop = () => reject(signal.reason);
-        if (signal?.aborted) stop();
-        else signal?.addEventListener('abort', stop, { once: true });
-      });
-    };
-  }
   const w = /** @type {any} */ (window);
   w.chrome ??= {};
   w.chrome.app ??= { isInstalled: false, InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' }, RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }, getDetails: () => null, getIsInstalled: () => false };

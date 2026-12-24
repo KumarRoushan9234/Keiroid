@@ -16,7 +16,7 @@ test('panel widths stay within their limits and the window', () => {
 
 test('agents may change looks and layout, never protection or their own permissions', () => {
   for (const key of AGENT_SETTINGS) assert.ok(key in DEFAULTS, key);
-  for (const key of ['agentControl', 'agentLiberal', 'siteRules', 'signInSites', 'shieldsLevel', 'shieldsOff', 'customRules', 'blockThirdPartyCookies', 'savePasswords', 'autoUpdate',
+  for (const key of ['agentControl', 'agentLiberal', 'handsOff', 'siteRules', 'signInSites', 'shieldsLevel', 'shieldsOff', 'customRules', 'blockThirdPartyCookies', 'savePasswords', 'autoUpdate',
     'systemNotifications', 'aiBaseUrl', 'keepRunning', 'cdpPort', 'agentPort', 'customEngines', 'closeAgentTabs']) assert.ok(!AGENT_SETTINGS.has(key), key);
 });
 

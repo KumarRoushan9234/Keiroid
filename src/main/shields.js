@@ -30,6 +30,7 @@ const HTTP_TOKEN_MS = 10 * 60_000;
 const PRELOADS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'preload');
 const FP_PRELOAD = path.join(PRELOADS, 'fp-preload.cjs');
 const GOOGLE_PRELOAD = path.join(PRELOADS, 'google-preload.cjs');
+const PASSKEY_PRELOAD = path.join(PRELOADS, 'passkey-preload.cjs');
 /** Standard = ads and trackers plus cookie notices. */
 const STANDARD_LISTS = [...adsAndTrackingLists, ...fullLists.filter((u) => /cookie/.test(u))];
 
@@ -104,7 +105,7 @@ export class Shields extends EventEmitter {
       event.returnValue = this.fingerprintSeed(typeof url === 'string' ? url : '');
     });
     for (const s of sessions) {
-      s.registerPreloadScript({ type: 'frame', filePath: GOOGLE_PRELOAD });
+      for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
       s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
     }
     this.applyFingerprinting();

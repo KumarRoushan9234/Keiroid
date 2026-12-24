@@ -130,6 +130,25 @@
     return (aria || text || labelFor || placeholder || el.getAttribute('name') || '').slice(0, 80);
   }
 
+  /** Everything a control says about itself: a button can show one thing and be named another. @param {Element} el */
+  function says(el) {
+    const { value, type } = /** @type {HTMLInputElement} */ (el);
+    const shown = el.tagName === 'INPUT' && ['submit', 'button', 'image'].includes(type) ? value || el.getAttribute('alt') || '' : '';
+    return [shown, /** @type {HTMLElement} */ (el).innerText || '', el.getAttribute('aria-label') || '', el.getAttribute('title') || ''].map((s) => s.replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean);
+  }
+
+  /** The focused element. Focus inside a shadow root or a frame shows as its host here: follow it down to the field itself. */
+  function focused() {
+    let el = document.activeElement;
+    for (let depth = 0; el && depth < 10; depth++) {
+      let inner = el.shadowRoot?.activeElement ?? null;
+      try { inner ??= /** @type {any} */ (el).contentDocument?.activeElement ?? null; } catch (error) { /* another site's frame */ }
+      if (!inner) break;
+      el = inner;
+    }
+    return el;
+  }
+
   /** @param {Element} el @param {string} ref */
   function describe(el, ref) {
     const label = JSON.stringify(labelOf(el));
@@ -286,7 +305,7 @@
       // Asked in the element's own document or shadow root, where a control inside a frame or a shadow tree is the top element.
       const own = el.getBoundingClientRect();
       const top = /** @type {Document} */ (el.getRootNode()).elementFromPoint?.(own.left + own.width / 2, own.top + own.height / 2);
-      return { x, y, label: labelOf(el), protected: isProtected(el), covered: !!top && top !== el && !el.contains(top) };
+      return { x, y, label: labelOf(el), says: says(el), protected: isProtected(el), covered: !!top && top !== el && !el.contains(top) };
     },
     /** Focus a field and select what's in it, so typing replaces it. */
     focus(ref) {
@@ -359,15 +378,16 @@
       });
     },
     activeIsProtected() {
-      // Focus inside a shadow root or a frame shows as its host here: follow it down to the field itself.
-      let el = document.activeElement;
-      for (let depth = 0; el && depth < 10; depth++) {
-        let inner = el.shadowRoot?.activeElement ?? null;
-        try { inner ??= /** @type {any} */ (el).contentDocument?.activeElement ?? null; } catch (error) { /* another site's frame */ }
-        if (!inner) break;
-        el = inner;
-      }
+      const el = focused();
       return el ? isProtected(el) : false;
+    },
+    /** What Enter or Space would press now: the focused button, or the button that sends the form the focus is in. */
+    pressSays() {
+      const el = /** @type {any} */ (focused());
+      if (!el || el === document.body) return [];
+      if (el.matches('button, a, summary, [role=button], input[type=submit], input[type=button], input[type=image]')) return says(el);
+      const sends = [...(el.form?.elements ?? [])].find((/** @type {any} */ b) => b.type === 'submit' || b.type === 'image');
+      return sends ? says(sends) : [];
     },
     /** Element picker: highlight on hover, resolve on click with a selector, HTML, key styles and position. Esc cancels. */
     pick() {

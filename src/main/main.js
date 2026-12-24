@@ -31,14 +31,18 @@ import { asContext, pageCall, readPage } from './reader.js';
 import { MAX_CLOSED, cleanTab, loadSession, saveSession } from './session.js';
 import { SECRET_NAMES } from '../shared/settings.js';
 import { PANEL, clampPanel } from '../shared/panel.js';
+import { DETAILS } from '../shared/hands-off.js';
+import { answeredOutside } from '../shared/notices.js';
 import { Shields } from './shields.js';
 import { SitePermissions } from './site-permissions.js';
 import { cpuLoad } from '../shared/computer.js';
 import { HEAVY_MB } from '../shared/sleep.js';
-import { KINDS, KIND_NAMES, kindsOf, siteOrigin, wantsText } from '../shared/permissions.js';
+import { KINDS, KIND_NAMES, inUse, kindsOf, siteOrigin, wantsText } from '../shared/permissions.js';
 import { Store } from './store.js';
-import { Tabs, isFailed } from './tabs.js';
+import { NO_USE, Tabs, isFailed } from './tabs.js';
 import { Updater } from './updater.js';
+import { Accounts } from './accounts.js';
+import { googleSignedIn } from './signins.js';
 import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
 import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
@@ -120,6 +124,7 @@ const vault = new Vault(library.db, {
   decrypt: (data) => safeStorage.decryptString(data),
   available: () => safeStorage.isEncryptionAvailable(),
 });
+const accounts = new Accounts(library.db, vault, () => store.details());
 const sitePermissions = new SitePermissions({ rules: () => store.settings.sitePermissions, save: (rules) => store.update({ sitePermissions: rules }) });
 /** The tab a page belongs to; set once there are tabs. @type {(wc: Electron.WebContents) => import('./tabs.js').Tab | undefined} */
 let tabOf = () => undefined;
@@ -162,13 +167,13 @@ function prepareSession(s, kind) {
     if (!details.isMainFrame && !(await passedOn(wc, details.requestingUrl, kinds))) return callback(false);
     const tab = tabOf(wc);
     if (!tab) return callback(sitePermissions.state(url, kinds, isPrivate) === 'allow'); // a popup window has nowhere to ask
-    sitePermissions.request({ tabId: tab.id, url, kinds, isPrivate }, (allowed) => void grant(tab, kinds, allowed).then(callback));
+    sitePermissions.request({ tabId: tab.id, url, kinds, isPrivate }, (allowed) => void grant(tab, kinds, allowed, !details.isMainFrame).then(callback));
   });
   s.setPermissionCheckHandler((wc, permission, origin, details) => {
     if (ALLOWED_PERMISSIONS.has(permission)) return true;
     const kinds = kind === 'agent' ? null : kindsOf(permission, details.mediaType ? [details.mediaType] : undefined);
     if (!kinds || (permission === 'notifications' && details.embeddingOrigin && siteOrigin(details.embeddingOrigin) !== siteOrigin(origin))) return false;
-    return sitePermissions.state(wc?.getURL() || origin, kinds, isPrivate) === 'allow';
+    return sitePermissions.state(wc?.getURL() || origin, kinds, isPrivate, wc ? tabOf(wc)?.id : undefined) === 'allow';
   });
   s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { backgroundImage: featurePages.backgroundImage, library, agentsCleared: (which) => featurePages.agentsCleared?.(which), home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
     // Chromium clears cookies and cache for all time only; the history page labels them that way.
@@ -190,13 +195,28 @@ async function passedOn(wc, url, kinds) {
   return answers.includes(true) && !wc.isDestroyed();
 }
 
-/** An allowed request, once the system agrees too: a Mac asks for each app. @param {import('./tabs.js').Tab} tab @param {import('../shared/permissions.js').Kind[]} kinds @param {boolean} allowed */
-async function grant(tab, kinds, allowed) {
+/** An allowed request, once the system agrees too: a Mac asks for each app. @param {import('./tabs.js').Tab} tab @param {import('../shared/permissions.js').Kind[]} kinds @param {boolean} allowed @param {boolean} inFrame  A frame asked, not the page itself. */
+async function grant(tab, kinds, allowed, inFrame) {
   const media = kinds.filter((k) => k === 'camera' || k === 'microphone');
-  if (!allowed || !media.length) return allowed;
+  if (!allowed) return false;
   if (process.platform === 'darwin') for (const k of media) if (!(await systemPreferences.askForMediaAccess(k))) return false;
-  tab.capturing = true;
+  if (inFrame) tab.use.frames.push(...kinds);
+  else if (media.length) {
+    tab.use.given.push(...media);
+    tab.use.fresh = true;
+  }
+  usingNow(tab);
   return true;
+}
+
+/** Set once the window exists: redraws the toolbar. */
+let useChanged = () => {};
+
+/** Work out again what a tab is using. @param {import('./tabs.js').Tab} tab */
+function usingNow(tab) {
+  tab.using = inUse({ ...tab.use, locationAllowed: sitePermissions.state(tab.wc.getURL(), ['location'], tab.private, tab.id) === 'allow' });
+  tab.capturing = tab.using.some((k) => k !== 'location');
+  useChanged();
 }
 
 /** Default engine for typed searches. Keiroid needs a KeiroLabs key, so without one searches go to the fallback. */
@@ -274,12 +294,19 @@ async function start() {
   const tabs = new Tabs(win, { user: userSession, agent: agentSession, private: privateSession });
   tabs.searchOptions = searchOptions;
   tabOf = (wc) => [...tabs.all.values()].find((t) => t.wc === wc);
-  tabs.notifies = (tab) => sitePermissions.state(tab.wc.getURL(), ['notifications'], tab.private) === 'allow';
+  tabs.notifies = (tab) => sitePermissions.state(tab.wc.getURL(), ['notifications'], tab.private, tab.id) === 'allow';
   ipcMain.on('keiroid:permission', (event, name) => {
     const kinds = kindsOf(name) ?? KINDS.filter((k) => k === name);
     const known = kinds.length && (event.sender.session === userSession || event.sender.session === privateSession);
-    const state = known ? sitePermissions.state(event.sender.getURL(), kinds, event.sender.session === privateSession) : 'block';
+    const state = known ? sitePermissions.state(event.sender.getURL(), kinds, event.sender.session === privateSession, tabOf(event.sender)?.id) : 'block';
     event.returnValue = { allow: 'granted', block: 'denied', ask: 'prompt' }[state];
+  });
+  ipcMain.on('keiroid:using', (event, kinds) => {
+    const tab = tabOf(event.sender);
+    if (!tab || event.senderFrame !== event.sender.mainFrame || !Array.isArray(kinds)) return;
+    tab.use.fresh = false;
+    tab.use.said = KINDS.filter((k) => kinds.includes(k));
+    usingNow(tab);
   });
   tabs.popupBackground = () => currentTheme().vars.bg;
   // Notices and menus share one transparent view above the tabs (one renderer process for both).
@@ -294,8 +321,8 @@ async function start() {
     setting: () => store.settings.systemNotifications,
     bringBack: () => showWindow(),
     theme: () => currentTheme().vars,
-    // A test run's notifications would outlive it, and clicking one would start Keiroid on the real data.
-    system: !process.env.KEIRO_DATA_DIR && !process.env.KEIRO_PROFILES_ROOT,
+    // A test run's notifications would outlive it, and clicking one would start Keiroid on the real data. test/notify-e2e.mjs catches them itself.
+    system: process.env.KEIRO_SYSTEM_NOTIFICATIONS === '1' || (!process.env.KEIRO_DATA_DIR && !process.env.KEIRO_PROFILES_ROOT),
   });
   // Menus are drawn by Keiroid too (the tray menu stays native).
   const menus = new Menus(win, overlay, {
@@ -418,7 +445,7 @@ async function start() {
   });
 
   const agents = new Agents({
-    tabs, store, shields, dir: app.getPath('userData'),
+    tabs, store, accounts, shields, dir: app.getPath('userData'),
     downloadsDir: () => process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'), privateDirs: [BASE_DIR],
     control: {
       status: () => ({
@@ -432,21 +459,27 @@ async function start() {
         notices.closeKey(`attention:${id}`);
         win.flashFrame(false);
       },
-      attention: (tabId, message, id, title, answerable) => {
-        // A person is needed: show the window on that tab, and say why if they're looking elsewhere.
+      attention: (tabId, message, id, title, answers) => {
         const away = background || win.isMinimized() || !win.isFocused();
-        tabs.activate(tabId);
+        // A question is answered on the notification, or in the bar of whatever tab is open. Something only a person can do in the page brings the window up on it.
+        if (!answers) tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
-          answers: answerable ? [{ label: 'Allow', run: () => agents.answer(id, true) }, { label: 'Deny', run: () => agents.answer(id, false) }] : [],
+          answers: answers ? [
+            { label: 'Allow', run: () => agents.answer(id, true) },
+            ...(answers === 'always' ? [{ label: 'Always', run: () => void alwaysAllow(id) }] : []),
+            { label: 'Deny', run: () => agents.answer(id, false) },
+          ] : [],
           actions: [{ label: 'Show', run: () => {
             showWindow();
             // Windows can report a toast click as the user switches tabs; a switch just made wins.
             if (Date.now() - tabs.switchedAt > USER_SWITCH_WINS_MS) tabs.activate(tabId);
           } }] });
         if (!away) return;
-        if (background) setBackground(false, 'attention: Show');
-        if (win.isMinimized()) win.restore();
+        if (!(answers && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
+          if (background) setBackground(false, 'attention: Show');
+          if (win.isMinimized()) win.restore();
+        }
         win.flashFrame(true);
         win.once('focus', () => win.flashFrame(false));
       },
@@ -552,7 +585,9 @@ async function start() {
         theme: currentTheme(),
         bookmarked: active ? library.isBookmarked(active.wc.getURL()) : false,
         logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length : 0,
-        permission: active ? { question: sitePermissions.question(active.id), decided: sitePermissions.rules(active.private)[siteOrigin(active.wc.getURL())] ?? null } : null,
+        permission: active ? { question: sitePermissions.question(active.id), decided: sitePermissions.decided(active.wc.getURL(), active.private, active.id), using: active.using } : null,
+        // Another tab with the camera on shows too.
+        using: [...tabs.all.values()].filter((t) => t !== active && t.using.length).map((t) => ({ host: t.private ? '' : hostOf(t.wc.getURL()), kinds: t.using })),
         loginOffer: active ? offerView(active.id) : null,
         profile: PROFILE,
         version: app.getVersion(),
@@ -617,6 +652,7 @@ async function start() {
     if (quitting || !keepsRunning()) closing = true;
   });
   tabs.on('visited', (/** @type {import('./tabs.js').Tab} */ tab) => {
+    sitePermissions.arrived(tab.id, tab.wc.getURL());
     if (tab.owner === 'user' && !tab.private) library.visit(tab.wc.getURL(), tab.wc.getTitle());
     else if (tab.owner === 'agent') library.agentVisit(tab.wc.getURL(), tab.wc.getTitle(), tab.agent || 'Agent');
   });
@@ -635,6 +671,8 @@ async function start() {
   tabs.on('navigated', (/** @type {import('./tabs.js').Tab} */ tab) => {
     shields.resetCount(tab.id);
     tab.capturing = false;
+    tab.using = [];
+    tab.use = NO_USE();
     sitePermissions.leave(tab.id);
     push();
   });
@@ -643,17 +681,18 @@ async function start() {
     agents.forgetTab(id);
     offers.delete(id);
     names.delete(id);
-    sitePermissions.leave(id);
+    sitePermissions.closed(id);
     if (![...tabs.all.values()].some((t) => t.private)) sitePermissions.forgetPrivate();
   });
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
   sitePermissions.on('change', push);
+  useChanged = push;
   // The bar above the page asks. Looking at another tab, or at another app: a notice asks too, and can be answered there.
   sitePermissions.on('ask', (/** @type {import('./site-permissions.js').Ask} */ ask) => {
     sitePermissions.question(ask.tabId);
-    const answers = [{ label: 'Allow', run: () => sitePermissions.answer(ask.id, 'allow') }, { label: 'Block', run: () => sitePermissions.answer(ask.id, 'block') }];
+    const answers = [{ label: 'Allow always', run: () => sitePermissions.answer(ask.id, 'allow') }, { label: 'This time', run: () => sitePermissions.answer(ask.id, 'once') }, { label: 'Block', run: () => sitePermissions.answer(ask.id, 'block') }];
     notices.show({ kind: 'info', title: new URL(ask.origin).host, body: `${wantsText(ask.kinds).replace(/^w/, 'W')}`, key: `permission:${ask.id}`, sticky: true, system: true,
       quiet: ask.tabId === tabs.activeId, actions: answers, answers, open: () => { showWindow(); tabs.activate(ask.tabId); } });
   });
@@ -815,6 +854,7 @@ async function start() {
       await agents.stop();
       if (after.agentsEnabled) await agents.start().catch((e) => console.error('Agent server failed to start:', e));
     }
+    if (after.handsOff !== before.handsOff) await agents.handsOffChanged();
     if (after.autoUpdate !== before.autoUpdate) updater.setEnabled(after.autoUpdate);
     if (after.keepRunning !== before.keepRunning || after.agentControl !== before.agentControl) syncTray();
     push();
@@ -965,6 +1005,10 @@ async function start() {
     ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 });
   });
   handle('logins:fill', (id) => fillLogin(num(id)));
+  handle('details:get', () => DETAILS.map(([key, label]) => ({ key, label, value: store.details()[key] ?? '' })));
+  handle('details:set', (details) => store.setDetails(details));
+  handle('accounts:made', () => accounts.made());
+  handle('accounts:forget', (id) => accounts.forget(num(id)));
   handle('logins:list', () => ({ available: vault.available, logins: vault.all(), never: vault.neverList() }));
   handle('logins:copy', (id) => {
     const { password } = vault.reveal(num(id));
@@ -985,36 +1029,45 @@ async function start() {
 
   // ---------- what sites may use ----------
   handle('permission:answer', (id, choice) => {
-    if (choice === 'allow' || choice === 'block' || choice === 'dismiss') sitePermissions.answer(num(id), choice);
+    if (['allow', 'once', 'block', 'dismiss'].includes(choice)) sitePermissions.answer(num(id), choice);
   });
   /** @param {string} origin @param {import('../shared/permissions.js').Kind} kind @param {import('../shared/permissions.js').Choice | null} choice @param {boolean} isPrivate */
   const changePermission = (origin, kind, choice, isPrivate) => {
     sitePermissions.decide(origin, [kind], choice, isPrivate);
-    if (choice === 'allow' || (kind !== 'camera' && kind !== 'microphone')) return;
+    if (choice === 'allow' || choice === 'ask' || (kind !== 'camera' && kind !== 'microphone')) return;
     // A page keeps a camera it already has until it is loaded again.
     for (const tab of tabs.all.values()) if (tab.capturing && tab.private === isPrivate && siteOrigin(tab.wc.getURL()) === origin) tabs.reload(tab);
   };
   handle('permission:set', (origin, kind, choice) => {
-    if (!siteOrigin(str(origin, 300)) || !KINDS.includes(kind) || ![null, 'allow', 'block'].includes(choice)) throw new Error('Bad permission');
+    if (!siteOrigin(str(origin, 300)) || !KINDS.includes(kind) || ![null, 'allow', 'ask', 'block'].includes(choice)) throw new Error('Bad permission');
     changePermission(origin, kind, choice, false);
   });
-  handle('permission:menu', (at) => {
+  /** Allow, Ask or Block one thing for the open site, and the way to the tabs using it. */
+  handle('permission:menu', (kind, at) => {
+    if (!KINDS.includes(kind)) throw new Error('Bad permission');
     const tab = activeTab();
-    const origin = siteOrigin(tab.wc.getURL());
-    const decided = sitePermissions.rules(tab.private)[origin] ?? {};
-    menus.show([
-      ...KINDS.filter((k) => decided[k]).map((k) => ({ label: KIND_NAMES[k], type: /** @type {const} */ ('checkbox'), checked: decided[k] === 'allow', click: () => changePermission(origin, k, decided[k] === 'allow' ? 'block' : 'allow', tab.private) })),
+    const origin = tab.owner === 'user' && !tab.internal ? siteOrigin(tab.wc.getURL()) : '';
+    const now = sitePermissions.decided(tab.wc.getURL(), tab.private, tab.id)[/** @type {import('../shared/permissions.js').Kind} */ (kind)] ?? 'ask';
+    const choices = /** @type {[string, import('../shared/permissions.js').Choice | 'once'][]} */ ([['Allow always', 'allow'], ['Allow this time', 'once'], ['Ask every time', 'ask'], ['Block', 'block']]);
+    const choose = (/** @type {import('../shared/permissions.js').Choice | 'once'} */ choice) => {
+      sitePermissions.visits.get(tab.id)?.kinds.delete(kind);
+      if (choice !== 'once') return changePermission(origin, kind, choice, tab.private);
+      sitePermissions.decide(origin, [kind], null, tab.private);
+      sitePermissions.allowOnce(tab.id, origin, [kind]);
+    };
+    const others = [...tabs.all.values()].filter((t) => t !== tab && t.using.includes(kind));
+    return new Promise((closed) => menus.show([
+      { label: `${KIND_NAMES[/** @type {import('../shared/permissions.js').Kind} */ (kind)]}${origin ? ` on ${new URL(origin).host}` : ''}`, enabled: false },
+      ...(origin ? choices.map(([label, choice]) => ({ label, type: /** @type {const} */ ('checkbox'), checked: now === choice, click: () => choose(choice) })) : []),
+      ...others.map((t) => ({ label: `Go to ${hostOf(t.wc.getURL())}`, icon: 'external', click: () => tabs.activate(t.id) })),
       { type: 'separator' },
       { label: 'All sites', icon: 'sliders', click: () => openSettings('privacy') },
-    ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 });
+    ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 }, { onClose: () => closed(null) }));
   });
 
   // ---------- accounts ----------
   const GOOGLE_SIGN_IN = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F';
-  handle('accounts:google', async () => {
-    const cookies = await userSession.cookies.get({ domain: 'google.com' });
-    return { signedIn: cookies.some((c) => c.name === 'SID' || c.name === '__Secure-3PSID') };
-  });
+  handle('accounts:google', async () => ({ signedIn: await googleSignedIn() }));
   handle('accounts:google-sign-in', () => tabs.create(GOOGLE_SIGN_IN).id);
   // Google refuses some browsers it doesn't know. Signing in through the installed Chrome/Edge/Brave always works.
   let signingIn = false;
@@ -1160,15 +1213,16 @@ async function start() {
     ], { x: num(p.x), y: num(p.y), align: 'right' });
   });
   // "Always allow on <site>": remember it, then allow this request.
-  handle('agents:always', async (id) => {
-    const request = agents.pending.get(str(id, 100));
-    if (!request?.site) return '';
+  const alwaysAllow = async (/** @type {string} */ id) => {
+    const request = agents.pending.get(id);
+    if (!request?.site || request.once) return '';
     await applySettings(request.signin
       ? { signInSites: [...store.settings.signInSites, request.site] }
       : { siteRules: { ...store.settings.siteRules, [request.site]: 'allow' } });
     agents.answer(request.id, true);
     return request.site;
-  });
+  };
+  handle('agents:always', (id) => alwaysAllow(str(id, 100)));
   handle('copy', (text) => clipboard.writeText(str(text, 10_000)));
 
   const pageContext = async () => asContext(await readPage(activeTab().wc));

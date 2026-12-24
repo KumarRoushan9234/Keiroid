@@ -248,7 +248,7 @@ function sitePermissions(s) {
     const host = new URL(origin).host;
     const change = (choice) => call('permission:set', origin, kind, choice).catch(fail);
     return h('div', { class: 'row site' }, h('div', { class: 'label selectable' }, host, h('div', { class: 'sub' }, KIND_NAMES[kind])),
-      h('div', { class: 'choice' }, ...[['allow', 'Allow'], ['block', 'Block']].map(([value, label]) => h('button', { class: kinds[kind] === value ? 'on' : '', onclick: () => change(value) }, label))),
+      h('div', { class: 'choice' }, ...[['allow', 'Allow'], ['ask', 'Ask'], ['block', 'Block']].map(([value, label]) => h('button', { class: kinds[kind] === value ? 'on' : '', onclick: () => change(value) }, label))),
       h('button', { class: 'icon', icon: 'x', title: `Forget ${host}`, 'aria-label': `Forget ${KIND_NAMES[kind].toLowerCase()} for ${host}`, onclick: () => change(null) }));
   }));
   return rows.length ? [group('Site permissions', ...rows)] : [];
@@ -271,20 +271,26 @@ function privacy(s) {
   ];
 }
 
+const loginName = (origin, sub) => h('span', { class: 'login' }, origin.replace(/^https?:\/\/(www\.)?/, ''), h('span', { class: 'sub' }, sub));
+/** Deletes on the second click. */
+const deleteButton = (run) => h('button', { class: 'icon', icon: 'trash', title: 'Delete', onclick: (e) => {
+  const b = e.currentTarget;
+  if (b.dataset.sure) return run();
+  b.dataset.sure = '1';
+  b.classList.add('danger');
+  b.title = 'Click again to delete';
+} });
+
 function passwords(s) {
   const list = h('div', {});
   const never = h('div', {});
   let filter = '';
   let all = [];
   const draw = () => list.replaceChildren(...all.filter((l) => `${l.origin} ${l.username}`.toLowerCase().includes(filter)).map((l) =>
-    row(h('span', { class: 'login' }, l.origin.replace(/^https?:\/\/(www\.)?/, ''), h('span', { class: 'sub' }, l.username || '(no username)')),
+    row(loginName(l.origin, l.username || '(no username)'),
       h('span', { class: 'actions' },
         h('button', { class: 'icon', icon: 'copy', title: 'Copy password', onclick: () => call('logins:copy', l.id).then(() => toast('Copied. Clears in 30 seconds'), fail) }),
-        h('button', { class: 'icon', icon: 'trash', title: 'Delete', onclick: (e) => {
-          const b = e.currentTarget;
-          if (!b.dataset.sure) { b.dataset.sure = '1'; b.classList.add('danger'); b.title = 'Click again to delete'; return; }
-          call('logins:remove', l.id).then(load, fail);
-        } })))));
+        deleteButton(() => call('logins:remove', l.id).then(load, fail))))));
   const load = () => call('logins:list').then((r) => {
     all = r.logins;
     draw();
@@ -385,6 +391,30 @@ function signIns(s) {
     h('div', { class: 'row add' }, input, button('Add', add)));
 }
 
+/** One yes for sign-ins, sign-ups and forms on every site, the details that go in them, and the accounts agents made. */
+function handsOff(s) {
+  const fields = h('div', { class: 'pad details' });
+  const made = h('div', {});
+  if (s.handsOff) {
+    call('details:get').then((list) => fields.replaceChildren(...list.map(({ key, label, value }) => {
+      const input = h('input', { class: 'text', value, maxlength: 200, autocomplete: 'off', spellcheck: false, 'data-detail': key, onchange: () => {
+        call('details:set', Object.fromEntries([...fields.querySelectorAll('input')].map((el) => [el.dataset.detail, el.value]))).catch(fail);
+      } });
+      return h('label', {}, h('span', { class: 'sub' }, label), input);
+    })), fail);
+  }
+  const load = () => call('accounts:made').then((list) => made.replaceChildren(...list.map((a) =>
+    row(loginName(a.origin, `${a.username} · ${a.agent} · ${new Date(a.at).toLocaleDateString()}`),
+      h('span', { class: 'actions' },
+        h('button', { class: 'icon', icon: 'external', title: 'Open', onclick: () => call('open-url', a.origin) }),
+        deleteButton(() => call('accounts:forget', a.id).then(load, fail)))))), fail);
+  load();
+  return [
+    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'), s.handsOff ? fields : null),
+    group('Accounts agents made', made),
+  ];
+}
+
 function agents(s) {
   const a = state.agents;
   const b = state.bridge;
@@ -398,7 +428,8 @@ function agents(s) {
         button(a.paused ? 'Resume' : 'Stop', () => call('agents:pause', !a.paused), a.paused ? 'primary' : 'danger')) : null,
       a.enabled && !a.connected.length && a.paused ? row('Paused', button('Resume', () => call('agents:pause', false), 'primary')) : null),
     a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), row(h('div', { class: 'label' }, 'Tools agents see', h('div', { class: 'sub' }, 'Fewer tools cost less on every call. Agents ask for the rest')), seg('agentTools', [['core', 'Everyday'], ['all', 'All']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
-      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
+      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads and paying ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
+    ...(a.enabled ? handsOff(s) : []),
     a.enabled ? sites(s) : null,
     a.enabled ? signIns(s) : null,
     a.enabled ? group('Connect apps', connectApps()) : null,

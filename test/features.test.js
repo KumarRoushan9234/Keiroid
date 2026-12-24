@@ -114,11 +114,11 @@ test('chromiumSwitches: memory saver and DevTools port', async () => {
   const { chromiumSwitches } = await import('../src/shared/switches.js');
   const on = Object.fromEntries(chromiumSwitches({ memorySaver: true, cdpPort: 0, agentsEnabled: true }));
   assert.equal(on['process-per-site'], '');
-  assert.deepEqual(on['disable-features'].split(','), ['CalculateNativeWinOcclusion', 'SpareRendererForSitePerProcess', 'AudioServiceOutOfProcess']);
+  assert.deepEqual(on['disable-features'].split(','), ['MediaFoundationD3D11VideoCapture', 'CalculateNativeWinOcclusion', 'SpareRendererForSitePerProcess', 'AudioServiceOutOfProcess']);
   assert.equal(on['remote-debugging-port'], undefined);
   const off = Object.fromEntries(chromiumSwitches({ memorySaver: false, cdpPort: 9333, agentsEnabled: true }));
   assert.equal(off['process-per-site'], undefined);
-  assert.equal(off['disable-features'], 'CalculateNativeWinOcclusion');
+  assert.equal(off['disable-features'], 'MediaFoundationD3D11VideoCapture,CalculateNativeWinOcclusion');
   assert.equal(off['remote-debugging-port'], '9333');
 });
 

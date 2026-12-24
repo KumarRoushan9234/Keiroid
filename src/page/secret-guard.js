@@ -111,6 +111,8 @@
 
   w.__keiroSecrets = {
     isSecret,
+    /** Every field on the page, for form-fill.js. */
+    inputs: () => roots().flatMap((root) => [...root.querySelectorAll('input, textarea, select')]),
     /** Whether this page has, or had since it loaded, a secret field. */
     has: () => had || fields().length > 0,
     /** What is in the secret fields now, and what was typed into ones that are gone. */

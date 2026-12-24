@@ -34,7 +34,7 @@ export function addNotice(list, input, id) {
   const body = String(input.body ?? '').trim().slice(0, 300);
   const title = String(input.title ?? '').trim().slice(0, 80);
   const key = String(input.key ?? `${kind}:${title}:${body}`).slice(0, 400);
-  const actions = (input.actions ?? []).map((a) => String(a).slice(0, 24)).slice(0, 2);
+  const actions = (input.actions ?? []).map((a) => String(a).slice(0, 24)).slice(0, 3);
   const ms = input.sticky ? 0 : NOTICE_MS[kind];
   const old = list.find((n) => n.key === key);
   const notice = { id, kind, title, body, key, actions, ms, count: old && old.body === body ? old.count + 1 : 1 };
@@ -56,6 +56,11 @@ export function wantsSystem(kind, setting, forced) {
   if (setting === 'off') return false;
   if (setting === 'all') return true;
   return forced || kind === 'attention' || kind === 'error';
+}
+
+/** Whether a yes-or-no question can be answered on its system notification, so the window can stay where it is. */
+export function answeredOutside(/** @type {{ system: boolean, setting: 'all' | 'important' | 'off' }} */ { system, setting }) {
+  return system && wantsSystem('attention', setting, false);
 }
 
 /** Whether to send a system notification now. Someone being waited for hears about it even with the window in front. */

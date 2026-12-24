@@ -1,6 +1,7 @@
 // Tabs: one WebContentsView each. User tabs use your profile; agent tabs use the separate agent profile.
 import { WebContentsView, clipboard, webContents } from 'electron';
 import { EventEmitter } from 'node:events';
+import { isGoogleAccounts } from '../shared/privacy.js';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
@@ -65,6 +66,18 @@ function processesOf(wc) {
   return main ? [main, ...wc.mainFrame.framesInSubtree.map((f) => f.osProcessId)] : [];
 }
 
+/** What a page was given and says it uses, from its start. @returns {{ given: import('../shared/permissions.js').Kind[], frames: import('../shared/permissions.js').Kind[], fresh: boolean, said: string[] }} */
+export const NO_USE = () => ({ given: [], frames: [], fresh: false, said: [] });
+
+/** @param {Tab} tab @param {string} url */
+function noteGoogleScope(tab, url) {
+  if (!isGoogleAccounts(url)) return;
+  const { pathname, searchParams } = new URL(url);
+  // Google's own button (gsi) only ever says who you are.
+  const scope = pathname.startsWith('/gsi/') ? 'openid email profile' : searchParams.get('scope');
+  if (scope !== null) tab.googleScope = scope;
+}
+
 export class Tab {
   /** @param {WebContentsView} view @param {Owner} owner @param {string} agent @param {boolean} [incognito] */
   constructor(view, owner, agent, incognito = false) {
@@ -85,6 +98,9 @@ export class Tab {
     this.scripted = false;
     /** Agent tool calls working in this tab right now. It isn't put to sleep under them. */
     this.busy = 0;
+    /** What an app last asked Google for in this tab (an OAuth scope list), and what the user said yes to. */
+    this.googleScope = '';
+    this.googleAllowed = '';
     /** The agent has been told about this popup. */
     this.announced = false;
     /** A user tab the user has shared with agents. */
@@ -108,6 +124,9 @@ export class Tab {
     this.popups = 0;
     /** Given the camera or microphone since the page opened. */
     this.capturing = false;
+    /** The camera, microphone or location it is using now (inUse() in shared/permissions.js). @type {import('../shared/permissions.js').Kind[]} */
+    this.using = [];
+    this.use = NO_USE();
     this.lastUsed = Date.now();
     /** When the agent that used this tab disconnected (0 while it's still connected). */
     this.agentDone = 0;
@@ -308,6 +327,9 @@ export class Tabs extends EventEmitter {
         this.emit('navigated', tab);
       }
     });
+    // An app's request to Google is only in the first address: the pages after it, where someone clicks Continue, don't say.
+    wc.on('did-start-navigation', (d) => { if (d.isMainFrame) noteGoogleScope(tab, d.url); });
+    wc.on('did-redirect-navigation', (d) => { if (d.isMainFrame) noteGoogleScope(tab, d.url); });
     const visited = () => {
       if (tab.emptied) return;
       this.dropBlank(tab);

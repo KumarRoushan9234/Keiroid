@@ -1,7 +1,7 @@
 // What a site may be allowed to use, and what was decided for each site. Pure: main/site-permissions.js asks and remembers.
 
 /** @typedef {'camera' | 'microphone' | 'location' | 'notifications'} Kind */
-/** @typedef {'allow' | 'block'} Choice */
+/** ask: every time, never remembered. @typedef {'allow' | 'ask' | 'block'} Choice */
 /** What was decided, by site (its origin). @typedef {Record<string, Partial<Record<Kind, Choice>>>} Rules */
 
 export const KINDS = /** @type {const} */ (['camera', 'microphone', 'location', 'notifications']);
@@ -32,8 +32,8 @@ export function kindsOf(permission, media = []) {
 }
 
 /**
- * allow, block, or ask. One blocked part blocks the whole request: a page can't be given half of what it asked for.
- * @param {Partial<Record<Kind, Choice>> | undefined} decided @param {Kind[]} kinds @returns {Choice | 'ask'}
+ * allow, block, or ask (also when nothing was decided). One blocked part blocks the whole request: a page can't be given half of what it asked for.
+ * @param {Partial<Record<Kind, Choice>> | undefined} decided @param {Kind[]} kinds @returns {Choice}
  */
 export function decide(decided, kinds) {
   if (kinds.some((k) => decided?.[k] === 'block')) return 'block';
@@ -60,10 +60,24 @@ export function cleanRules(input) {
   for (const [key, value] of Object.entries(input).slice(-MAX_SITES)) {
     const origin = siteOrigin(key);
     if (!origin || !value || typeof value !== 'object') continue;
-    const site = Object.fromEntries(KINDS.filter((k) => value[k] === 'allow' || value[k] === 'block').map((k) => [k, value[k]]));
+    const site = Object.fromEntries(KINDS.filter((k) => ['allow', 'ask', 'block'].includes(value[k])).map((k) => [k, value[k]]));
     if (Object.keys(site).length) rules[origin] = site;
   }
   return rules;
+}
+
+/**
+ * What a page is using, from what it was given and what it says. A camera or microphone is on from the moment it is given
+ * (`fresh`: the page hasn't said anything since) until the page has stopped it. Frames say nothing, so what a frame was given
+ * stays on until the page goes.
+ * @param {{ given: Kind[], frames: Kind[], fresh: boolean, said: string[], locationAllowed: boolean }} page @returns {Kind[]}
+ */
+export function inUse({ given, frames, fresh, said, locationAllowed }) {
+  return KINDS.filter((k) => {
+    if (k === 'notifications') return false;
+    if (frames.includes(k)) return true;
+    return k === 'location' ? locationAllowed && said.includes(k) : given.includes(k) && (fresh || said.includes(k));
+  });
 }
 
 const WANTS = /** @type {const} */ ({ camera: 'use your camera', microphone: 'use your microphone', location: 'know your location', notifications: 'send notifications' });

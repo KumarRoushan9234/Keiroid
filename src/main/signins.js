@@ -25,3 +25,18 @@ export async function copySignIn(site) {
   }
   return copied;
 }
+
+/** Whether the user is signed in to Google in Keiroid. */
+export async function googleSignedIn() {
+  return (await session.fromPartition('persist:main').cookies.get({ domain: 'google.com' })).some((c) => c.name === 'SID' || c.name === '__Secure-3PSID');
+}
+
+/** Sign agents out of a site: its cookies and stored data leave the agent profile. @param {string} origin */
+export async function clearSignIn(origin) {
+  const site = new URL(origin).hostname;
+  const agent = session.fromPartition('persist:agent');
+  for (const c of await agent.cookies.get({})) {
+    if (cookieBelongsTo(c.domain ?? '', site)) await agent.cookies.remove(`http${c.secure ? 's' : ''}://${(c.domain ?? '').replace(/^\./, '')}${c.path ?? '/'}`, c.name);
+  }
+  await agent.clearStorageData({ origin, storages: ['localstorage', 'indexdb', 'serviceworkers', 'cachestorage'] });
+}

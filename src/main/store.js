@@ -2,10 +2,14 @@
 import { safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cleanDetails } from '../shared/hands-off.js';
 import { DEFAULTS, SECRET_NAMES, cleanSettings } from '../shared/settings.js';
 
 /** @typedef {import('../shared/settings.js').Settings} Settings */
 /** @typedef {import('../shared/settings.js').SecretName} SecretName */
+
+/** The user's details are personal, so they are kept encrypted beside the secrets. */
+const DETAILS_KEY = 'details';
 
 /** @param {string} file */
 function readJson(file) {
@@ -74,6 +78,26 @@ export class Store {
   /** @param {string} name @param {string} value Empty clears it. */
   setSecret(name, value) {
     if (!SECRET_NAMES.includes(/** @type {SecretName} */ (name))) throw new Error('Unknown secret');
+    this.encrypt(name, value);
+  }
+
+  /** The user's name, address and so on, for hands-off forms. @returns {import('../shared/hands-off.js').Details} */
+  details() {
+    try {
+      return cleanDetails(JSON.parse(this.decrypted().get(DETAILS_KEY) ?? '{}'));
+    } catch {
+      return {};
+    }
+  }
+
+  /** @param {unknown} details */
+  setDetails(details) {
+    const clean = cleanDetails(details);
+    this.encrypt(DETAILS_KEY, Object.keys(clean).length ? JSON.stringify(clean) : '');
+  }
+
+  /** @param {string} name @param {string} value Empty clears it. */
+  encrypt(name, value) {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('This system has no secure storage for keys');
     const all = readJson(this.secretsFile);
     const clean = value.trim();

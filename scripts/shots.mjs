@@ -111,7 +111,11 @@ try {
       await invoke('panel', '');
       await wait(300);
       await ui.shot(`toolbar-${tag}-${w}`);
-      count++;
+      await ui.evaluate(`document.getElementById('uses-btn').click()`);
+      await wait(500);
+      await ui.shot(`site-permissions-${tag}-${w}`);
+      await ui.evaluate(`document.getElementById('uses').dispatchEvent(new MouseEvent('mouseleave'))`);
+      count += 2;
       for (const panel of PANELS) {
         await invoke('panel', panel);
         await wait(450);

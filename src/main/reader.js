@@ -24,7 +24,7 @@ function library() {
 /**
  * Call window.__keiro[method](...args) in the page. Arguments are JSON, never pasted as code.
  * @param {Electron.WebContents} wc
- * @param {'read' | 'target' | 'focus' | 'choose' | 'scroll' | 'activeIsProtected' | 'pick' | 'fileInput' | 'waitFor' | 'mark' | 'unmark' | 'quiet'} method
+ * @param {'read' | 'target' | 'focus' | 'choose' | 'scroll' | 'activeIsProtected' | 'pressSays' | 'pick' | 'fileInput' | 'waitFor' | 'mark' | 'unmark' | 'quiet'} method
  * @param {unknown[]} args
  * @returns {Promise<any>}
  */
