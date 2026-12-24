@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { escapeHtml } from '../src/main/pages.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
 
 const site = http.createServer((req, res) => {
@@ -14,7 +15,7 @@ const site = http.createServer((req, res) => {
   const name = req.url === '/' ? req.headers.host?.split('.')[0] : req.url?.slice(1);
   const extra = { '/heavy': '<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>"><div style="height:9000px"></div><script>window.kept = new Uint8Array(400e6).fill(7)</script>',
     '/guarded': '<script>addEventListener("beforeunload", (e) => e.preventDefault())</script>' }[req.url ?? ''] ?? '';
-  res.end(`<!doctype html><title>${name}</title>${extra}<h1>Page</h1><textarea></textarea><button onclick="setTimeout(() => alert('Still here?'), 50)">Ask</button>`);
+  res.end(`<!doctype html><title>${escapeHtml(name ?? '')}</title>${extra}<h1>Page</h1><textarea></textarea><button onclick="setTimeout(() => alert('Still here?'), 50)">Ask</button>`);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const { port } = /** @type {import('node:net').AddressInfo} */ (site.address());
@@ -59,7 +60,7 @@ try {
   const popup = await open('popup');
   await popup.send('Runtime.evaluate', { expression: `window.child = open('/child', '', 'width=300,height=300'); 0`, userGesture: true });
   popup.close();
-  const page = await app.connect((/** @type {{ url: string }} */ t) => t.url.startsWith('http://typed.example'));
+  const page = await app.connect((/** @type {{ url: string }} */ t) => t.url === `http://typed.example:${port}/`);
   await page.evaluate(`document.querySelector('textarea').value = 'half a letter'`);
   page.close();
   const tabs = async () => Object.fromEntries((await app.ui.evaluate('__state.tabs')).map((/** @type {any} */ t) => [t.title, t]));
@@ -113,7 +114,7 @@ try {
   await check('a tab that sleeps in a process that dies still comes back', async () => {
     const tab = (await tabs())['second-right'];
     assert.equal(tab.sleeping, true);
-    const neighbour = await app.connect((/** @type {{ url: string }} */ t) => t.url.startsWith('http://right.example'));
+    const neighbour = await app.connect((/** @type {{ url: string }} */ t) => t.url === `http://right.example:${port}/`);
     void neighbour.send('Page.crash').catch(() => {});
     await wait(800);
     await invoke('tab:activate', tab.id);

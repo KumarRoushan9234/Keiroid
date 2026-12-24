@@ -10,11 +10,13 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { PROGRAM, installBridge } from '../src/main/bridge.js';
+import { escapeHtml } from '../src/main/pages.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
 
 const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  setTimeout(() => res.end(`<title>Page ${req.url}</title><h1>नमस्ते ${req.url}</h1><button onclick="this.n=(this.n||0)+1;document.title='Count '+this.n">Count</button>`), req.url === '/slow' ? 1500 : 0);
+  const where = escapeHtml(req.url ?? '');
+  setTimeout(() => res.end(`<title>Page ${where}</title><h1>नमस्ते ${where}</h1><button onclick="this.n=(this.n||0)+1;document.title='Count '+this.n">Count</button>`), req.url === '/slow' ? 1500 : 0);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const url = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (site.address()).port}`;

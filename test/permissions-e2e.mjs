@@ -33,7 +33,13 @@ const saved = () => JSON.parse(fs.readFileSync(path.join(app.dir, 'data', 'setti
 /** @returns {Promise<string>} the question's text, or '' */
 const question = async () => (await wait(150), app.ui.evaluate(`document.getElementById('permission-bar').hidden ? '' : document.querySelector('#permission-bar .what').textContent`));
 const asked = async () => { for (let i = 0; i < 30; i++) { const q = await question(); if (q) return q; await wait(100); } return ''; };
-const click = async (/** @type {string} */ label) => { await wait(700); await app.ui.evaluate(`[...document.querySelectorAll('#permission-bar button')].find((b) => (b.textContent || b.title) === ${JSON.stringify(label)}).click()`); };
+const click = async (/** @type {string} */ label) => {
+  await wait(700);
+  /** @type {string[]} */
+  const labels = await app.ui.evaluate(`[...document.querySelectorAll('#permission-bar button')].map((b) => b.textContent || b.title)`);
+  assert.ok(labels.includes(label), `no ${label} button`);
+  await app.ui.evaluate(`document.querySelectorAll('#permission-bar button')[${labels.indexOf(label)}].click()`);
+};
 const go = async (/** @type {string} */ to) => {
   await invoke('nav:go', to);
   await wait(900);
