@@ -7,10 +7,11 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
+import { escapeHtml } from '../src/main/pages.js';
 
 const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<title>Page ${req.url}</title><h1>Sign in</h1><label>Name <input id="name"></label><button onclick="window.open('/popup')">Sign in with Popup</button><button onclick="window.close()">Finish</button>`);
+  res.end(`<title>Page ${escapeHtml(req.url ?? '')}</title><h1>Sign in</h1><label>Name <input id="name"></label><button onclick="window.open('/popup')">Sign in with Popup</button><button onclick="window.close()">Finish</button>`);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const base = `http://127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (site.address()).port}`;

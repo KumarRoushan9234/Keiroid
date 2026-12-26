@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
+import { escapeHtml } from '../src/main/pages.js';
 
 const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  const name = req.url?.slice(1) || 'home';
+  const name = escapeHtml(req.url?.slice(1) || 'home');
   res.end(`<title>${name}</title><body style="margin:0"><h1 style="margin:0;height:60px">${name}</h1><a id="go" href="/linked" style="display:block;width:300px;height:40px">Linked page</a>
     <a href="http://other.example:${port}/away" style="display:block;width:300px;height:40px">Away</a><button onclick="location.href='http://other.example:${port}/moved'" style="display:block;width:300px;height:40px">Move</button>
     <div id="ad" style="height:80px;background:#ddd">Buy things</div><button onclick="window.open('/popup', 'x', 'width=300,height=300')" style="display:block;width:300px;height:40px">Popup</button>`);

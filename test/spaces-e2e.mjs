@@ -7,10 +7,11 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
+import { escapeHtml } from '../src/main/pages.js';
 
 const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  const name = req.url?.slice(1) || 'home';
+  const name = escapeHtml(req.url?.slice(1) || 'home');
   res.end(`<title>${name}</title><h1>${name}</h1><p id="who">${/user=(\w+)/.exec(req.headers.cookie ?? '')?.[1] ?? 'nobody'}</p>`);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
