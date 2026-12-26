@@ -50,27 +50,27 @@
     "charts": "node scripts/readme-charts.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.11.0",
+    "@anthropic-ai/sdk": "1.23.0",
     "@ghostery/adblocker": "2.20.3",
     "@ghostery/adblocker-electron": "2.20.3",
-    "@mixmark-io/domino": "2.2.0",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@mixmark-io/domino": "2.3.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@mozilla/readability": "0.6.0",
     "electron-updater": "6.8.11",
-    "tldts-experimental": "7.6.4",
+    "tldts-experimental": "7.6.10",
     "turndown": "7.2.5",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@phosphor-icons/core": "^2.1.1",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/turndown": "5.0.6",
-    "electron": "45.4.1",
+    "electron": "45.8.2",
     "electron-builder": "26.18.1",
-    "geist": "^1.9.2",
+    "geist": "^1.10.0",
     "pe-library": "0.4.1",
     "resedit": "1.7.2",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "build": {
     "appId": "cloud.keirolabs.browser",
