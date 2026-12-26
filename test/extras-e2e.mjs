@@ -11,9 +11,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { PROGRAM, installBridge } from '../src/main/bridge.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
+import { escapeHtml } from '../src/main/pages.js';
 
 const site = http.createServer((req, res) => {
-  const name = req.url?.slice(1) || 'home';
+  const name = escapeHtml(req.url?.slice(1) || 'home');
   if (/\.(csv|exe)$/.test(name)) return res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"` }).end('a,b\n1,2\n');
   res.setHeader('Content-Type', 'text/html');
   res.end(`<title>${name}</title><h1>${name}</h1><a href="/report.csv">Report</a> <a href="/setup.exe">Setup</a> <input type="file" aria-label="Photo">`);

@@ -281,7 +281,7 @@
     for (let node = /** @type {Element | null} */ (el); node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
       let part = node.tagName.toLowerCase();
       const testid = node.getAttribute('data-testid');
-      if (testid) { parts.unshift(part + '[data-testid="' + testid.replace(/"/g, '\\"') + '"]'); break; }
+      if (testid) { parts.unshift(part + '[data-testid="' + CSS.escape(testid) + '"]'); break; }
       const own = node.tagName;
       const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === own) : [];
       if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';

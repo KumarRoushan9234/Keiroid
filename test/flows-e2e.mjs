@@ -9,13 +9,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
+import { escapeHtml } from '../src/main/pages.js';
 
 /** What the shop shows now: the tests change it between runs. */
-const shop = { price: 40, cart: 2, buy: true, extra: '' };
+const shop = { price: 40, cart: 2, buy: true, extra: '', swapped: false };
 const site = http.createServer((req, res) => {
   const at = new URL(req.url ?? '/', 'http://x');
   res.setHeader('Content-Type', 'text/html');
-  const q = at.searchParams.get('q');
+  const q = escapeHtml(at.searchParams.get('q') ?? '');
+  if (at.pathname === '/twins') {
+    const twins = ['one\\', 'two\\'].map((id) => `<p><button data-testid="${id}" onclick="document.body.append('Picked ${id.slice(0, 3)}')">Pick</button></p>`);
+    return res.end(`<!doctype html><title>Twins</title><h1>Twins</h1>${(shop.swapped ? twins.reverse() : twins).join('')}`);
+  }
   if (at.pathname === '/item') return res.end(`<!doctype html><title>Item</title><h1>Red shoes</h1><p>Price: ${shop.price} coins</p><button onclick="document.body.append('In the cart')">Add</button>`);
   res.end(`<!doctype html><title>Shop</title><h1>Shop</h1>${shop.extra}<form><input name="q" aria-label="Search the shop"></form><button>Cart (${shop.cart})</button>
     ${q ? `<ul><li>Blue ${q} <button onclick="document.title='wrong'">Open</button></li><li>Red ${q} ${shop.buy ? '<button onclick="window.open(\'/item\')">Open</button>' : ''}</li></ul>` : ''}`);
@@ -170,6 +175,19 @@ try {
     await invoke('flows:remove', flow.id);
     assert.deepEqual((await invoke('flows:list')).flows, []);
     assert.deepEqual(await invoke('flows:steps', runs[0].id), []);
+  });
+  await check('of two alike it presses the same one after they swap places, whatever their test names hold', async () => {
+    const tab = Number(/^Tab (\d+)/.exec((await call('open', { url: `http://shop.example:${port}/twins` })).text)?.[1]);
+    await act('click', tab, 'Pick', {}, 1);
+    await call('wait', { tab, text: 'Picked two' });
+    const steps = (await call('flow', { do: 'steps' })).text.split('\n');
+    const from = steps.findIndex((s) => s.includes('/twins')) + 1;
+    const saved = await call('flow', { do: 'save', name: 'Twins', keep: [from, from + 1, from + 2] });
+    assert.match(saved.text, /3 steps/, steps.join(' / '));
+    shop.swapped = true;
+    // Its last step waits for "Picked two", so pressing the other one stops it.
+    const r = await call('flow', { do: 'run', name: 'Twins' });
+    assert.ok(!r.error, r.text);
   });
 } finally {
   await client.close().catch(() => {});
