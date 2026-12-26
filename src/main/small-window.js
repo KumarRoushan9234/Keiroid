@@ -9,7 +9,8 @@ const BAR = 56;
 export class SmallWindow {
   /**
    * @param {import('./tabs.js').Tabs} tabs
-   * @param {{ page: string, preload: string, icon: string, theme: () => { scheme: string, vars: Record<string, string> }, request: (id: string) => object | undefined }} options
+   * @param {{ page: string, preload: string, icon: string, theme: () => { scheme: string, vars: Record<string, string> }, request: (id: string) => object | undefined, links?: boolean }} options
+   *   links: it shows a link from another app, instead of what an agent needs: closing it closes the page.
    */
   constructor(tabs, options) {
     this.tabs = tabs;
@@ -22,7 +23,7 @@ export class SmallWindow {
     this.id = '';
     /** The page on show, last, and the pages it was opened from (a sign-in popup goes on top), by id: a closed page has none any more. @type {Map<number, import('./tabs.js').Tab>} */
     this.pages = new Map();
-    tabs.on('popup', (/** @type {import('./tabs.js').Tab} */ tab) => { if (this.win) this.put(tab); });
+    tabs.on('popup', (/** @type {import('./tabs.js').Tab} */ tab) => { if (this.win && tab.opener !== null && this.pages.has(tab.opener)) this.put(tab); });
     tabs.on('removed', (/** @type {number} */ id) => this.gone(id));
     // Its tab was opened in the browser itself: that is where it is now.
     tabs.on('activated', (/** @type {import('./tabs.js').Tab} */ tab) => { if (this.pages.has(tab.id)) this.close(this.id); });
@@ -39,7 +40,8 @@ export class SmallWindow {
     if (this.win) this.close(this.id);
     this.id = id;
     const area = screen.getPrimaryDisplay().workArea;
-    const { theme, icon, page, preload } = this.options;
+    const { options } = this;
+    const { theme, icon, page, preload } = options;
     const win = new BaseWindow({
       width: Math.min(SIZE.width, area.width), height: Math.min(SIZE.height, area.height), minWidth: MIN.width, minHeight: MIN.height, center: true,
       title: 'Keiroid', icon, show: false, autoHideMenuBar: true, backgroundColor: theme().vars.bg,
@@ -55,8 +57,9 @@ export class SmallWindow {
     win.contentView.addChildView(bar);
     win.on('resize', () => this.layout());
     // Closed by hand: the request stays open, in the browser.
-    win.on('close', () => this.release());
+    win.on('close', () => (options.links ? this.end() : this.release()));
     this.put(tab);
+    if (options.links) return void win.show();
     win.showInactive();
     win.flashFrame(true);
     win.once('focus', () => win.flashFrame(false));
@@ -73,6 +76,7 @@ export class SmallWindow {
   /** @param {import('./tabs.js').Tab} tab */
   put(tab) {
     if (!this.win) return;
+    if (this.options.links) tab.aside = 'little';
     this.pages.delete(tab.id);
     this.pages.set(tab.id, tab);
     tab.apart = this.win;
@@ -113,10 +117,18 @@ export class SmallWindow {
     this.pages = new Map();
     for (const tab of pages.values()) {
       tab.apart = null;
+      tab.aside = '';
       if (win && !win.isDestroyed()) win.contentView.removeChildView(tab.view);
       this.tabs.takeBack(tab);
     }
     if (bar && !bar.webContents.isDestroyed()) bar.webContents.close();
+  }
+
+  /** Closed by hand with a link in it: its pages close too. */
+  end() {
+    const tabs = [...this.pages.values()];
+    this.release();
+    for (const tab of tabs) this.tabs.close(tab.id);
   }
 
   /** The request is answered. @param {string} id */

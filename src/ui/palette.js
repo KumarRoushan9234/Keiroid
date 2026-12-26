@@ -32,6 +32,9 @@ const COMMANDS = [
   ['settings', 'Settings', '', 'settings'],
   ['devtools', 'Developer tools', 'F12', 'code'],
   ['split-view', 'Split view', '', 'split'],
+  ['new-space', 'New space', '', 'layout'],
+  ['next-space', 'Next space', '', 'layout'],
+  ['previous-space', 'Previous space', '', 'layout'],
   ['tab-layout', 'Vertical tabs or tabs on top', '', 'layout'],
   ['sidebar', 'Fold the tab sidebar', 'Ctrl+Shift+B', 'layout'],
 ];

@@ -250,7 +250,7 @@ function render() {
     applyTheme(state.theme);
   }
   renderLayout();
-  if (changedFor('tabs', [state.tabs, state.groups, state.activeId, state.settings.tabLayout, state.settings.sidebarCollapsed, state.agents.pending])) renderTabs();
+  if (changedFor('tabs', [state.tabs, state.groups, state.space, state.settings.spaces, state.activeId, state.settings.tabLayout, state.settings.sidebarCollapsed, state.agents.pending])) renderTabs();
   renderDividers();
   if (changedFor('nav', base)) {
     renderNav();
@@ -265,6 +265,10 @@ function render() {
 // ---------- tab layout ----------
 // Vertical tabs: the tab list moves into #sidebar and the toolbar moves up into the title bar row, so the page keeps
 // the height. Folded, the sidebar is icons only (the strip's own narrow-tab rule does that).
+$('peek-keep').innerHTML = svg('external');
+$('peek-keep').onclick = () => call('peek:keep');
+$('peek-close').innerHTML = svg('x');
+$('peek-close').onclick = () => call('command', 'close-tab');
 $('side-fold').innerHTML = svg('layout');
 $('side-fold').onclick = () => call('command', 'sidebar');
 function renderLayout() {
@@ -280,10 +284,11 @@ function renderLayout() {
   const nav = document.querySelector('header nav');
   $('sidebar').hidden = !side;
   if (side) {
+    $('side-top').prepend($('space'));
     $('sidebar').append($('tabs'), $('new-tab'));
     $('strip').append(nav);
   } else {
-    $('strip').prepend($('tabs'), $('new-tab'));
+    $('strip').prepend($('space'), $('tabs'), $('new-tab'));
     $('strip').after(nav);
   }
 }
@@ -475,8 +480,12 @@ for (const zone of [$('strip'), $('sidebar')]) {
   });
 }
 
+/** The tab in the strip that is on show: under a preview, the tab it covers. */
+const shownId = () => activeTab()?.peekOf || state.activeId;
+
 function renderTabs() {
-  const user = state.tabs.filter((t) => t.owner === 'user');
+  renderSpace();
+  const user = state.tabs.filter((t) => t.owner === 'user' && t.space === state.space && !t.aside);
   const active = activeTab();
   if (active?.owner === 'user') lastUserTab = active.id;
   const ordered = stripOrder(user);
@@ -497,7 +506,7 @@ function renderTabs() {
     if (g && g.id !== lastGroup) items.push(groupChip(g, ordered.filter((x) => x.group === g.id)));
     lastGroup = g ? g.id : null;
     // A collapsed group hides its tabs, except the one you're on.
-    if (g?.collapsed && t.id !== state.activeId) continue;
+    if (g?.collapsed && t.id !== shownId()) continue;
     items.push(tabEl(t, fresh, g));
   }
   $('tabs').replaceChildren(...items, ...(viewing ? [viewing] : []));
@@ -515,6 +524,36 @@ $('tabs').addEventListener('keydown', (e) => {
   const next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length;
   list[next].focus();
 });
+
+// ---------- spaces ----------
+/** The space being named, once it is on show. */
+let namingSpace = '';
+/** The space on show, with its menu behind it. With only one space there is nothing to show. */
+function renderSpace() {
+  const { spaces } = state.settings;
+  const space = spaces.find((s) => s.id === state.space) ?? spaces[0];
+  const naming = namingSpace === space.id;
+  $('space').hidden = spaces.length < 2 && !naming;
+  $('space').style.setProperty('--group', `var(--${space.color})`);
+  if (naming) {
+    if ($('space').querySelector('input')) return;
+    const done = (save, value) => {
+      if (namingSpace !== space.id) return;
+      namingSpace = '';
+      if (save && value.trim() && value !== space.name) call('space:change', space.id, { name: value });
+      renderSpace();
+    };
+    const input = h('input', { value: space.name, maxlength: 40, 'aria-label': 'Space name', spellcheck: 'false',
+      onkeydown: (e) => { if (e.key === 'Enter') done(true, e.target.value); if (e.key === 'Escape') done(false); }, onblur: (e) => done(true, e.target.value) });
+    $('space').replaceChildren(input);
+    input.focus();
+    input.select();
+    return;
+  }
+  $('space').replaceChildren(h('button', { title: `${space.name} (space)`, 'aria-haspopup': 'menu', 'aria-label': `Space: ${space.name}`,
+    onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); call('space:menu', { x: r.left, y: r.bottom + 6 }); } }, h('span', { class: 'name' }, space.name)));
+}
+window.keiroid.on('space-rename', (id) => { namingSpace = id; if (state) renderSpace(); });
 
 // ---------- tab groups ----------
 let renamingGroup = null;
@@ -553,12 +592,12 @@ window.keiroid.on('group-rename', (id) => {
 
 function tabEl(t, fresh, g) {
   const el = h('div', {
-        class: `tab${fresh(t) ? ' new' : ''}${t.id === state.activeId ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${t.pinned ? ' pinned' : ''}${t.private ? ' private' : ''}${g ? ' grouped' : ''}${t.split ? ' split' : ''}${state.agents.pending.some((p) => p.kind === 'handoff' && p.tabId === t.id) ? ' waiting' : ''}`,
+        class: `tab${fresh(t) ? ' new' : ''}${t.id === shownId() ? ' active' : ''}${t.sleeping ? ' sleeping' : ''}${t.pinned ? ' pinned' : ''}${t.private ? ' private' : ''}${g ? ' grouped' : ''}${t.split ? ' split' : ''}${state.agents.pending.some((p) => p.kind === 'handoff' && p.tabId === t.id) ? ' waiting' : ''}`,
         style: g ? `--group: var(--${g.color})` : undefined,
         title: t.private ? `${t.title} (private)` : t.title,
         role: 'tab',
-        'aria-selected': String(t.id === state.activeId),
-        tabIndex: t.id === state.activeId ? 0 : -1,
+        'aria-selected': String(t.id === shownId()),
+        tabIndex: t.id === shownId() ? 0 : -1,
         onmousedown: (e) => { if (e.button === 0) call('tab:activate', t.id); },
         onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); call('tab:activate', t.id); } },
         onauxclick: (e) => { if (e.button === 1) call('tab:close', t.id); },
@@ -582,6 +621,7 @@ let addressTab = null;
 
 function renderNav() {
   const tab = activeTab();
+  for (const id of ['peek-keep', 'peek-close']) $(id).hidden = tab?.aside !== 'peek';
   $('back').disabled = !tab?.canGoBack;
   $('forward').disabled = !tab?.canGoForward;
   $('reload').innerHTML = svg(tab?.loading ? 'stop' : 'reload');

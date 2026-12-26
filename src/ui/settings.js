@@ -4,8 +4,10 @@ import { BACKGROUNDS, CANVAS, PALETTES, canvasQuery, customGradient } from '../s
 import { EFFECTS, fromQuery, start as startBackground } from '../page/bg/engine.js';
 import { copyBlock, switchButton } from './controls.js';
 import { $, call, cleanError, h } from './dom.js';
+import { boostsSection } from './settings-boosts.js';
 import { flowsSection } from './settings-flows.js';
 import { homeSection } from './settings-home.js';
+import { spacesSection } from './settings-spaces.js';
 import { KINDS, KIND_NAMES } from '../shared/permissions.js';
 import { KEIRO_IDS, POPULAR_IDS, allEngines, engineById, findEngines, usableEngines } from '../shared/engines.js';
 
@@ -21,6 +23,8 @@ const SECTIONS = [
   ['general', 'General', 'sliders'],
   ['appearance', 'Appearance', 'palette'],
   ['home', 'Home', 'layout'],
+  ['spaces', 'Spaces', 'split'],
+  ['boosts', 'Boosts', 'eye'],
   ['search', 'Search', 'search'],
   ['privacy', 'Privacy', 'shield'],
   ['passwords', 'Passwords', 'key'],
@@ -560,8 +564,10 @@ function about() {
   ];
 }
 
+const spaces = () => spacesSection({ state, group, row, button, select, set, deleteButton, switchButton, toast, fail });
+const boosts = () => boostsSection({ state, group, row, button, set, deleteButton, switchButton, toast });
 const flows = () => flowsSection({ state, group, row, button, badge, deleteButton, toast, fail });
-const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, flows, ai, data, advanced, about };
+const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, flows, ai, data, advanced, about, spaces, boosts };
 
 // ---------- motion ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');

@@ -5,12 +5,13 @@ import { isGoogleAccounts } from '../shared/privacy.js';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
-import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
+import { PEEK_RADIUS, peekRect, splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
 import { OVER_IDLE_MS, idleEnough, idleFor, letGo, stoppable } from '../shared/sleep.js';
 import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
 import * as cdp from './cdp.js';
 import { runInPage, watchDocument } from './in-page.js';
 import { GUARD_WORLD } from './secrets.js';
+import { MAIN_SPACE } from '../shared/spaces.js';
 
 /** @typedef {import('../shared/menu.js').MenuItem} MenuItem */
 
@@ -88,6 +89,8 @@ export class Tab {
     this.pinned = false;
     /** The Settings page (keiroid://settings): a local page with the UI bridge, in its own in-memory session. */
     this.internal = false;
+    /** The space it is in (shared/spaces.js); user tabs only. */
+    this.space = '';
     /** Which agent opened this tab (agent tabs only). */
     this.agent = agent;
     /** The MCP connection that owns this agent tab: another agent can't list or use it. */
@@ -122,6 +125,9 @@ export class Tab {
     this.emptying = null;
     /** Where the empty page is in the tab's history, until it is taken out again; -1 for none. */
     this.blankAt = -1;
+    /** Shown over or beside your tabs, and not one of them yet: a preview of a link over the tab `peekOf`, or a page in the small window. @type {'' | 'peek' | 'little'} */
+    this.aside = '';
+    this.peekOf = 0;
     /** In the small window instead of this one (small-window.js). @type {Electron.BaseWindow | null} */
     this.apart = null;
     /** Popup windows this page has open. */
@@ -173,10 +179,18 @@ export class Tabs extends EventEmitter {
     /** Tab groups by id. @type {Map<string, import('../shared/groups.js').Group>} */
     this.groups = new Map();
     this.nextGroup = 1;
+    /** The space on show. */
+    this.space = MAIN_SPACE;
+    /** Every space, and the profile a space's pages use: main sets both. @type {() => import('../shared/spaces.js').Space[]} */
+    this.spaces = () => [];
+    /** @type {(space: string) => Electron.Session} */
+    this.sessionFor = () => sessions.user;
     /** @type {number | null} */
     this.activeId = null;
     /** When a tab was last switched to. */
     this.switchedAt = 0;
+    /** A preview to close now that another tab is on show. */
+    this.dropped = 0;
     /** Where web content goes, measured by the UI. */
     this.bounds = { x: 0, y: 80, width: 800, height: 600 };
     /** @type {NodeJS.Timeout | undefined} */
@@ -227,15 +241,16 @@ export class Tabs extends EventEmitter {
 
   /**
    * @param {string} url
-   * @param {{ owner?: Owner, agent?: string, agentId?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string, adopt?: Electron.WebContents }} [options]  adopt: a page Chromium already made for a popup, which keeps its link to the page that opened it. internal: open the Settings page at this #section. agentId: the MCP connection that owns an agent tab.
+   * @param {{ owner?: Owner, agent?: string, agentId?: string, activate?: boolean, restore?: import('./session.js').TabState, incognito?: boolean, internal?: string, adopt?: Electron.WebContents, space?: string }} [options]  adopt: a page Chromium already made for a popup, which keeps its link to the page that opened it. internal: open the Settings page at this #section. agentId: the MCP connection that owns an agent tab.
    */
-  create(url = NEW_TAB, { owner = 'user', agent = '', agentId = '', activate = true, restore, incognito = false, internal, adopt } = {}) {
+  create(url = NEW_TAB, { owner = 'user', agent = '', agentId = '', activate = true, restore, incognito = false, internal, adopt, space } = {}) {
     const isPrivate = owner === 'user' && incognito;
+    const place = [restore?.space, space, this.space].find((id) => id && this.spaces().some((s) => s.id === id)) ?? MAIN_SPACE;
     if (internal !== undefined && !this.internalPage) throw new Error('No settings page');
     const view = adopt ? new WebContentsView({ webContents: adopt }) : new WebContentsView({
       webPreferences: internal !== undefined ? { partition: 'keiro-internal', preload: this.internalPage?.preload, sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false } : {
         // No "persist:" prefix: the private profile lives in memory only.
-        partition: owner === 'agent' ? 'persist:agent' : isPrivate ? 'keiro-private' : 'persist:main',
+        session: owner === 'agent' ? this.sessions.agent : isPrivate ? this.sessions.private : this.sessionFor(place),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -249,6 +264,7 @@ export class Tabs extends EventEmitter {
     });
     const tab = new Tab(view, owner, agent, isPrivate);
     tab.agentId = agentId;
+    if (owner === 'user') tab.space = place;
     tab.internal = internal !== undefined;
     this.all.set(tab.id, tab);
     // Agent tabs stay "visible" underneath the active tab: hidden pages get no input and no paint, so agents
@@ -261,6 +277,7 @@ export class Tabs extends EventEmitter {
       // Restored tabs wait asleep until shown, so a restart with many tabs doesn't load them all at once.
       tab.restore = restore;
       tab.pinned = restore.pinned === true;
+      if (restore.usedAt) tab.lastUsed = Math.min(restore.usedAt, Date.now());
       if (owner === 'user' && !tab.pinned && restore.group && this.groups.has(restore.group)) tab.group = restore.group;
       tab.sleeping = true;
     } else if (tab.internal && this.internalPage) {
@@ -302,6 +319,7 @@ export class Tabs extends EventEmitter {
     });
     // In split view, clicking or focusing a page makes it the active tab (the address bar follows).
     const takeFocus = () => {
+      if (this.active?.aside === 'peek' && this.active.peekOf === tab.id) return this.activate(tab.id);
       if (this.splitShown() && this.inSplit(tab) && this.activeId !== tab.id) {
         this.activeId = tab.id;
         tab.lastUsed = Date.now();
@@ -340,7 +358,7 @@ export class Tabs extends EventEmitter {
       this.emit('visited', tab);
       changed();
     };
-    wc.on('did-navigate', () => { tab.scripted = false; });
+    wc.on('did-navigate', () => { tab.scripted = false; if (!tab.emptied) this.emit('document', tab); });
     wc.on('did-navigate', visited);
     wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => (isMainFrame ? visited() : changed()));
     wc.on('console-message', (event) => {
@@ -353,8 +371,16 @@ export class Tabs extends EventEmitter {
       pushCapped(tab.console, { level: 'error', text: `The page crashed (${details.reason})`, source: '', at: Date.now() });
       changed();
     });
-    wc.setWindowOpenHandler(({ url, disposition }) => {
+    wc.on('input-event', (_e, input) => {
+      if (tab.aside === 'peek' && /keydown/i.test(input.type) && /** @type {any} */ (input).key === 'Escape' && tab.id !== this.fullscreenId) setImmediate(() => this.close(tab.id));
+    });
+    wc.setWindowOpenHandler(({ url, disposition, features }) => {
       const web = /^https?:/.test(url);
+      // Shift+click on a link: only a script asks for a window with a size or a name of its own.
+      if (web && tab.owner === 'user' && disposition === 'new-window' && !features && !tab.apart) {
+        this.peek(tab, url);
+        return { action: 'deny' };
+      }
       // Real popups (window.open with a size) from the user's tabs open as popups. While an agent drives this tab (full
       // control) a popup becomes a tab instead, which the agent can reach.
       if (web && tab.owner === 'user' && disposition === 'new-window' && !tab.scripted && !this.popupAsTab(tab)) {
@@ -454,6 +480,7 @@ export class Tabs extends EventEmitter {
     const user = tab.owner === 'user';
     if (params.linkURL) {
       items.push(
+        ...(user && web(params.linkURL) && !tab.apart ? [{ label: 'Preview link', icon: 'eye', accelerator: 'Shift+Click', click: () => this.peek(tab, params.linkURL) }] : []),
         { label: 'Open link in new tab', icon: 'plus', click: () => this.create(params.linkURL, { ...this.lineage(tab), activate: false }) },
         ...(user && !tab.private ? [{ label: 'Open link in private tab', icon: 'mask', click: () => this.create(params.linkURL, { incognito: true }) }] : []),
         { label: 'Copy link', icon: 'copy', click: () => clipboard.writeText(params.linkURL) },
@@ -548,14 +575,42 @@ export class Tabs extends EventEmitter {
     const next = this.all.get(id);
     if (!next) return;
     const previous = this.active;
+    if (previous && previous !== next && previous.aside === 'peek' && next.peekOf !== previous.id) this.dropped = previous.id;
     if (previous && previous !== next && this.fullscreenId === previous.id) void previous.wc.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
     if (next.apart) this.emit('activated', next);
+    if (next.owner === 'user') this.space = next.space;
     this.activeId = id;
     next.lastUsed = Date.now();
     this.switchedAt = next.lastUsed;
     if (next.sleeping) void this.wake(next);
     this.layout();
     this.changed();
+    // A preview is over once you look at something else.
+    const { dropped } = this;
+    this.dropped = 0;
+    if (dropped) this.close(dropped);
+  }
+
+  /** Look at a link without leaving the page: a tab shown over it, until Esc, a click beside it, or another tab. @param {Tab} tab @param {string} url */
+  peek(tab, url) {
+    const over = tab.aside === 'peek' ? this.all.get(tab.peekOf) ?? tab : tab;
+    const child = this.create(url, { ...this.lineage(tab), activate: false });
+    child.aside = 'peek';
+    child.peekOf = over.id;
+    child.view.setBorderRadius(PEEK_RADIUS);
+    this.activate(child.id);
+    return child;
+  }
+
+  /** A preview, or the page in the small window, becomes a tab like the others. @param {Tab} tab */
+  keep(tab) {
+    if (!tab.aside) return;
+    const over = this.all.get(tab.peekOf);
+    tab.aside = '';
+    tab.peekOf = 0;
+    tab.view.setBorderRadius(0);
+    if (over && !over.pinned) this.moveAfter(tab, over);
+    this.activate(tab.id);
   }
 
   /** A tab comes back from the small window. @param {Tab} tab */
@@ -645,10 +700,10 @@ export class Tabs extends EventEmitter {
   }
 
   /** @param {number} id */
-  close(id) {
+  close(id, keep = true) {
     const tab = this.all.get(id);
     if (!tab) return;
-    if (tab.owner === 'user' && !tab.private && tab.wc && !tab.wc.isDestroyed()) this.emit('closed', this.historyOf(tab));
+    if (keep && tab.owner === 'user' && !tab.private && !tab.internal && tab.wc && !tab.wc.isDestroyed()) this.emit('closed', this.historyOf(tab));
     if (this.fullscreenId === id) this.setFullscreen(tab, false);
     const order = [...this.all.keys()];
     const index = order.indexOf(id);
@@ -668,8 +723,8 @@ export class Tabs extends EventEmitter {
     }
     if (this.activeId === id) {
       this.activeId = null;
-      const userTabs = [...this.all.values()].filter((t) => t.owner === 'user');
-      const neighbour = order.slice(0, index).reverse().find((k) => this.all.get(k)?.owner === 'user') ?? userTabs[0]?.id;
+      const mine = (/** @type {number} */ k) => this.all.get(k)?.owner === 'user' && this.all.get(k)?.space === this.space && !this.all.get(k)?.aside;
+      const neighbour = this.all.has(tab.peekOf) ? tab.peekOf : order.slice(0, index).reverse().find(mine) ?? order.find(mine);
       if (neighbour !== undefined) this.activate(neighbour);
       else this.create();
     }
@@ -735,7 +790,7 @@ export class Tabs extends EventEmitter {
 
   /** The tab you are looking at, or the other half of a split view. @param {Tab} tab */
   onScreen(tab) {
-    return Boolean(tab.apart) || tab.id === this.activeId || (this.splitShown() && this.inSplit(tab));
+    return Boolean(tab.apart) || tab.id === this.activeId || this.active?.peekOf === tab.id || (this.splitShown() && this.inSplit(tab));
   }
 
   /** A sign-in this page opened must be able to report back to it. @param {Tab} tab */
@@ -917,7 +972,7 @@ export class Tabs extends EventEmitter {
 
   /** What a tab opened from another one inherits: whose it is, and which agent connection may use it. @param {Tab} tab */
   lineage(tab) {
-    return { owner: tab.owner, agent: tab.agent, agentId: tab.agentId, incognito: tab.private };
+    return { owner: tab.owner, agent: tab.agent, agentId: tab.agentId, incognito: tab.private, space: tab.space };
   }
 
   /** @param {Tab} tab */
@@ -927,7 +982,7 @@ export class Tabs extends EventEmitter {
 
   /** A tab's history to save: what it would restore, or its back/forward list. @param {Tab} tab @returns {import('./session.js').TabState} */
   historyOf(tab) {
-    const group = tab.group ? { group: tab.group } : {};
+    const group = { ...(tab.group ? { group: tab.group } : {}), ...(tab.space ? { space: tab.space } : {}), usedAt: tab.lastUsed };
     if (tab.restore) return { ...tab.restore, pinned: tab.pinned, ...group };
     const history = tab.wc.navigationHistory;
     const entries = history.getAllEntries().map((e) => ({ url: e.url, title: e.title }));
@@ -939,12 +994,14 @@ export class Tabs extends EventEmitter {
 
   /** User tabs in strip order with their history, and which one is active, for the session file. */
   sessionState() {
-    const user = this.ordered().filter((t) => !t.private && !t.internal);
+    const ids = new Set([MAIN_SPACE, ...this.spaces().map((s) => s.id)]);
+    const user = [...ids].flatMap((id) => this.ordered(id)).filter((t) => !t.private && !t.internal);
     const used = new Set(user.map((t) => t.group));
     return {
       tabs: user.map((t) => this.historyOf(t)),
       active: Math.max(0, user.findIndex((t) => t.id === this.activeId)),
       groups: [...this.groups.values()].filter((g) => used.has(g.id)),
+      space: this.space,
     };
   }
 
@@ -963,6 +1020,7 @@ export class Tabs extends EventEmitter {
   /** Where a tab's page goes: the whole window in fullscreen, its half in split view, else the content area. @param {Tab} tab */
   boundsOf(tab) {
     if (tab.id === this.fullscreenId) return this.fullBounds();
+    if (tab.aside === 'peek') return peekRect(this.bounds);
     if (!this.split || !this.splitShown() || !this.inSplit(tab)) return this.bounds;
     const [left, right] = splitRects(this.bounds, this.split.ratio, SPLIT_GAP);
     return tab.id === this.split.left ? left : right;
@@ -1086,7 +1144,7 @@ export class Tabs extends EventEmitter {
         tab.view.setBounds(view);
         if (size && Math.abs(scale - tab.screenScale) > 0.001) void this.applyScreen(tab);
       } else tab.view.setBounds(page);
-      const onScreen = tab === active || (shown && this.inSplit(tab));
+      const onScreen = tab === active || active?.peekOf === tab.id || (shown && this.inSplit(tab));
       const vis = onScreen || (tab.owner === 'agent' && !tab.sleeping && Date.now() - tab.lastUsed < this.paintKeepMs());
       tab.view.setVisible(vis);
       if (tab.devtools) {
@@ -1104,6 +1162,8 @@ export class Tabs extends EventEmitter {
         if (partner.devtools) this.win.contentView.addChildView(partner.devtools);
       }
     }
+    const under = active?.peekOf ? this.all.get(active.peekOf) : undefined;
+    if (under) this.win.contentView.addChildView(under.view);
     if (active && !active.apart) {
       this.win.contentView.addChildView(active.view);
       if (active.devtools) this.win.contentView.addChildView(active.devtools);
@@ -1149,9 +1209,43 @@ export class Tabs extends EventEmitter {
 
   // ---------- tab groups ----------
 
-  /** User tabs in strip order: pinned first, each group's tabs together. */
-  ordered() {
-    return stripOrder([...this.all.values()].filter((t) => t.owner === 'user'));
+  /** A space's tabs in strip order: pinned first, each group's tabs together. */
+  ordered(space = this.space) {
+    return stripOrder([...this.all.values()].filter((t) => t.owner === 'user' && t.space === space && !t.aside));
+  }
+
+  /** Show a space: the tab last used in it, or a new one. @param {string} id */
+  showSpace(id) {
+    if (!this.spaces().some((s) => s.id === id)) return;
+    const last = this.ordered(id).sort((a, b) => b.lastUsed - a.lastUsed)[0];
+    this.space = id;
+    if (last) this.activate(last.id);
+    else this.create();
+  }
+
+  /** Move a tab to another space, and go with it when it is the one on show. Between different sign-ins the page opens again. @param {Tab} tab @param {string} id */
+  moveToSpace(tab, id) {
+    if (tab.owner !== 'user' || tab.internal || tab.private || tab.space === id || !this.spaces().some((s) => s.id === id)) return;
+    const active = tab.id === this.activeId;
+    if (this.sessionFor(id) !== tab.wc.session) {
+      const { group: _group, ...history } = this.historyOf(tab);
+      this.create(undefined, { restore: { ...history, space: id }, activate: active });
+      this.close(tab.id, false);
+      return;
+    }
+    if (this.split && this.inSplit(tab)) this.split = null;
+    tab.space = id;
+    tab.group = null;
+    this.dropEmptyGroups();
+    if (active) this.space = id;
+    this.layout();
+    this.changed();
+  }
+
+  /** @param {Tab} tab  For archiveDue() in shared/spaces.js. */
+  archiveFacts(tab) {
+    const live = !tab.sleeping && (tab.wc.isCurrentlyAudible() || tab.wc.isLoading() || tab.capturing || Boolean(tab.devtools) || this.notifies(tab));
+    return { mine: tab.owner === 'user', onScreen: this.onScreen(tab), pinned: tab.pinned, private: tab.private, internal: tab.internal, shared: tab.shared, busy: tab.busy > 0 || live || this.waitedOn(tab), lastUsed: tab.lastUsed };
   }
 
   /** Move a tab to just after another in strip order. @param {Tab} tab @param {Tab} after */
@@ -1288,6 +1382,9 @@ export class Tabs extends EventEmitter {
         private: t.private,
         pinned: t.pinned,
         group: t.group,
+        space: t.space,
+        aside: t.aside,
+        peekOf: t.peekOf,
         split: this.inSplit(t),
         audible: t.wc.isCurrentlyAudible(),
         muted: t.wc.isAudioMuted(),

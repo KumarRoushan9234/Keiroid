@@ -320,6 +320,11 @@
       const same = shown().filter((c) => roleOf(c) === role && nameOf(c) === name);
       return { role, name, nth: Math.max(0, same.indexOf(el)), of: same.length, css: selectorFor(el), ...(same.length > 1 ? { row: rowOf(el) } : {}) };
     },
+    /** The part of the page at a point, for hiding it; '' for the page itself. */
+    partAt(x, y) {
+      const el = document.elementFromPoint(x, y);
+      return !el || el === document.body || el === document.documentElement ? '' : selectorFor(el);
+    },
     /** The control a spot means, as a ref; '' while it isn't there, or when nothing tells which of several it is. */
     seek(spot) {
       const all = shown().filter((el) => roleOf(el) === spot.role);

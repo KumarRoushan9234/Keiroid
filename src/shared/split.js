@@ -1,5 +1,15 @@
 // Split view geometry. Pure, for main and tests.
 
+/** Corners of a preview shown over a page. */
+export const PEEK_RADIUS = 10;
+
+/** Where a preview goes over the page area, with the page still in sight around it. @param {{ x: number, y: number, width: number, height: number }} bounds */
+export function peekRect(bounds) {
+  const side = Math.round(Math.min(Math.max(bounds.width * 0.06, 12), 96));
+  const top = Math.round(Math.min(Math.max(bounds.height * 0.04, 12), 32));
+  return { x: bounds.x + side, y: bounds.y + top, width: Math.max(1, bounds.width - 2 * side), height: Math.max(1, bounds.height - 2 * top) };
+}
+
 /**
  * The left and right page rectangles inside the content area, with a gap between them for the divider.
  * The ratio is the left page's share, kept between 0.2 and 0.8.

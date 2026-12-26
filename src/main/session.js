@@ -4,15 +4,15 @@ import fs from 'node:fs';
 import { renamedUrl } from '../shared/address.js';
 import { GROUP_ID, MAX_GROUPS, cleanGroup } from '../shared/groups.js';
 
-export const MAX_TABS = 100;
+export const MAX_TABS = 300;
 export const MAX_ENTRIES = 25;
-export const MAX_CLOSED = 25;
+export const MAX_CLOSED = 100;
 const MAX_URL = 4096;
 const MAX_TITLE = 300;
 
 /** @typedef {{ url: string, title: string }} Entry */
-/** @typedef {{ entries: Entry[], index: number, pinned?: boolean, group?: string }} TabState */
-/** @typedef {{ tabs: TabState[], active: number, closed: TabState[], groups: import('../shared/groups.js').Group[] }} Session */
+/** @typedef {{ entries: Entry[], index: number, pinned?: boolean, group?: string, space?: string, usedAt?: number }} TabState */
+/** @typedef {{ tabs: TabState[], active: number, closed: TabState[], groups: import('../shared/groups.js').Group[], space: string }} Session */
 
 /** Pages worth bringing back: the web and keiroid:// pages. Never file:, and not one-time pages (reader mode, the http warning). @param {unknown} url */
 export const restorable = (url) => typeof url === 'string' && url.length <= MAX_URL && /^(https?|keiroid):/i.test(url) && !/^keiroid:\/\/(reader|insecure)/i.test(url);
@@ -24,7 +24,7 @@ export const restorable = (url) => typeof url === 'string' && url.length <= MAX_
  */
 export function cleanTab(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const r = /** @type {{ entries?: unknown, index?: unknown, pinned?: unknown, group?: unknown }} */ (raw);
+  const r = /** @type {{ entries?: unknown, index?: unknown, pinned?: unknown, group?: unknown, space?: unknown, usedAt?: unknown }} */ (raw);
   if (!Array.isArray(r.entries)) return null;
   const all = r.entries.map((e) => (e && typeof e === 'object' ? /** @type {{ url?: unknown, title?: unknown }} */ (e) : {}));
   let index = Number.isInteger(r.index) ? Math.min(Math.max(Number(r.index), 0), all.length - 1) : all.length - 1;
@@ -45,6 +45,8 @@ export function cleanTab(raw) {
   const tab = { entries: entries.slice(start, start + MAX_ENTRIES), index: index - start };
   if (r.pinned === true) tab.pinned = true;
   else if (typeof r.group === 'string' && GROUP_ID.test(r.group)) tab.group = r.group;
+  if (typeof r.space === 'string' && r.space.length <= 10) tab.space = r.space;
+  if (Number.isSafeInteger(r.usedAt) && Number(r.usedAt) > 0) tab.usedAt = Number(r.usedAt);
   return tab;
 }
 
@@ -57,7 +59,7 @@ export const isBlank = (tab) => tab.entries.every((e) => e.url.startsWith('keiro
  * @returns {Session}
  */
 export function cleanSession(raw) {
-  const r = raw && typeof raw === 'object' ? /** @type {{ tabs?: unknown, active?: unknown, closed?: unknown, groups?: unknown }} */ (raw) : {};
+  const r = raw && typeof raw === 'object' ? /** @type {{ tabs?: unknown, active?: unknown, closed?: unknown, groups?: unknown, space?: unknown }} */ (raw) : {};
   const list = (/** @type {unknown} */ v, /** @type {number} */ max) => (Array.isArray(v) ? v : []).map(cleanTab).filter((t) => t !== null).slice(-max);
   const rawTabs = Array.isArray(r.tabs) ? r.tabs : [];
   let active = Number.isInteger(r.active) ? Number(r.active) : 0;
@@ -79,7 +81,7 @@ export function cleanSession(raw) {
   for (const t of kept) if (t.group && !known.has(t.group)) delete t.group;
   return {
     tabs: kept, active: Math.min(Math.max(active, 0), Math.max(kept.length - 1, 0)), closed: list(r.closed, MAX_CLOSED),
-    groups: /** @type {import('../shared/groups.js').Group[]} */ (groups),
+    groups: /** @type {import('../shared/groups.js').Group[]} */ (groups), space: typeof r.space === 'string' ? r.space.slice(0, 10) : '',
   };
 }
 

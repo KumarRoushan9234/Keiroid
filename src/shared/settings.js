@@ -3,6 +3,8 @@ import { cleanRules } from './permissions.js';
 import { RENAMED_ENGINES, cleanCustomEngines, engineById } from './engines.js';
 import { DEFAULT_WIDGETS, MAX_HIDDEN, cleanShortcuts, cleanWidgets } from './home.js';
 import { PANEL, clampPanel } from './panel.js';
+import { cleanBoosts } from './boosts.js';
+import { ARCHIVE_HOURS, cleanLinkRules, cleanSpaces } from './spaces.js';
 import { themeId } from './themes.js';
 import { BACKGROUND_IDS, PALETTE_IDS, RENAMED_BACKGROUNDS } from './backgrounds.js';
 import { CLAUDE_MODELS, RUNNER_IDS } from './runners.js';
@@ -83,6 +85,12 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
  * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
+ * @property {import('./spaces.js').Space[]} spaces
+ * @property {number} spaceCount  The highest number a space ever had.
+ * @property {import('./spaces.js').LinkRule[]} linkRules  Where links from other apps open.
+ * @property {import('./boosts.js').Boost[]} boosts  The user's own look for sites.
+ * @property {'tab' | 'little'} outsideLinks  Links from other apps with no rule of their own.
+ * @property {number} archiveHours  Unused tabs are put away after this long. 0 = never.
  * @property {'' | '1password' | 'bitwarden'} passwordApp  The password app whose logins fill too, through its command line (password-app.js).
  * @property {string[]} handsOffNot  Agents, by name, that hands-off leaves out.
  * @property {'mine' | 'own'} googleForAgents  Whose Google account agents sign in with: the user's, lent for sign-ins only, or one the user signed in to for agents.
@@ -189,6 +197,12 @@ export const DEFAULTS = Object.freeze({
   handsOff: false,
   mailCodes: false,
   passwordApp: '',
+  spaces: cleanSpaces([]),
+  spaceCount: 0,
+  linkRules: [],
+  archiveHours: 0,
+  outsideLinks: 'tab',
+  boosts: [],
   handsOffNot: [],
   googleForAgents: 'mine',
   askFinal: true,
@@ -286,6 +300,12 @@ export function cleanSettings(input, current = DEFAULTS) {
     if (colors.length >= 2) s.bgColors = colors;
   }
   if (typeof input.bgAngle === 'number' && Number.isFinite(input.bgAngle)) s.bgAngle = Math.round(Math.min(360, Math.max(0, input.bgAngle)));
+  if (Array.isArray(input.spaces)) s.spaces = cleanSpaces(input.spaces);
+  if (Number.isSafeInteger(input.spaceCount) && Number(input.spaceCount) >= 0) s.spaceCount = Number(input.spaceCount);
+  if (Array.isArray(input.linkRules) || input.spaces) s.linkRules = cleanLinkRules(input.linkRules ?? s.linkRules, s.spaces);
+  if (Array.isArray(input.boosts)) s.boosts = cleanBoosts(input.boosts);
+  if (input.outsideLinks === 'tab' || input.outsideLinks === 'little') s.outsideLinks = input.outsideLinks;
+  if (ARCHIVE_HOURS.includes(/** @type {any} */ (input.archiveHours))) s.archiveHours = /** @type {number} */ (input.archiveHours);
   if (input.passwordApp === '' || input.passwordApp === '1password' || input.passwordApp === 'bitwarden') s.passwordApp = input.passwordApp;
   if (Array.isArray(input.handsOffNot)) s.handsOffNot = [...new Set(input.handsOffNot.filter((a) => typeof a === 'string' && a.length > 0 && a.length <= 40))].slice(0, 100);
   if (input.googleForAgents === 'mine' || input.googleForAgents === 'own') s.googleForAgents = input.googleForAgents;

@@ -194,6 +194,10 @@ details.app > .row:not(summary) { display: flex; align-items: center; justify-co
 /* Appearance: accent colours */
 .swatches { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: var(--r-sm); background: var(--swatch, var(--raised)); transition: transform var(--t) var(--spring), border-color var(--t-fast) var(--ease); }
+.space-name { display: flex; align-items: center; gap: 10px; }
+.space-name i { width: 10px; height: 10px; flex: none; border-radius: 50%; corner-shape: round; background: var(--group); }
+.with-switch { display: flex; align-items: center; gap: 8px; margin: 0 8px; }
+.form.rules { grid-template-columns: 1fr 1fr auto; }
 .swatch:hover { transform: scale(1.12); }
 .swatch.on { border-color: var(--fg); }
 .swatch.none { background: conic-gradient(var(--accent) 0 50%, var(--raised) 0); }
@@ -221,3 +225,10 @@ details.app > .row:not(summary) { display: flex; align-items: center; justify-co
 .none .glyph svg { width: 32px; height: 32px; }
 @media (max-width: 480px) { .ran { grid-template-columns: 72px minmax(0, 1fr); } .ran img, .ran .blank { width: 72px; } }
 details.app > summary.row { flex-wrap: nowrap; }
+/* Settings → Spaces: name, colour, agents and delete on one line; under the name when narrow. */
+.space-name input { min-width: 0; width: 160px; }
+.row:has(.space-name) .actions { flex-wrap: wrap; align-items: center; }
+.row:has(.space-name) .actions select { width: 104px; min-width: 0; }
+.row .actions:has(> .muted) { align-items: center; gap: 8px; }
+.form.add { grid-template-columns: 1fr auto; }
+.actions:has(.switch, .swatch) { align-items: center; gap: 8px; }

@@ -1,7 +1,7 @@
 // The browser UI's only bridge to the main process.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const EVENTS = new Set(['state', 'ai:event', 'ai:changed', 'focus-address', 'notices', 'menu', 'open-section', 'find-open', 'find-result', 'palette', 'group-rename', 'split-drag', 'small']);
+const EVENTS = new Set(['state', 'ai:event', 'ai:changed', 'focus-address', 'notices', 'menu', 'open-section', 'find-open', 'find-result', 'palette', 'group-rename', 'space-rename', 'split-drag', 'small']);
 
 contextBridge.exposeInMainWorld('keiroid', {
   /** The path of a file the user dropped. @param {File} file */

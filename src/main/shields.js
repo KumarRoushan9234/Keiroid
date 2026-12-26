@@ -104,10 +104,7 @@ export class Shields extends EventEmitter {
     ipcMain.on('keiroid:fp-seed', (event, url) => {
       event.returnValue = this.fingerprintSeed(typeof url === 'string' ? url : '');
     });
-    for (const s of sessions) {
-      for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
-      s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
-    }
+    for (const s of sessions) this.prepare(s);
     this.applyFingerprinting();
     const timer = setInterval(() => void this.saveStats(), STATS_SAVE_MS);
     timer.unref();
@@ -117,6 +114,21 @@ export class Shields extends EventEmitter {
     // A browser left running for days (tray, agents) still picks up new lists.
     const refresh = setInterval(() => void this.listsStale().then((stale) => (stale ? this.build() : undefined)).catch((error) => console.error('Shields refresh failed:', error)), LISTS_CHECK_MS);
     refresh.unref();
+  }
+
+  /** @param {Electron.Session} s */
+  prepare(s) {
+    for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
+    s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
+  }
+
+  /** A profile that came later (a new space with its own sign-ins). @param {Electron.Session} s */
+  add(s) {
+    if (!this.sessions.length || this.sessions.includes(s)) return; // before start(): it is in that list
+    this.sessions.push(s);
+    this.prepare(s);
+    this.applyFingerprinting();
+    if (this.blocker) this.blockIn(this.blocker, s);
   }
 
   /** Saved lists that are due for a refresh still block while the fresh ones download. */
@@ -310,13 +322,16 @@ export class Shields extends EventEmitter {
     this.blocker = blocker;
     this.appliedRules = [];
     this.applyCustomRules();
-    for (const s of this.sessions) {
-      // Ghostery registers its cosmetic-filter IPC handlers globally, once per session. Both sessions share one
-      // engine, so the handlers are identical: clear the previous registration before each session adds its own.
-      for (const channel of IPC_CHANNELS) ipcMain.removeHandler(channel);
-      blocker.enableBlockingInSession(s);
-    }
+    for (const s of this.sessions) this.blockIn(blocker, s);
     this.emit('change');
+  }
+
+  /** @param {ElectronBlocker} blocker @param {Electron.Session} s */
+  blockIn(blocker, s) {
+    // Ghostery registers its cosmetic-filter IPC handlers globally, once per session. All sessions share one
+    // engine, so the handlers are identical: clear the previous registration before each session adds its own.
+    for (const channel of IPC_CHANNELS) ipcMain.removeHandler(channel);
+    blocker.enableBlockingInSession(s);
   }
 
   /** @param {ElectronBlocker} blocker */

@@ -514,7 +514,7 @@ export class Agents extends EventEmitter {
     // Agent tabs belong to the MCP connection that opened them: another connected agent can't list or use them.
     if (tab.owner === 'agent') return !conn || tab.agentId === conn;
     if (tab.shared) return true;
-    return this.full && tab.owner === 'user' && !tab.private && !tab.internal;
+    return this.full && tab.owner === 'user' && !tab.private && !tab.internal && this.tabs.spaces().find((s) => s.id === tab.space)?.agents !== false;
   }
 
   /** Drop what an agent tab left behind when it closes. @param {number} id */
@@ -2095,7 +2095,7 @@ ${formatRead(page, max_chars)}`);
       inputSchema: { set: z.record(z.string(), z.unknown()).optional() },
     }, guarded('settings', (/** @type {any} */ a) => (a.set ? Object.keys(a.set).join(', ') : 'get'), async (/** @type {any} */ { set }) => {
       if (!set) {
-        const { sitePermissions: _sites, ...settings } = this.store.settings; // which sites you use is yours
+        const { sitePermissions: _sites, linkRules: _rules, boosts: _boosts, ...settings } = this.store.settings; // which sites you use is yours
         return json(settings);
       }
       needFull();
