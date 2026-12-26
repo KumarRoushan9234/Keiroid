@@ -41,14 +41,14 @@ try {
   await check('the agent can read what the computer, Keiroid and its session use', async () => {
     const usage = await call('usage');
     assert.match(usage, /^Computer: \d+ of \d+ MB memory in use, \d+% CPU \(\d+ cores\)$/m);
-    assert.match(usage, /^Your session since \S+: at most \d+ MB, [\d.]+% of one core$/m);
+    assert.match(usage, /^Your session since \S+: at most \d+ MB, [\d.]+% of one core; answers added about \d+k? tokens$/m);
     assert.ok(full > 1200, `${full} MB`);
     console.log(usage.split('\n').slice(0, 4).map((l) => `     ${l}`).join('\n'));
   });
   await check('the user sees it on the session and in Usage', async () => {
     await invoke('panel', 'agents');
     await wait(800);
-    assert.match(await app.ui.evaluate(`document.querySelector('.session .meta').textContent`), / · [\d.]+ (GB|MB)$/);
+    assert.match(await app.ui.evaluate(`document.querySelector('.session .meta').textContent`), / · [\d.]+ (GB|MB) · \d+k? tokens$/);
     await shot('panel-session');
     await invoke('panel', 'stats');
     await wait(5500);

@@ -1278,7 +1278,7 @@ export class Agents extends EventEmitter {
 
   /** Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size. @param {import('./tabs.js').Tab} tab */
   async shoot(tab) {
-    const restoreWindow = this.tabs.beginCapture();
+    const restoreWindow = this.tabs.beginCapture(tab);
     const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
     return image?.data ? `data:image/jpeg;base64,${image.data}` : '';
   }
@@ -1875,7 +1875,7 @@ ${formatRead(page, max_chars)}`);
         return fail(device && t.devtools ? 'This tab is using a DevTools screen mode; close it or the screenshot will keep that screen.' : 'Give a viewport width and height between 200 and 4096.');
       }
       // A hidden window draws no frames: show it transparent for this capture, then hide it again.
-      const restoreWindow = this.tabs.beginCapture();
+      const restoreWindow = this.tabs.beginCapture(t);
       let shot;
       try {
         shot = await cdp.screenshotAt(t.wc, { viewport: wanted, full: Boolean(full), scale: scale ?? 1 });

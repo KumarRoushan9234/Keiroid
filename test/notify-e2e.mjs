@@ -54,13 +54,15 @@ const main = (code) => new Promise((resolve, reject) => {
   ws.addEventListener('message', heard);
   ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { returnByValue: true, awaitPromise: true, expression: `(() => { const electron = process.getBuiltinModule('module').createRequire(process.cwd() + '/x.js')('electron'); ${code} })()` } }));
 });
+// Kept from the start: later there may also be the unseen window a picture is taken in.
+await main('globalThis.mainWindow = electron.BaseWindow.getAllWindows()[0]; return true');
 const invoke = (/** @type {string} */ channel, /** @type {unknown[]} */ ...args) => app.ui.evaluate(`window.keiroid.invoke(${JSON.stringify(channel)}, ...${JSON.stringify(args)})`);
 const call = async (/** @type {string} */ name, args = {}) => {
   const r = /** @type {any} */ (await client.callTool({ name, arguments: args }));
   return { error: Boolean(r.isError), text: r.content.map((/** @type {{ text?: string }} */ c) => c.text ?? '').join('\n') };
 };
 /** What the window looks like: it must not change while a question is answered. */
-const view = async () => ({ minimised: await main('return electron.BaseWindow.getAllWindows()[0].isMinimized()'), tab: await app.ui.evaluate('window.__state?.activeId') });
+const view = async () => ({ minimised: await main('return mainWindow.isMinimized()'), tab: await app.ui.evaluate('window.__state?.activeId') });
 /** Waits for the next notification and presses one of its buttons. @param {string} button */
 const press = async (button) => {
   for (let i = 0; i < 80 && !(await main('return globalThis.shown.length')); i++) await wait(100);
@@ -87,7 +89,7 @@ try {
   await app.ui.evaluate(`keiroid.on('state', (s) => { window.__state = s; }); keiroid.invoke('tab:new')`);
   await wait(500);
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'bin', 'keiroid-mcp.js')], env: app.env }));
-  await main('electron.BaseWindow.getAllWindows()[0].minimize()');
+  await main('mainWindow.minimize()');
   await wait(500);
   const url = `http://asks.localhost:${port}/`;
   let tab = 0;
@@ -137,11 +139,11 @@ try {
     assert.ok(!result.text.includes('739'));
   });
   await check('a site asking for the camera: This time, on the notification', async () => {
-    await main('electron.BaseWindow.getAllWindows()[0].restore()');
+    await main('mainWindow.restore()');
     await invoke('nav:go', `http://meet.localhost:${port}/`);
     await wait(900);
     const meet = await app.connect((/** @type {{ url: string }} */ t) => t.url === `http://meet.localhost:${port}/`);
-    await main('electron.BaseWindow.getAllWindows()[0].minimize()');
+    await main('mainWindow.minimize()');
     await wait(400);
     const { seen, result } = await answered('This time', () => meet.evaluate(`navigator.mediaDevices.getUserMedia({ video: true }).then((s) => { s.getTracks()[0].stop(); return 'given'; }, (e) => e.name)`));
     assert.deepEqual(seen.buttons, ['Allow always', 'This time', 'Block']);

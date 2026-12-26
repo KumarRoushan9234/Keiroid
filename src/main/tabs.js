@@ -1,5 +1,5 @@
 // Tabs: one WebContentsView each. User tabs use your profile; agent tabs use the separate agent profile.
-import { WebContentsView, clipboard, webContents } from 'electron';
+import { BaseWindow, WebContentsView, clipboard, webContents } from 'electron';
 import { EventEmitter } from 'node:events';
 import { isGoogleAccounts } from '../shared/privacy.js';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
@@ -650,15 +650,57 @@ export class Tabs extends EventEmitter {
     return this.backgroundMode ? AGENT_PAINT_BACKGROUND_MS : AGENT_PAINT_MS;
   }
 
+  /** Tabs drawn in a window of their own while someone takes their picture. @type {Map<number, { host: Electron.BaseWindow, users: number }>} */
+  borrowed = new Map();
+
+  /**
+   * Windows draws nothing in a minimised window. So the page moves to an unseen one for the picture, and the user's
+   * window stays as it is. @param {Tab} tab @returns {() => void}
+   */
+  borrow(tab) {
+    let loan = this.borrowed.get(tab.id);
+    if (!loan) {
+      const { width, height } = tab.view.getBounds();
+      const host = new BaseWindow({ width: Math.max(1, width), height: Math.max(1, height), show: false, frame: false, skipTaskbar: true, focusable: false, opacity: 0 });
+      host.setIgnoreMouseEvents(true);
+      loan = { host, users: 0 };
+      this.borrowed.set(tab.id, loan);
+      tab.apart = host;
+      host.contentView.addChildView(tab.view);
+      tab.view.setBounds({ x: 0, y: 0, width, height });
+      tab.view.setVisible(true);
+      host.showInactive();
+    }
+    const { host } = loan;
+    loan.users++;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      if (--loan.users) return;
+      this.borrowed.delete(tab.id);
+      if (tab.apart === host) {
+        tab.apart = null;
+        if (this.all.has(tab.id)) {
+          host.contentView.removeChildView(tab.view);
+          this.takeBack(tab);
+        }
+      }
+      if (!host.isDestroyed()) host.destroy();
+    };
+  }
+
   /**
    * For a screenshot while the window is hidden: a hidden window draws no frames, so show it transparent and off the
    * taskbar for the capture (nothing visible, no focus change), then hide it again. Returns a function that puts it
    * back. Not needed when the window is visible already.
+   * @param {Tab} tab
    * @returns {() => void}
    */
-  beginCapture() {
+  beginCapture(tab) {
     const win = this.win;
-    if (!this.backgroundMode || win.isDestroyed()) return () => {};
+    if (win.isDestroyed()) return () => {};
+    if (!this.backgroundMode) return this.borrowed.has(tab.id) || (win.isMinimized() && !tab.apart) ? this.borrow(tab) : () => {};
     this.captureDepth++;
     if (!win.isVisible()) {
       win.setOpacity(0);
