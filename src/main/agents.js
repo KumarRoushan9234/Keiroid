@@ -26,7 +26,8 @@ import { hasSecrets, markScripted, secretValues, showsKeys, wasScripted } from '
 import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.js';
 import { AccountError } from './accounts.js';
 import { withoutKeys } from '../shared/api-keys.js';
-import { cleanCode, codeMail } from '../shared/codes.js';
+import { CheckPace, checkWorking } from '../shared/checks.js';
+import { cleanCode, codeMail, confirmMail } from '../shared/codes.js';
 import { extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite } from '../shared/hands-off.js';
 import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
@@ -57,7 +58,7 @@ const HANDOFF_EXTEND_MS = 180_000;
 const HANDOFF_MAX_MS = 15 * 60_000;
 const HANDOFF_NOTE_CHARS = 500;
 // Many Cloudflare checks pass by themselves within a few seconds; only hand over the ones that don't.
-const CHECK_SETTLE_MS = 6000;
+const CHECK_LOOK_MS = 500;
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LOG_LIMIT = 1000;
 /** Screenshots after page actions, kept in memory only (never written to disk). */
@@ -183,6 +184,8 @@ export class Agents extends EventEmitter {
     this.handoffs = new Map();
     /** Handoffs the user finished after their agent stopped waiting. @type {{ agent: string, connId: string, tabId: number, action: string, done: boolean, note: string }[]} */
     this.answered = [];
+    /** The human checks sites have shown lately. */
+    this.pace = new CheckPace();
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
     this.tabNames = new Map();
     /** What the agent last read of each tab, to say what changed after an action. @type {Map<number, ReturnType<typeof snapshotOf>>} */
@@ -292,8 +295,44 @@ export class Agents extends EventEmitter {
     return '';
   }
 
+  /**
+   * The link a site mails to confirm an address: the user clicks it. With their yes to reading Gmail the mail is opened for
+   * them; the agent never sees it. @param {import('./tabs.js').Tab} t @param {string} agent
+   */
+  async confirmAddress(t, agent) {
+    const url = t.wc.getURL();
+    if (!/^https:/.test(url)) throw new Refused('account works on https sites only.');
+    const site = siteOf(url);
+    const mail = this.store.settings.mailCodes && !isSensitiveSite(site) && await googleSignedIn() ? await this.siteMail(site) : null;
+    const from = mail?.link ? this.tabs.create(mail.link, { activate: false }) : t;
+    if (from !== t) from.sealed = true;
+    const answer = await this.handoff(from, agent, from === t ? `open the mail from ${site} and click its link` : `click the link in this mail from ${site}`);
+    if (from !== t && answer.done && this.tabs.get(from.id)) this.tabs.close(from.id);
+    if (answer.later) return LATER;
+    if (!answer.done) return 'The user did not confirm the address. Ask them in your reply how to go on.';
+    t.wc.reload();
+    await settled(t.wc);
+    return `The user clicked the link in the mail. This tab was loaded again: ${t.wc.getTitle()} ${t.wc.getURL()}`;
+  }
+
+  /** The mail where the site asks to confirm the address, once it is there. @param {string} site */
+  async siteMail(site) {
+    for (const until = Date.now() + MAIL_WAIT_MS; Date.now() < until && !this.paused; await sleep(MAIL_EVERY_MS)) {
+      const mails = await unreadMail();
+      if (!mails) return null;
+      const found = confirmMail(mails, site, Date.now());
+      if (found) return found;
+    }
+    return null;
+  }
+
   /** Lends the agent profile the user's Google sign-in, for "Continue with Google" only (see googleClosed). @param {import('./tabs.js').Tab} t @param {string} agent */
   async googleSignIn(t, agent) {
+    const ready = 'Google is signed in here. Click the site’s Google button, pick the account in the tab that opens, and continue. Then come back to this tab.';
+    if (this.store.settings.googleForAgents === 'own' && t.owner === 'agent') {
+      if (await googleSignedIn('persist:agent')) return ready;
+      throw new Refused('Agents have a Google account of their own here, and it is not signed in. Ask the user to sign in to it under Settings, Agents.');
+    }
     if (!(await googleSignedIn())) throw new Refused('The user is not signed in to Google in Keiroid. Ask them to sign in under Settings, Accounts.');
     if (t.owner === 'agent') {
       this.lend(GOOGLE_SIGN_IN);
@@ -306,7 +345,7 @@ export class Agents extends EventEmitter {
         await settled(t.wc);
       }
     }
-    return 'The user’s Google sign-in is ready here. Click the site’s Google button, pick their account in the tab that opens, and continue. Then come back to this tab.';
+    return ready;
   }
 
   /** An agent disconnected: its tabs start their short wait before closing. @param {McpServer} mcp */
@@ -462,6 +501,7 @@ export class Agents extends EventEmitter {
 
   /** @param {import('./tabs.js').Tab} tab */
   reachable(tab) {
+    if (tab.sealed) return false;
     const conn = this.conn.getStore();
     // Agent tabs belong to the MCP connection that opened them: another connected agent can't list or use them.
     if (tab.owner === 'agent') return !conn || tab.agentId === conn;
@@ -649,9 +689,9 @@ export class Agents extends EventEmitter {
     });
   }
 
-  /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer. */
-  get handsOff() {
-    return !this.restricted.getStore() && this.store.settings.handsOff;
+  /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer, nor an agent they left out. @param {string} agent */
+  handsOff(agent) {
+    return !this.restricted.getStore() && this.store.settings.handsOff && !this.store.settings.handsOffNot.includes(agent);
   }
 
   /**
@@ -662,7 +702,7 @@ export class Agents extends EventEmitter {
   async permitSignIn(tab, agent, site, action) {
     if (signInShared(this.store.settings.signInSites, site)) return;
     const rule = siteRuleFor(this.store.settings.siteRules, `https://${site}`);
-    if (this.handsOff && rule !== 'ask' && (rule === 'allow' || !isSensitiveSite(site))) return;
+    if (this.handsOff(agent) && rule !== 'ask' && (rule === 'allow' || !isSensitiveSite(site))) return;
     if (!(await this.ask(tab, agent, action, { signin: true, site }))) throw new Refused('The user said no to using their sign-in.');
   }
 
@@ -698,6 +738,12 @@ export class Agents extends EventEmitter {
     if (!this.store.settings.signInLent.includes(site)) this.store.update({ signInLent: [...this.store.settings.signInLent, site] });
   }
 
+  /** Agents change Google accounts: the one in their profile goes. */
+  async dropGoogle() {
+    for (const host of ['google.com', 'youtube.com']) await clearSignIn(`https://${host}`);
+    this.store.update({ signInLent: this.store.settings.signInLent.filter((s) => s !== GOOGLE_SIGN_IN) });
+  }
+
   /** The hands-off setting changed: show or hide the tool, and when it went off sign agents out everywhere it signed them in. */
   async handsOffChanged() {
     const on = this.store.settings.handsOff;
@@ -719,7 +765,7 @@ export class Agents extends EventEmitter {
     await this.permitSignIn(tab, agent, site, `use your signed-in ${site} session`);
     // Remembered for good: the copied cookies stay in the agent profile too.
     this.lend(site);
-    if (this.handsOff) this.accounts.note(`https://${site}`, '', agent, false);
+    if (this.handsOff(agent)) this.accounts.note(`https://${site}`, '', agent, false);
     return copySignIn(site);
   }
 
@@ -773,7 +819,7 @@ export class Agents extends EventEmitter {
 
   /** Who fills a protected field in. */
   whoFills() {
-    return this.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a sign-in code, use do=code. For a card, call handoff.' : 'Ask the user to fill it in.';
+    return !this.restricted.getStore() && this.store.settings.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a sign-in code, use do=code. For a card, call handoff.' : 'Ask the user to fill it in.';
   }
 
   /** Take what is in a page's secret fields out of a tool's answer. @param {number | undefined} tabId @param {any} result */
@@ -847,7 +893,7 @@ export class Agents extends EventEmitter {
     for (const { tabId, action, done, note } of mine) {
       const tab = this.tabs.get(tabId);
       if (tab?.owner === 'agent') Object.assign(tab, { agentId: connId, agentDone: 0, lastUsed: Date.now() });
-      result.content.push({ type: 'text', text: `\nThe user ${done ? 'has done' : 'can’t do'} what you asked earlier: ${action}.${note ? ` Their note: ${note}` : ''}${tab ? ` It is in tab ${tabId}, which is yours again.` : ' Its tab is closed.'}` });
+      result.content.push({ type: 'text', text: `\nThe user ${done ? 'has done' : 'can’t do'} what you asked earlier: ${action}.${note ? ` Their note: ${note}` : ''}${tab?.owner === 'agent' ? ` It is in tab ${tabId}, which is yours again.` : ''}` });
     }
   }
 
@@ -912,6 +958,12 @@ export class Agents extends EventEmitter {
     throw new Refused(`The page went to ${siteOf(url)}, where the user blocked agents.`);
   }
 
+  /** Before another page of a site that keeps showing human checks: wait, so agents don't hurry it. @param {string} url */
+  async slowDown(url) {
+    const ms = this.pace.wait(siteOf(url), Date.now());
+    if (ms) await sleep(ms);
+  }
+
   /** The page as the human-check detector sees it. @param {import('./tabs.js').Tab} t */
   async pageCheck(t) {
     if (t.wc.isDestroyed()) return null;
@@ -930,13 +982,20 @@ export class Agents extends EventEmitter {
     if (open) return `\nThe page opened ${dialogText(open)} Answer it with the dialog tool.`;
     let check = await this.pageCheck(t);
     if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. Don't touch it: fill in everything else, then call handoff and leave the tab alone until the user is done.`;
-    const until = Date.now() + CHECK_SETTLE_MS;
-    while (check?.blocking && Date.now() < until) {
-      await sleep(500);
-      check = await this.pageCheck(t);
+    // Many pass by themselves: nothing touches the page as long as it is still working.
+    const look = () => (t.wc.isDestroyed() ? '' : JSON.stringify([t.wc.getTitle(), t.wc.getURL(), t.wc.isLoading(), t.wc.mainFrame.framesInSubtree.length]));
+    const seen = { started: Date.now(), moved: Date.now() };
+    for (let last = look(); check?.blocking && checkWorking(seen, Date.now()); check = await this.pageCheck(t)) {
+      await sleep(CHECK_LOOK_MS);
+      const now = look();
+      if (now !== last) seen.moved = Date.now();
+      last = now;
     }
     if (!check?.blocking) return '';
     const provider = check.provider;
+    const site = siteOf(t.wc.getURL());
+    if (this.pace.giveUp(site, Date.now())) return `\n${site} keeps showing a ${provider} human check, also after the user passed it. Don't try this site again now: use another source, or tell the user.`;
+    this.pace.add(site, Date.now());
     await this.cleanForUser(t);
     const { done, later } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
     if (later) return `\nA ${provider} human check came up. ${LATER}`;
@@ -1231,6 +1290,7 @@ ${formatRead(page, max_chars)}`);
       },
     }, guarded('open', (a) => a.url, async ({ url, max_chars, name, signed_in }, agent, ctx) => {
       const target = this.allowedUrl(url);
+      await this.slowDown(target);
       this.tabs.capAgentTabs(AGENT_TAB_CAP);
       const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
       ctx.hold(opened);
@@ -1352,12 +1412,12 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('account', {
-      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button. code: fill in the one-time code the site just sent the user.',
-      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google', 'code']), username: z.string().max(200).optional().describe('login: which saved login, when there are several'), from: z.enum(['email', 'phone', 'app']).optional().describe('code: where the site sent it (default email); app is an authenticator app') },
+      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button. code: fill in the one-time code the site just sent the user. confirm: the site mailed a link to confirm the address.',
+      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google', 'code', 'confirm']), username: z.string().max(200).optional().describe('login: which saved login, when there are several'), from: z.enum(['email', 'phone', 'app']).optional().describe('code: where the site sent it (default email); app is an authenticator app') },
     }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username, from }, agent, ctx) => {
       const t = await this.usableTab(id);
-      if (!this.handsOff) throw new Refused('The user has hands-off turned off. Call handoff for sign-ins.');
-      const said = what === 'code' ? await this.signInCode(t, agent, from ?? 'email') : await this.account(t, agent, what, username);
+      if (!this.handsOff(agent)) throw new Refused('The user has hands-off turned off for you. Call handoff for sign-ins.');
+      const said = what === 'code' ? await this.signInCode(t, agent, from ?? 'email') : what === 'confirm' ? await this.confirmAddress(t, agent) : await this.account(t, agent, what, username);
       ctx.target = siteOf(t.wc.getURL());
       return text(said);
     }));
@@ -1544,6 +1604,7 @@ ${formatRead(page, max_chars)}`);
       const t = await this.usableTab(id);
       const target = ['back', 'forward', 'reload'].includes(to) ? '' : this.allowedUrl(to);
       await this.approve(t, agent, `go to ${to}`);
+      await this.slowDown(target || t.wc.getURL());
       const history = t.wc.navigationHistory;
       if (target && hard) {
         await cdp.send(t.wc, 'Network.enable').catch(() => {});

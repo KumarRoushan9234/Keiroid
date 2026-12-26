@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAIL_FRESH_MS, cleanCode, codeIn, codeMail, codePlan, readFeed } from '../src/shared/codes.js';
+import { MAIL_FRESH_MS, cleanCode, codeIn, codeMail, confirmMail, codePlan, readFeed } from '../src/shared/codes.js';
 import { AGENT_SETTINGS, DEFAULTS, cleanSettings } from '../src/shared/settings.js';
 
 const field = (/** @type {Partial<import('../src/shared/hands-off.js').FormField>} */ f) => ({ i: 0, tag: /** @type {const} */ ('input'), type: 'text', autocomplete: '', name: '', label: '', secret: false, maxLength: -1, ...f });
@@ -66,6 +66,16 @@ test('codes: Gmail’s feed', () => {
   const xml = `<?xml version="1.0"?><feed version="0.3"><title>Gmail - Inbox for ada@mail.example</title><fullcount>2</fullcount>
     <entry><title>Your code is 482913</title><summary>Tom &amp; Co &#39;hello&#39;</summary><link href="x"/><modified>2026-12-25T10:00:00Z</modified><issued>2026-12-25T10:00:00Z</issued><id>tag:gmail.google.com,2004:1</id><author><name>Acme</name><email>No-Reply@Acme.example</email></author></entry>
     <entry><title>No date</title><id>2</id></entry></feed>`;
-  assert.deepEqual(readFeed(xml), [{ id: 'tag:gmail.google.com,2004:1', title: 'Your code is 482913', summary: "Tom & Co 'hello'", name: 'Acme', email: 'no-reply@acme.example', at: Date.parse('2026-12-25T10:00:00Z') }]);
+  assert.deepEqual(readFeed(xml), [{ id: 'tag:gmail.google.com,2004:1', title: 'Your code is 482913', summary: "Tom & Co 'hello'", name: 'Acme', email: 'no-reply@acme.example', at: Date.parse('2026-12-25T10:00:00Z'), link: '' }]);
   assert.deepEqual(readFeed('<html>Sign in</html>'), []);
+});
+
+test('a mail to confirm an address counts only when the site itself sent it', () => {
+  const now = Date.now();
+  const mail = { id: '1', title: 'Confirm your email', summary: '', name: 'Shop', email: 'hi@shop.example', at: now, link: 'https://mail.google.com/mail?x=1' };
+  const look = (/** @type {object} */ o) => confirmMail([{ ...mail, ...o }], 'www.shop.example', now)?.id;
+  assert.equal(look({}), '1');
+  for (const not of [{ email: 'shop@evil.example' }, { title: 'Your order' }, { link: '' }, { at: now - 60 * 60_000 }, { title: 'Confirm your password reset link', summary: 'reset your password' }]) assert.equal(look(not), undefined, JSON.stringify(not));
+  assert.equal(readFeed('<entry><id>a</id><issued>2026-12-25T10:00:00Z</issued><link rel="alternate" href="https://mail.google.com/mail?a=1&amp;b=2" type="text/html" /></entry>')[0].link, 'https://mail.google.com/mail?a=1&b=2');
+  assert.equal(readFeed('<entry><id>a</id><issued>2026-12-25T10:00:00Z</issued><link href="https://evil.example/" /></entry>')[0].link, '');
 });

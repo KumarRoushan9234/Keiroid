@@ -103,6 +103,8 @@ export class Tab {
     this.googleAllowed = '';
     /** The agent has been told about this popup. */
     this.announced = false;
+    /** Opened for the user alone (a mail with a sign-in link): agents never list or use it, also with full control. */
+    this.sealed = false;
     /** A user tab the user has shared with agents. */
     this.shared = false;
     this.favicon = '';

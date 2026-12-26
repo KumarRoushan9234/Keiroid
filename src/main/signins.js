@@ -31,9 +31,9 @@ export async function copySignIn(site) {
   return copied;
 }
 
-/** Whether the user is signed in to Google in Keiroid. */
-export async function googleSignedIn() {
-  return (await session.fromPartition('persist:main').cookies.get({ domain: 'google.com' })).some((c) => c.name === 'SID' || c.name === '__Secure-3PSID');
+/** Whether Google is signed in, in the user's profile or the agents' own. @param {'persist:main' | 'persist:agent'} [profile] */
+export async function googleSignedIn(profile = 'persist:main') {
+  return (await session.fromPartition(profile).cookies.get({ domain: 'google.com' })).some((c) => c.name === 'SID' || c.name === '__Secure-3PSID');
 }
 
 /**

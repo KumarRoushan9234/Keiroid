@@ -83,6 +83,8 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
  * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
+ * @property {string[]} handsOffNot  Agents, by name, that hands-off leaves out.
+ * @property {'mine' | 'own'} googleForAgents  Whose Google account agents sign in with: the user's, lent for sign-ins only, or one the user signed in to for agents.
  * @property {boolean} mailCodes  With hands-off: look for a sign-in code in the user's Gmail before asking them for it (codes.js).
  * @property {string[]} signInLent  Every site whose sign-in was ever copied into the agent profile: agent scripts stay off there.
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
@@ -178,6 +180,8 @@ export const DEFAULTS = Object.freeze({
   memorySaver: true,
   handsOff: false,
   mailCodes: false,
+  handsOffNot: [],
+  googleForAgents: 'mine',
   askFinal: true,
   signInSites: [],
   signInLent: [],
@@ -272,6 +276,8 @@ export function cleanSettings(input, current = DEFAULTS) {
     if (colors.length >= 2) s.bgColors = colors;
   }
   if (typeof input.bgAngle === 'number' && Number.isFinite(input.bgAngle)) s.bgAngle = Math.round(Math.min(360, Math.max(0, input.bgAngle)));
+  if (Array.isArray(input.handsOffNot)) s.handsOffNot = [...new Set(input.handsOffNot.filter((a) => typeof a === 'string' && a.length > 0 && a.length <= 40))].slice(0, 100);
+  if (input.googleForAgents === 'mine' || input.googleForAgents === 'own') s.googleForAgents = input.googleForAgents;
   if (input.keiroSearch === 'search' || input.keiroSearch === 'lite') s.keiroSearch = input.keiroSearch;
   if (input.shortcuts !== undefined) s.shortcuts = cleanShortcuts(input.shortcuts);
   if (Array.isArray(input.hiddenSites)) s.hiddenSites = [...new Set(input.hiddenSites.map(cleanHost).filter(Boolean))].slice(0, MAX_HIDDEN);

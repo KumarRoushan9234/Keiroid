@@ -40,7 +40,7 @@ const SHOP = {
 /** The user's unread mail, newest last. @type {{ title: string, email: string, name?: string }[]} */
 const mails = [];
 let feedReads = 0;
-const feed = () => `<?xml version="1.0"?><feed><title>Inbox</title>${mails.map((m, i) => `<entry><title>${m.title}</title><summary></summary><issued>${new Date().toISOString()}</issued><id>mail-${i}</id><author><name>${m.name ?? 'Shop'}</name><email>${m.email}</email></author></entry>`).join('')}</feed>`;
+const feed = () => `<?xml version="1.0"?><feed><title>Inbox</title>${mails.map((m, i) => `<entry><title>${m.title}</title><summary></summary><issued>${new Date().toISOString()}</issued><id>mail-${i}</id>${m.link ? `<link rel="alternate" href="${m.link}" type="text/html" />` : ''}<author><name>${m.name ?? 'Shop'}</name><email>${m.email}</email></author></entry>`).join('')}</feed>`;
 const server = https.createServer({ key: fs.readFileSync(path.join(keys, 'k.pem')), cert: fs.readFileSync(path.join(keys, 'c.pem')) }, (req, res) => {
   const host = String(req.headers.host).replace(/:\d+$/, '');
   const at = new URL(req.url ?? '/', 'https://x').pathname;
@@ -266,6 +266,27 @@ try {
     assert.ok(!result.error, result.text);
     await click(tab, 'Verify');
     assert.equal(sentCode(), '818283');
+  });
+  await check('a mailed link: the mail opens for the user, who clicks it, and the agent never sees it', async () => {
+    mails.push({ title: 'Confirm your email address', email: 'no-reply@shop.example', link: 'https://mail.google.com/mail?message_id=1&amp;view=conv' });
+    const { tab } = await open('https://shop.example/code');
+    const working = call('account', { tab, do: 'confirm' });
+    for (let i = 0; i < 100 && !(await question()); i++) await wait(100);
+    assert.match((await question())?.text ?? '', /click the link in this mail from shop\.example/i);
+    assert.ok((await app.targets()).some((/** @type {{ url: string }} */ t) => t.url === 'https://mail.google.com/mail?message_id=1&view=conv'));
+    assert.doesNotMatch((await call('tabs')).text, /mail\.google/);
+    await press('agent-bar', 'Done');
+    assert.match((await working).text, /clicked the link/);
+    assert.ok(!(await app.targets()).some((/** @type {{ url: string }} */ t) => t.url.includes('message_id=1')), 'the mail stayed open');
+  });
+  await check('an agent left out of hands-off is refused, and asked for nothing', async () => {
+    const { tab } = await open('https://shop.example/code');
+    await invoke('settings:set', { handsOffNot: ['Handsoff E2e'] });
+    const r = await call('account', { tab, do: 'fill' });
+    await invoke('settings:set', { handsOffNot: [] });
+    assert.ok(r.error);
+    assert.match(r.text, /turned off for you/);
+    assert.equal(await question(), null);
   });
   await check('a bank’s code is never looked up, and a page without a code field gets none', async () => {
     const before = feedReads;

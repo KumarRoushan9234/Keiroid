@@ -308,20 +308,23 @@ function passwords(s) {
   ];
 }
 
-function accounts(s) {
+/** Google's sign-in row and its other ways in, for the user or for agents' own account. @param {boolean} forAgents */
+function googleRows(forAgents) {
   const google = row('Google', h('span', { class: 'muted' }, '…'));
   const ways = h('div', { class: 'pad ways' });
-  Promise.all([call('accounts:google'), call('accounts:google-browsers')]).then(([{ signedIn }, browsers]) => {
+  Promise.all([call('accounts:google', forAgents), call('accounts:google-browsers')]).then(([{ signedIn }, browsers]) => {
     google.replaceChildren(h('div', { class: 'label' }, 'Google', h('div', { class: 'sub' }, signedIn ? 'Signed in' : 'Not signed in')),
-      signedIn ? button('Sign out', () => call('accounts:google-sign-out')) : button('Sign in', () => call('accounts:google-sign-in'), 'primary'));
+      signedIn ? button('Sign out', () => call('accounts:google-sign-out', forAgents)) : button('Sign in', () => call('accounts:google-sign-in', forAgents), 'primary'));
     ways.replaceChildren(...(signedIn ? [] : browsers.map((b) => button(`Sign in with ${b.name}`, (e) => {
       e.currentTarget.disabled = true;
-      call('accounts:google-sign-in-with', b.id).then(() => render(true), fail).finally(() => (e.currentTarget.disabled = false));
+      call('accounts:google-sign-in-with', b.id, forAgents).then(() => render(true), fail).finally(() => (e.currentTarget.disabled = false));
     }))));
     ways.hidden = signedIn || !browsers.length;
   });
-  return [group('Accounts', google, ways, toggle('googleSignIn', 'Google sign-in compatibility'))];
+  return [google, ways];
 }
+
+const accounts = () => [group('Accounts', ...googleRows(false), toggle('googleSignIn', 'Google sign-in compatibility'))];
 
 function connectApps() {
   const list = h('div', {});
@@ -398,7 +401,13 @@ function signIns(s) {
 function handsOff(s) {
   const fields = h('div', { class: 'pad details' });
   const made = h('div', {});
+  const who = h('div', {});
+  const google = h('div', {});
   if (s.handsOff) {
+    // One switch per agent, once there is more than one to choose between.
+    call('agents:known').then((names) => who.replaceChildren(...(names.length > 1 || s.handsOffNot.length ? names : []).map((name) =>
+      row(name, switchButton(!s.handsOffNot.includes(name), () => set({ handsOffNot: s.handsOffNot.includes(name) ? s.handsOffNot.filter((n) => n !== name) : [...s.handsOffNot, name] }))))), fail);
+    if (s.googleForAgents === 'own') google.replaceChildren(...googleRows(true));
     call('details:get').then((list) => fields.replaceChildren(...list.map(({ key, label, value }) => {
       const input = h('input', { class: 'text', value, maxlength: 200, autocomplete: 'off', spellcheck: false, 'data-detail': key, onchange: () => {
         call('details:set', Object.fromEntries([...fields.querySelectorAll('input')].map((el) => [el.dataset.detail, el.value]))).catch(fail);
@@ -414,7 +423,9 @@ function handsOff(s) {
   load();
   return [
     group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'),
-      s.handsOff ? row('Find sign-in codes in your Gmail', switchButton(s.mailCodes, () => set({ mailCodes: !s.mailCodes })), 'Otherwise you type them') : null, s.handsOff ? fields : null),
+      s.handsOff ? row('Find sign-in codes in your Gmail', switchButton(s.mailCodes, () => set({ mailCodes: !s.mailCodes })), 'Otherwise you type them') : null,
+      s.handsOff ? row('Google account', seg('googleForAgents', [['mine', 'Mine'], ['own', 'Their own']])) : null, google, s.handsOff ? fields : null),
+    s.handsOff ? group('Agents with hands-off', who) : null,
     group('Accounts agents made', made),
   ];
 }

@@ -3,7 +3,7 @@
 import { getDomain } from 'tldts-experimental';
 import { plain } from './hands-off.js';
 
-/** @typedef {{ id: string, title: string, summary: string, name: string, email: string, at: number }} Mail */
+/** @typedef {{ id: string, title: string, summary: string, name: string, email: string, at: number, link?: string }} Mail */
 
 const CODE_FIELD = /\b(code|vcode|otp|totp|2fa|mfa|passcode|digit|one time password)\b/;
 /** Codes that are something else: a discount, a place, a card, a human check. */
@@ -62,7 +62,7 @@ export function readFeed(xml) {
       const to = from < 0 ? -1 : entry.indexOf(`</${tag}>`, from);
       return to < 0 ? '' : decode(entry.slice(from + tag.length + 2, to)).replace(/\s+/g, ' ').trim();
     };
-    return { id: part('id'), title: part('title'), summary: part('summary'), name: part('name'), email: part('email').toLowerCase(), at: Date.parse(part('issued')) || 0 };
+    return { id: part('id'), title: part('title'), summary: part('summary'), name: part('name'), email: part('email').toLowerCase(), at: Date.parse(part('issued')) || 0, link: decode(/<link [^>]*href="(https:\/\/mail\.google\.com\/[^"]{1,1000})"/.exec(entry)?.[1] ?? '') };
   }).filter((m) => m.id && m.at);
 }
 
@@ -101,6 +101,24 @@ const BRAND_CHARS = 4;
 const CLOCK_MS = 60_000;
 /** A code older than this has mostly run out. */
 export const MAIL_FRESH_MS = 10 * 60_000;
+/** @param {Mail} mail @param {number} now */
+const fresh = (mail, now) => mail.at >= now - MAIL_FRESH_MS && mail.at <= now + CLOCK_MS;
+
+/** Who a mail is from: sure when the site itself sent it, named when it only says so, as anyone could; otherwise null. @param {Mail} mail @param {string} site */
+function sentBy(mail, site) {
+  if (ownSite(mail.email.split('@').at(-1) ?? '') === site) return 'sure';
+  const brand = site.split('.')[0];
+  return brand.length >= BRAND_CHARS && ` ${plain(`${mail.name} ${mail.title} ${mail.email}`)} `.includes(` ${plain(brand)} `) ? 'named' : null;
+}
+
+const CONFIRMS = /\b(confirm|verify|verification|activate|activation|validate|complete your (registration|sign ?up)|finish (signing|setting) up|welcome)\b/i;
+
+/** The newest mail where this site asks to confirm the address. Only one the site itself sent. @param {Mail[]} mails @param {string} host @param {number} now */
+export function confirmMail(mails, host, now) {
+  const site = ownSite(host);
+  if (!site) return null;
+  return mails.filter((m) => m.link && fresh(m, now) && !tooMuch(m) && sentBy(m, site) === 'sure' && CONFIRMS.test(`${m.title} ${m.summary}`)).sort((a, b) => b.at - a.at)[0] ?? null;
+}
 
 /**
  * The newest mail with a code for this site. `sure` when the site itself sent it; otherwise the mail only names the site, as
@@ -111,15 +129,13 @@ export const MAIL_FRESH_MS = 10 * 60_000;
 export function codeMail(mails, host, { now, length = 0, used }) {
   const site = ownSite(host);
   if (!site) return null;
-  const brand = site.split('.')[0];
   const found = [];
   for (const mail of mails) {
-    if (used(mail.id) || mail.at < now - MAIL_FRESH_MS || mail.at > now + CLOCK_MS || tooMuch(mail)) continue;
-    const sure = ownSite(mail.email.split('@').at(-1) ?? '') === site;
-    const names = brand.length >= BRAND_CHARS && ` ${plain(`${mail.name} ${mail.title} ${mail.email}`)} `.includes(` ${plain(brand)} `);
-    if (!sure && !names) continue;
+    if (used(mail.id) || !fresh(mail, now) || tooMuch(mail)) continue;
+    const from = sentBy(mail, site);
+    if (!from) continue;
     const code = codeIn(`${mail.title} . ${mail.summary}`, length);
-    if (code) found.push({ mail, code, sure });
+    if (code) found.push({ mail, code, sure: from === 'sure' });
   }
   return found.sort((a, b) => Number(b.sure) - Number(a.sure) || b.mail.at - a.mail.at)[0] ?? null;
 }

@@ -871,6 +871,8 @@ async function start() {
       if (after.agentsEnabled) await agents.start().catch((e) => console.error('Agent server failed to start:', e));
     }
     if (after.handsOff !== before.handsOff) await agents.handsOffChanged();
+    // The account agents used until now signs out of their profile; the user's own profile is not touched.
+    if (after.googleForAgents !== before.googleForAgents) await agents.dropGoogle();
     if (after.autoUpdate !== before.autoUpdate) updater.setEnabled(after.autoUpdate);
     if (after.keepRunning !== before.keepRunning || after.agentControl !== before.agentControl) syncTray();
     push();
@@ -1083,12 +1085,14 @@ async function start() {
 
   // ---------- accounts ----------
   const GOOGLE_SIGN_IN = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F';
-  handle('accounts:google', async () => ({ signedIn: await googleSignedIn() }));
-  handle('accounts:google-sign-in', () => tabs.create(GOOGLE_SIGN_IN).id);
+  handle('accounts:google', async (forAgents) => ({ signedIn: await googleSignedIn(forAgents ? 'persist:agent' : 'persist:main') }));
+  // For agents: a tab in their profile, which the user signs in to. No agent owns it, so none can read or use it.
+  handle('accounts:google-sign-in', (forAgents) => tabs.create(GOOGLE_SIGN_IN, forAgents ? { owner: 'agent', agent: 'You' } : {}).id);
   // Google refuses some browsers it doesn't know. Signing in through the installed Chrome/Edge/Brave always works.
   let signingIn = false;
   handle('accounts:google-browsers', () => installedBrowsers().map(({ id, name }) => ({ id, name })));
-  handle('accounts:google-sign-in-with', async (id) => {
+  handle('accounts:google-sign-in-with', async (id, forAgents) => {
+    const into = forAgents ? agentSession : userSession;
     const browser = installedBrowsers().find((b) => b.id === id);
     if (!browser) throw new Error('That browser is not installed');
     if (signingIn) throw new Error('A sign-in window is already open');
@@ -1099,15 +1103,15 @@ async function start() {
       let copied = 0;
       for (const c of cookies) {
         try {
-          await userSession.cookies.set(toElectronCookie(c));
+          await into.cookies.set(toElectronCookie(c));
           copied++;
         } catch {
           // A cookie Electron won't take is skipped; the session cookies are what matter.
         }
       }
-      await userSession.cookies.flushStore();
+      await into.cookies.flushStore();
       if (!copied) throw new Error('Google sign-in did not finish');
-      for (const tab of tabs.all.values()) if (tab.owner === 'user' && !tab.sleeping && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
+      for (const tab of tabs.all.values()) if (tab.owner === (forAgents ? 'agent' : 'user') && !tab.sleeping && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
       if (win.isMinimized()) win.restore();
       win.focus();
       toast('Signed in to Google');
@@ -1116,7 +1120,8 @@ async function start() {
       signingIn = false;
     }
   });
-  handle('accounts:google-sign-out', () => tabs.create('https://accounts.google.com/Logout').id);
+  handle('accounts:google-sign-out', (forAgents) => tabs.create('https://accounts.google.com/Logout', forAgents ? { owner: 'agent', agent: 'You' } : {}).id);
+  handle('agents:known', () => [...new Set([...agents.connectedAgents(), ...library.agentTotals().map((t) => t.agent), ...store.settings.handsOffNot])].slice(0, 20));
   handle('update:install', () => updater.install());
   handle('update:check', () => updater.check());
   handle('data:wipe', () => {
