@@ -30,7 +30,7 @@ function library() {
  */
 export async function pageCall(wc, method, ...args) {
   // A tab that never committed a page (a link that was a download, say) would make the script below wait forever.
-  if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file download: agents can’t download files.');
+  if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file: the downloads tool says how it is going (call more for it first).');
   const loaded = await runInPage(wc, WORLD_ID, 'typeof window.__keiro === "object"');
   if (!loaded) await runInPage(wc, WORLD_ID, library());
   const call = `window.__keiro[${JSON.stringify(method)}](...${JSON.stringify(args)})`;

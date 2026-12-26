@@ -21,6 +21,7 @@ import * as connect from './connect.js';
 import { PROGRAM, installBridge } from './bridge.js';
 import { readSource, sources as importSources } from './import.js';
 import { Library } from './library.js';
+import { Undo } from './undo.js';
 import { Menus } from './menus.js';
 import { Overlay } from './overlay.js';
 import { FULL_NAME, REPO } from '../shared/brand.js';
@@ -29,7 +30,7 @@ import { Notices } from './notices.js';
 import { installedBrowsers, signInWith, toElectronCookie } from './google-signin.js';
 import { APP_NAME, profilesRoot } from './identity.js';
 import { requestWipe, wipeIfRequested, wipeTargets } from './wipe.js';
-import { chromiumUserAgent, isGoogleAccounts } from '../shared/privacy.js';
+import { chromiumUserAgent, isGoogleAccounts, siteOf } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { MAX_CLOSED, cleanTab, isBlank, loadSession, saveSession } from './session.js';
 import { SECRET_NAMES } from '../shared/settings.js';
@@ -492,6 +493,8 @@ async function start() {
         small.close(id);
         win.flashFrame(false);
       },
+      always: (id) => alwaysAllow(id),
+      knows: (site) => library.knows(site, (url) => siteOf(url, true)),
       attention: (tabId, message, id, title, answers) => {
         const out = background || win.isMinimized();
         const away = out || !win.isFocused();
@@ -526,7 +529,7 @@ async function start() {
         win.once('focus', () => win.flashFrame(false));
       },
       setSettings: (changes) => {
-        void applySettings(changes);
+        void changeSettings(changes);
         return store.settings;
       },
       setBackgroundImage: (file) => features.setBackgroundImage(file),
@@ -550,7 +553,7 @@ async function start() {
         if (del.range) return library.deleteWhere({ from: del.range === 'all' ? 1 : pages.rangeBounds(del.range).from });
         return 0;
       },
-      downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file })),
+      downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file, agent: d.agent })),
     },
   });
   const small = new SmallWindow(tabs, {
@@ -694,11 +697,20 @@ async function start() {
   tabs.on('change', () => {
     if (!closing && !saveTimer) saveTimer = setTimeout(saveNow, SESSION_SAVE_MS);
   });
+  const undo = new Undo();
+  library.bookmarksChanged = (what, before) => { if (before.length) undo.add(what, () => library.restoreBookmarks(before)); };
+  const undoLast = async () => {
+    const what = await undo.undo();
+    if (what.includes('bookmark')) features.reloadKeiroPages();
+    toast(what ? `Undone: ${what}` : 'Nothing to undo');
+    push();
+  };
   tabs.on('closed', (/** @type {import('./session.js').TabState} */ state) => {
     const clean = cleanTab(state);
     if (!clean || isBlank(clean) || closing) return;
     closedTabs.push(clean);
     if (closedTabs.length > MAX_CLOSED) closedTabs.shift();
+    undo.add('closed tab', () => reopenClosed(clean));
   });
   const ICON_TYPES = ['image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
   /** An icon URL as a small data: URL, or '' if it isn't a small image. @param {string} url */
@@ -952,7 +964,14 @@ async function start() {
     push();
     return after;
   };
-  handle('settings:set', applySettings);
+  /** A change someone asked for, which undo can take back. @param {Partial<import('../shared/settings.js').Settings>} changes */
+  const changeSettings = async (changes) => {
+    const before = store.settings;
+    const after = await applySettings(changes);
+    undo.settings(before, after, Object.keys(changes ?? {}), applySettings);
+    return after;
+  };
+  handle('settings:set', changeSettings);
   handle('secret:set', (name, value) => {
     if (!SECRET_NAMES.includes(name)) throw new Error('Unknown key');
     store.setSecret(name, str(value, 4000));
@@ -1507,7 +1526,7 @@ async function start() {
   };
   const features = registerFeatures({
     win, ui, tabs, store, handle, push, toast, notify: (o) => notices.show(o), menu: (items, at) => menus.show(items, at),
-    agentsRunning: () => !agents.paused && agents.connectedAgents().length > 0, stopAgents: () => agents.setPaused(true), togglePanel, focusAddress, reopenClosed, closedTabs, toggleBookmark, openSettings,
+    agentsRunning: () => !agents.paused && agents.connectedAgents().length > 0, stopAgents: () => agents.setPaused(true), togglePanel, focusAddress, reopenClosed, undoLast, undoNext: () => undo.next, allowDownload: (wc, entry) => agents.allowDownload(wc, entry), closedTabs, toggleBookmark, openSettings,
     saveSettings: (changes) => void applySettings(changes),
     forgetSpace: (id) => {
       userSessions.delete(id);
@@ -1544,6 +1563,7 @@ async function start() {
           { label: 'New private tab', accelerator: 'CmdOrCtrl+Shift+N', click: run['private-tab'] },
           { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: run['close-tab'] },
           { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: () => reopenClosed() },
+          { label: 'Undo last change', click: () => void undoLast() },
           { label: 'Open file', accelerator: 'CmdOrCtrl+O', click: run['open-file'] },
           { label: 'Command palette', accelerator: 'CmdOrCtrl+K', click: run.palette },
           { label: 'Address bar', accelerator: 'CmdOrCtrl+L', click: focusAddress },

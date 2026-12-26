@@ -11,7 +11,7 @@
 <a class="btn sm hot" href="https://github.com/__REPO__">GitHub</a></div></nav>
 <main class="doc"><div class="wrap narrow">
 <h1>Docs</h1>
-<p class="toc"><a href="#install">Install</a> · <a href="#update">Updates</a> · <a href="#connect">Connect agents</a> · <a href="#files">Open files</a> · <a href="#data">Your data</a> · <a href="#network">What leaves your computer</a> · <a href="#agents-data">Agents and your data</a></p>
+<p class="toc"><a href="#install">Install</a> · <a href="#update">Updates</a> · <a href="#connect">Connect agents</a> · <a href="#files">Open files</a> · <a href="#flows">Flows</a> · <a href="#terminal">Terminal</a> · <a href="#data">Your data</a> · <a href="#network">What leaves your computer</a> · <a href="#agents-data">Agents and your data</a></p>
 
 <h2 id="install">Install</h2>
 <ul><li><b>Windows:</b> run <code>Keiroid-Setup-&lt;version&gt;.exe</code>. Windows may say "Unknown publisher" for now: choose More info, then Run anyway. We have not bought a signing certificate yet. It registers Keiroid as a browser but never makes itself the default; Settings → General → Default browser opens Windows' Default apps.</li>
@@ -28,6 +28,12 @@
 <h2 id="files">Open files</h2>
 <p>Keiroid opens what Chromium can show: web pages, PDFs, images, text, video. Press Ctrl+O and pick one or several, paste a path into the address bar (quotes from "Copy as path" are fine), or drop files on the tab strip. Ctrl+U shows a page's source. "Save page as" is in the menu and keeps the images with it. Agents never open files on your computer; that stays a thing only you do.</p>
 
+<h2 id="flows">Flows</h2>
+<p>When an agent has finished something you will want again, save it: Settings → Flows, or tell the agent to. Keiroid repeats the steps itself, without a model, so a run costs no tokens. It can run on a schedule while Keiroid is open or in the tray, stops at the time and memory you set, and tells you when it fails or when the result changes. A step that no longer fits the page can be handed to an AI to mend. Every rule for agents holds in a flow too.</p>
+
+<h2 id="terminal">Terminal</h2>
+<p>Every agent tool also works as a command. Settings → Agents &amp; MCP → Manual setup has the line for your computer; it looks like <code>keiroid-mcp open https://example.com</code>. <code>keiroid-mcp tools</code> lists them, and tabs stay open between commands for 15 minutes.</p>
+
 <h2 id="data">Your data</h2>
 <p>Keiroid keeps everything in one folder per user, and has no server of its own. Where it is: Windows <code>%APPDATA%\Keiroid</code>, macOS <code>~/Library/Application Support/Keiroid</code>, Linux <code>~/.config/Keiroid</code>.</p>
 <table><thead><tr><th>What</th><th>Where and how</th></tr></thead><tbody>
@@ -42,6 +48,10 @@
 <tr><td>Open tabs</td><td>A session file, so Keiroid can reopen them. Web pages only, never private tabs.</td></tr>
 <tr><td>Ask panel chats</td><td>A local file. Delete a chat to delete it.</td></tr>
 <tr><td>Agent actions</td><td>On the Agent history page: the last 20,000 actions (time, page address and title, the control used, duration, why it failed) and every page an agent tab visited. What an agent typed is not kept. Screenshots from agent actions stay in memory only. All of it can be cleared.</td></tr>
+<tr><td>Keys for agents</td><td>API keys you save under Settings → Passwords. Encrypted like passwords. An agent asks for one by its name and Keiroid types it on the sites you chose; the agent never sees it.</td></tr>
+<tr><td>Flows and their runs</td><td>The steps, the sites, and how the last 30 runs went, in the local database. Passwords are not in them.</td></tr>
+<tr><td>Spaces, link rules, Boosts</td><td>In the settings file. A space with its own sign-ins has its own cookies, which go when you delete it.</td></tr>
+<tr><td>Files for agents</td><td>A file an agent wants waits in your temporary folder until you allow it, then goes to Downloads. If you say no it is deleted.</td></tr>
 <tr><td>Private tabs</td><td>In memory only. Closed means gone: no history, no cookies, no saved passwords.</td></tr>
 </tbody></table>
 <p>On Windows the uninstaller asks whether to delete this folder and keeps it unless you say yes. It also takes Keiroid out of the coding apps you connected. Elsewhere, delete the folder yourself.</p>
@@ -58,7 +68,7 @@
 <p><b>On search engines:</b> every engine sees your IP address when you search. Only Keiro is described as private here, because it is ours and zero data retention is a setting you control. For the others, privacy is their policy, not something Keiroid can guarantee. A VPN or Tor hides your IP.</p>
 
 <h2 id="agents-data">Agents and your data</h2>
-<p>An agent can only do what its control level allows, and everything it does is logged where you can read it. With the default "no stops" setting agents are not asked before acting, except to upload files or pay, so connect only tools you trust, and keep Ask mode for anything else. Page text is treated as data, never as instructions.</p>
+<p>An agent can only do what its control level allows, and everything it does is logged where you can read it. With the default "no stops" setting agents still ask before they pay, upload or download a file, send, post or delete something, and before they go from one of your own pages to a site you have never visited, since an address can carry what they read there. Keiroid knows buttons by their words and new sites by your history, so this is a net, not a wall: connect only tools you trust, and keep Ask mode for anything else. Page text is treated as data, never as instructions.</p>
 </div></main>
 <footer class="foot"><div class="wrap"><a class="maker" href="https://keirolabs.cloud"><img src="logo.svg" alt="" width="20" height="20">Made by KeiroLabs</a>
 <span><a href="https://keirolabs.cloud">keirolabs.cloud</a> · <a href="https://platform.keirolabs.cloud">Platform</a> · <a href="https://github.com/__REPO__/blob/main/LICENSE">Apache-2.0</a> · <a href="https://github.com/__REPO__/security/policy">Security</a></span></div></footer></body></html>

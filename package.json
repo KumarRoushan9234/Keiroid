@@ -22,6 +22,7 @@
     "e2e:sleep": "node test/sleep-e2e.mjs",
     "e2e:tray": "node test/tray-e2e.mjs",
     "e2e:dialogs": "node test/dialogs-e2e.mjs",
+    "e2e:extras": "node test/extras-e2e.mjs",
     "e2e:bridge": "node test/bridge-e2e.mjs",
     "e2e:permissions": "node test/permissions-e2e.mjs",
     "e2e:notify": "node test/notify-e2e.mjs",

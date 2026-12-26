@@ -8,6 +8,7 @@ const COMMANDS = [
   ['new-tab', 'New tab', 'Ctrl+T', 'plus'],
   ['private-tab', 'New private tab', 'Ctrl+Shift+N', 'mask'],
   ['reopen-tab', 'Reopen closed tab', 'Ctrl+Shift+T', 'reload'],
+  ['undo', 'Undo last change', '', 'reload'],
   ['open-file', 'Open file', 'Ctrl+O', 'folder'],
   ['close-tab', 'Close tab', 'Ctrl+W', 'x'],
   ['duplicate-tab', 'Duplicate tab', '', 'copy'],

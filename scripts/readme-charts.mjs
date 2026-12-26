@@ -76,7 +76,7 @@ function comparison() {
   const against = RIVALS.map((r) => { const t = tally(rows, [r.id]); return `| ${r.name} | ${t.ahead} | ${t.even} | ${t.behind} |`; });
   return ['✅ yes · ◐ partly · ❌ no · ❔ not checked, counted for nobody', '', ...lines, '',
     '**Row by row, how Keiroid compares**', '', '| Against | Keiroid ahead | Level | Keiroid behind |', '| --- | ---: | ---: | ---: |', ...against, '',
-    "Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, scheduled tasks, and on the first look at a single-page app."].join('\n');
+    "Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, and on the first look at a single-page app."].join('\n');
 }
 
 /** @param {string} text @param {string} start @param {string} end @param {string} body @returns {string} */

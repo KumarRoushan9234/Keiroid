@@ -57,12 +57,15 @@ export function httpsUpgrade(url, allowedHttp) {
   return parsed.toString();
 }
 
-/** The site (registrable domain) of a URL, or the host for IPs and local names. @param {string} url */
-export function siteOf(url) {
+/**
+ * The site (registrable domain) of a URL, or the host for IPs and local names.
+ * @param {string} url @param {boolean} [allowPrivateDomains]  Tell people who share a host apart (one.github.io, two.github.io).
+ */
+export function siteOf(url, allowPrivateDomains = false) {
   try {
     const { hostname, protocol } = new URL(url);
     if (protocol !== 'http:' && protocol !== 'https:') return '';
-    return getDomain(hostname) ?? hostname;
+    return getDomain(hostname, { allowPrivateDomains }) ?? hostname;
   } catch {
     return '';
   }

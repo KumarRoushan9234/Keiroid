@@ -1,7 +1,7 @@
 // The browser UI: tab strip, toolbar, agent bar and side panel. It renders whatever state main sends.
 // @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
 import { allEngines, engineByKeyword } from '../shared/engines.js';
-import { $, call, h, svg } from './dom.js';
+import { $, call, h, svg, undoKey } from './dom.js';
 import { initFind } from './find.js';
 import { initPalette } from './palette.js';
 import { downloadsPanel } from './downloads.js';
@@ -13,7 +13,7 @@ import { foldConsole } from '../shared/devlog.js';
 import { formatMemory } from '../shared/stats.js';
 import { PANEL } from '../shared/panel.js';
 import { wantsText } from '../shared/permissions.js';
-import { describeAction, duration, sessions } from '../shared/timeline.js';
+import { describeAction, duration, sessions, tokenText } from '../shared/timeline.js';
 import { stripOrder } from '../shared/groups.js';
 import { DEVICES, THROTTLE, screenSize } from '../shared/devices.js';
 
@@ -954,7 +954,7 @@ function timeline() {
         h('summary', {},
           h('span', { class: 'chev', icon: 'right' }),
           h('span', { class: 'who' }, g.agent),
-          h('span', { class: 'meta', title: g.peakMB ? `At most ${formatMemory(g.peakMB)} and ${g.peakCpu}% CPU` : null }, [g.entries.length, clock(g.start).slice(0, 5), g.peakMB ? formatMemory(g.peakMB) : ''].filter(Boolean).join(' · ')),
+          h('span', { class: 'meta', title: g.peakMB ? `At most ${formatMemory(g.peakMB)} and ${g.peakCpu}% CPU${g.tokens ? `. Answers were about ${tokenText(g.tokens)}` : ''}` : null }, [g.entries.length, clock(g.start).slice(0, 5), g.peakMB ? formatMemory(g.peakMB) : '', g.tokens ? tokenText(g.tokens) : ''].filter(Boolean).join(' · ')),
           g.denied + g.errors ? h('span', { class: 'bad' }, String(g.denied + g.errors)) : null,
           h('button', { class: 'icon', icon: 'trash', title: 'Delete this session', 'aria-label': 'Delete this session', onclick: (e) => { e.preventDefault(); call('agents:clear-log', g.agent, g.start, g.end); } })),
         h('ol', { class: 'steps' }, ...g.entries.slice().reverse().map(step)));
@@ -1079,6 +1079,7 @@ function devPanel() {
     list);
 }
 
+undoKey();
 window.keiroid.on('state', (next) => {
   state = next;
   render();

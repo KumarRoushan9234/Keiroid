@@ -32,14 +32,19 @@ import { cleanCode, codeMail, confirmMail } from '../shared/codes.js';
 import { extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite } from '../shared/hands-off.js';
 import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
-import { cleanLog, duration, matches, sessions } from '../shared/timeline.js';
+import { answerTokens, cleanLog, duration, matches, sessions, tokenText } from '../shared/timeline.js';
 import { AGENT_SETTINGS } from '../shared/settings.js';
-import { safeName, uniquePath } from '../shared/downloads.js';
+import { RISKY, safeName, uniquePath } from '../shared/downloads.js';
 import { BACKGROUNDS } from '../shared/backgrounds.js';
 import { allEngines, usableEngines } from '../shared/engines.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
+/** The name commands from a terminal connect with (native/bridge/src/terminal.rs, bin/terminal.js). */
+const TERMINAL = 'Terminal';
+/** A site, with people who share a host told apart. @param {string} url */
+const ownSite = (url) => wholeSite(url, true);
+const TERMINAL_IDLE_MS = 15 * 60_000;
 /** Most agent tabs left awake at once: older unused ones sleep, so a long task can't pile up renderers. */
 const AGENT_TAB_CAP = 6;
 /** Most wall time one `act` call may take, so a long batch can't run forever. */
@@ -111,7 +116,9 @@ function asExpression(code) {
  * @property {() => import('../shared/stats.js').Stats} stats
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
- * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
+ * @property {() => { name: string, url: string, state: string, file: string, agent?: string }[]} downloads
+ * @property {(site: string) => boolean} [knows]  Whether the user has been to a site.
+ * @property {(id: string) => Promise<string>} [always]  Allow that request, and its site from now on.
  * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always' | 'code') => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too, 'code' a box to type a code in); without, only they can do it, so the window comes up on this tab.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
@@ -202,6 +209,10 @@ export class Agents extends EventEmitter {
     this.sessions = new Map();
     /** The tabs each agent connection used, so they can be closed once it disconnects. @type {WeakMap<McpServer, Set<number>>} */
     this.used = new WeakMap();
+    /** What to tell the agent about files its tabs downloaded, per tab. @type {Map<number, string[]>} */
+    this.fileNotes = new Map();
+    /** Per connection: the sites it was on, and the last of the user's own pages it saw. @type {Map<string, { sites: Set<string>, own: { site: string, tab: number, sensitive: boolean } | null }>} */
+    this.been = new Map();
     /** Each connection's own id. @type {WeakMap<McpServer, string>} */
     this.connections = new WeakMap();
     /** Each connection's tools, to switch `account` with the hands-off setting. @type {WeakMap<McpServer, Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>>} */
@@ -360,6 +371,7 @@ export class Agents extends EventEmitter {
   finished(mcp) {
     // Nobody is left to collect the handoffs it started in the background.
     for (const [short, { connId }] of this.handoffs) if (connId === this.connections.get(mcp)) this.handoffs.delete(short);
+    this.been.delete(this.connections.get(mcp) ?? '');
     for (const id of this.used.get(mcp) ?? []) {
       const tab = this.tabs.get(id);
       if (tab?.owner === 'agent') tab.agentDone = Date.now();
@@ -469,11 +481,18 @@ export class Agents extends EventEmitter {
         await mcp.connect(transport);
         entry = { transport, mcp };
       }
+      this.keepTerminal(entry);
       await entry.transport.handleRequest(req, res, body);
     } catch (error) {
       console.error('Agent request failed:', error);
       if (!res.headersSent) res.writeHead(400).end();
     }
+  }
+
+  /** Commands from a terminal share a session that nobody closes: it ends some minutes after the last one. @param {{ transport: StreamableHTTPServerTransport, mcp: McpServer, end?: NodeJS.Timeout }} entry */
+  keepTerminal(entry) {
+    clearTimeout(entry.end);
+    if (entry.mcp.server.getClientVersion()?.name === TERMINAL) entry.end = setTimeout(() => void entry.transport.close(), TERMINAL_IDLE_MS);
   }
 
   /** @param {http.IncomingMessage} req */
@@ -685,16 +704,98 @@ export class Agents extends EventEmitter {
     const started = Date.now();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
+      const question = `${sentence(action)}${site && !action.includes(site) ? ` on ${site}` : ''}.`;
+      const always = Boolean(site && !once);
+      const stopChat = once ? undefined : this.askInChat(id, question, always);
       this.pending.set(id, {
         id, tabId: tab.id, agent, action, kind: 'approve', site, signin, once, started, until: started + APPROVAL_TIMEOUT_MS,
         resolve: (/** @type {boolean} */ ok) => {
           clearTimeout(timer);
+          stopChat?.();
           resolve(ok);
         },
       });
-      this.control?.attention(tab.id, `${sentence(action)}${site && !action.includes(site) ? ` on ${site}` : ''}.`, id, `${agent} is asking`, site && !once ? 'always' : 'once');
+      this.control?.attention(tab.id, question, id, `${agent} is asking`, always ? 'always' : 'once');
       this.changed();
     });
+  }
+
+  /**
+   * The same question in the chat of the agent's app, when the user switched that on and the app can show it. The first
+   * answer counts. Off by default: an app could answer by itself. @param {string} id @param {string} message @param {boolean} always
+   * @returns {(() => void) | undefined} takes the question back
+   */
+  askInChat(id, message, always) {
+    const conn = this.conn.getStore();
+    if (!conn || !this.store.settings.chatAnswers) return undefined;
+    const mcp = [...this.sessions.values()].find((s) => this.connections.get(s.mcp) === conn)?.mcp;
+    if (!mcp?.server.getClientCapabilities()?.elicitation) return undefined;
+    const stop = new AbortController();
+    const choices = always ? ['Yes', 'No', 'Always'] : ['Yes', 'No'];
+    mcp.server.elicitInput({
+      message: `Keiroid: ${message}`,
+      requestedSchema: { type: 'object', properties: { answer: { type: 'string', title: 'Allow it?', enum: choices } }, required: ['answer'] },
+    }, { signal: stop.signal, timeout: APPROVAL_TIMEOUT_MS }).then((reply) => {
+      // Closed without an answer: the question in Keiroid is still open.
+      if (reply.action === 'cancel' || !this.pending.has(id)) return;
+      const answer = reply.action === 'accept' ? reply.content?.answer : 'No';
+      if (answer === 'Always' && always) void this.control?.always?.(id);
+      else this.answer(id, answer === 'Yes');
+    }).catch(() => {}); // taken back, or the app can't show it after all: the question in Keiroid is still open
+    return () => stop.abort();
+  }
+
+  /**
+   * A file starts to download in an agent's tab: it waits until the user allows the site.
+   * @param {Electron.WebContents} wc @param {import('../shared/downloads.js').DownloadEntry} entry
+   */
+  async allowDownload(wc, entry) {
+    const tab = [...this.tabs.all.values()].find((t) => t.wc === wc);
+    if (tab?.owner !== 'agent') return false;
+    entry.agent = tab.agent || 'Agent';
+    const tell = (/** @type {string} */ note) => this.fileNotes.set(tab.id, [...(this.fileNotes.get(tab.id) ?? []), `\nThe file ${entry.name} ${note}`]);
+    if (!this.store.settings.agentDownloads) return tell('was not downloaded: the user has downloads by agents switched off.'), false;
+    if (RISKY.test(entry.name)) return tell('was not downloaded: agents never download programs.'), false;
+    const site = siteOf(tab.wc.getURL()) || siteOf(entry.url.replace(/^blob:/, ''));
+    const rule = siteRuleFor(this.store.settings.siteRules, `https://${site}`);
+    if (rule === 'block') return tell('was not downloaded: the user blocked agents on this site.'), false;
+    if (rule === 'allow') return tell('is downloading. The downloads tool says when it is there (call more for it first).'), true;
+    tell('waits for the user to allow the download. The downloads tool says when it is there (call more for it first).');
+    const size = entry.total ? ` (${entry.total < 1e6 ? `${Math.ceil(entry.total / 1000)} KB` : `${Math.round(entry.total / 1e6)} MB`})` : '';
+    return this.ask(tab, entry.agent, `download ${entry.name}${size}`, { site: site || undefined });
+  }
+
+  /** Remember where an agent has been, and the last of the user's own pages it saw. @param {string} connId @param {number | undefined} tabId */
+  beenTo(connId, tabId) {
+    const tab = tabId === undefined ? undefined : this.tabs.get(tabId);
+    const url = tab && !tab.internal && !tab.wc.isDestroyed() ? tab.wc.getURL() : '';
+    const site = ownSite(url);
+    if (!tab || !site) return;
+    const been = this.been.get(connId) ?? { sites: new Set(), own: null };
+    been.sites.add(site);
+    const lent = [...this.store.settings.signInLent, ...this.store.settings.signInSites].some((s) => ownSite(`https://${s}`) === site);
+    const own = tab.owner !== 'agent' || lent;
+    // Signing in with Google passes through its account pages: nothing of the user's is read there.
+    if (own && !isLocalDev(url) && !isGoogleAccounts(url)) been.own = { site, tab: tab.id, sensitive: Boolean(been.own?.sensitive) || isSensitiveSite(siteOf(url)) };
+    this.been.set(connId, been);
+  }
+
+  /**
+   * An address can carry what an agent has read. Once it has seen one of the user's own pages, going to a site neither of
+   * them has been to needs a yes. @param {string} url @param {string} agent @param {string} connId
+   */
+  async takeAlong(url, agent, connId) {
+    const been = this.been.get(connId);
+    const site = ownSite(url);
+    if (!been?.own || !site || !this.store.settings.askNewSites || isLocalDev(url) || been.sites.has(site)) return;
+    // Hands-off already covers new sites, except with what a bank or mailbox showed.
+    if (this.handsOff(agent) && !been.own.sensitive) return;
+    if (this.siteRule(url) === 'allow' || site === ownSite(this.allowedUrl('two words')) || this.control?.knows?.(site)) return;
+    const tab = this.tabs.get(been.own.tab) ?? this.tabs.active;
+    if (!tab || !(await this.ask(tab, agent, `go from your ${been.own.site} page to ${site}, a site you have never visited`, { site }))) {
+      throw new Refused(`The user said no to opening ${site} after reading their ${been.own.site} page.`);
+    }
+    been.sites.add(site);
   }
 
   /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer, nor an agent they left out. @param {string} agent */
@@ -884,6 +985,8 @@ export class Agents extends EventEmitter {
    */
   announcePopups(tabId, result) {
     if (tabId === undefined || !Array.isArray(result?.content)) return;
+    for (const note of this.fileNotes.get(tabId) ?? []) result.content.push({ type: 'text', text: note });
+    this.fileNotes.delete(tabId);
     for (const popup of this.tabs.all.values()) {
       if (popup.opener !== tabId || popup.announced) continue;
       popup.announced = true;
@@ -1285,9 +1388,11 @@ export class Agents extends EventEmitter {
         used();
         if (!opts.name && !result.isError) this.did({ conn: connId, agent, tool, tab: ctx.tab, args, spots });
         await this.hideSecrets(ctx.tab, result);
-        this.announcePopups(tabId, result);
+        this.announcePopups(ctx.tab, result);
         this.tellLater(agent, connId, result);
-        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
+        // A flow only does what the user saved.
+        if (!opts.name) this.beenTo(connId, ctx.tab);
+        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, tokens: answerTokens(result), ...where(), ...this.control?.load?.() });
         if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
         return result;
       } catch (error) {
@@ -1333,8 +1438,9 @@ export class Agents extends EventEmitter {
       description: 'Get a page as clean markdown through KeiroLabs, without opening a tab.',
       inputSchema: { url: z.string().url() },
       annotations: { readOnlyHint: true, openWorldHint: true },
-    }, guarded('extract', (a) => a.url, async ({ url }) => {
+    }, guarded('extract', (a) => a.url, async ({ url }, agent) => {
       this.checkSite(url);
+      await this.takeAlong(url, agent, connId);
       if (isPrivateHost(new URL(url).hostname)) throw new Refused('That page is on this computer or its own network. Open it in a tab instead.');
       const page = await keiro.extract(this.store.secret('keiroKey'), url, this.store.settings.keiroZdr);
       return text(formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }));
@@ -1345,7 +1451,7 @@ export class Agents extends EventEmitter {
       inputSchema: { url: z.string().url(), max_chars: z.number().int().min(1000).max(200_000).optional() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('crawl', (a) => a.url, async ({ url, max_chars }, agent) => {
-      this.allowedUrl(url);
+      await this.takeAlong(this.allowedUrl(url), agent, connId);
       let privateTarget = false;
       const fetched = await crawl(url).catch((error) => { privateTarget = error instanceof PrivateAddressError; return null; });
       if (fetched) {
@@ -1403,6 +1509,7 @@ ${formatRead(page, max_chars)}`);
       },
     }, guarded('open', (a) => a.url, async ({ url, max_chars, name, signed_in }, agent, ctx) => {
       const target = this.allowedUrl(url);
+      await this.takeAlong(target, agent, connId);
       await this.slowDown(target);
       this.tabs.capAgentTabs(AGENT_TAB_CAP);
       const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
@@ -1718,6 +1825,7 @@ ${formatRead(page, max_chars)}`);
     }, guarded('navigate', (a) => a.to, async ({ tab: id, to, hard }, agent) => {
       const t = await this.usableTab(id);
       const target = ['back', 'forward', 'reload'].includes(to) ? '' : this.allowedUrl(to);
+      if (target) await this.takeAlong(target, agent, connId);
       await this.approve(t, agent, `go to ${to}`);
       await this.slowDown(target || t.wc.getURL());
       const history = t.wc.navigationHistory;
@@ -2190,7 +2298,7 @@ ${formatRead(page, max_chars)}`);
       return text([
         `Computer: ${pc.memoryMB} of ${pc.totalMB} MB memory in use, ${pc.cpu}% CPU (${pc.cores} cores)`,
         `Keiroid: ${s.memory} MB, ${s.cpu}% of one core`,
-        ...(mine?.peakMB ? [`Your session since ${new Date(mine.start).toISOString()}: at most ${mine.peakMB} MB, ${mine.peakCpu}% of one core`] : []),
+        ...(mine?.peakMB ? [`Your session since ${new Date(mine.start).toISOString()}: at most ${mine.peakMB} MB, ${mine.peakCpu}% of one core${mine.tokens ? `; answers added about ${tokenText(mine.tokens)}` : ''}`] : []),
         ...s.processes.map(line),
       ].join('\n'));
     }));
@@ -2216,12 +2324,10 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('downloads', {
-      description: 'List the user\'s downloads (full control only). Agents can\'t download files themselves.',
+      description: 'Files you downloaded: click a link to one, the user allows it, and it is saved. With full control, the user\'s downloads too.',
       annotations: { readOnlyHint: true },
-    }, guarded('downloads', () => '', async () => {
-      needFull();
-      return text(control.downloads().map((d) => `${d.state.padEnd(11)} ${d.name}  ${d.url}`).join('\n') || 'No downloads.');
-    }));
+    }, guarded('downloads', () => '', async (/** @type {any} */ _args, /** @type {string} */ agent) => text(control.downloads().filter((d) => this.full || d.agent === agent)
+      .map((d) => `${d.state.padEnd(11)} ${d.name}  ${d.agent === agent && d.state === 'completed' ? d.file : d.url}`).join('\n') || 'No downloads.')));
   }
 
   /** @param {boolean} [withLog] The timeline is sent only while a panel shows it: it is the largest part of the state. */

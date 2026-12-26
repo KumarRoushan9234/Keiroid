@@ -5,6 +5,7 @@
 mod discovery;
 mod http;
 mod launch;
+mod terminal;
 
 use discovery::Found;
 use serde_json::{json, Value};
@@ -36,6 +37,8 @@ struct Session {
 struct Bridge {
     config: launch::Config,
     caller: Mutex<Value>,
+    /// The app can show the person a question in its chat.
+    can_ask: Mutex<bool>,
     session: Mutex<Option<Session>>,
     launched: Mutex<bool>,
     /// Requests the app took back: their answers are dropped.
@@ -54,7 +57,8 @@ impl Bridge {
     /// Open a session with the running browser.
     fn handshake(&self, found: &Found) -> Result<Session, http::Error> {
         let caller = self.caller.lock().unwrap().clone();
-        let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": PROTOCOLS[0], "capabilities": {}, "clientInfo": caller } });
+        let can = if *self.can_ask.lock().unwrap() { json!({ "elicitation": {} }) } else { json!({}) };
+        let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": PROTOCOLS[0], "capabilities": can, "clientInfo": caller } });
         let reply = http::post(found, "", &hello, Some(HANDSHAKE_LIMIT))?;
         let id = reply.session.clone();
         reply.answer(&json!(0))?;
@@ -94,11 +98,13 @@ impl Bridge {
         *launched
     }
 
-    /// Pass on the browser's own messages: tools switched on or off.
+    /// Pass on the browser's own messages: tools switched on or off, and questions for the person (or taking one back).
     fn listen(&self, session: &Session) {
         let _ = http::listen(&session.found, &session.id, |message| {
             if message["method"] == "notifications/tools/list_changed" {
                 self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+            } else if message["method"] == "elicitation/create" || message["method"] == "notifications/cancelled" {
+                self.send(&message);
             }
         });
     }
@@ -130,8 +136,17 @@ impl Bridge {
         }
     }
 
+    /// The app's answer to a question goes to the browser that asked. If it is gone, so is the question.
+    fn pass_answer(&self, answer: &Value) {
+        let session = self.session.lock().unwrap().clone();
+        if let Some(session) = session {
+            let _ = http::post(&session.found, &session.id, answer, Some(HANDSHAKE_LIMIT));
+        }
+    }
+
     fn initialize(&self, request: &Value) -> Value {
         let params = &request["params"];
+        *self.can_ask.lock().unwrap() = params["capabilities"]["elicitation"].is_object();
         if params["clientInfo"].is_object() {
             *self.caller.lock().unwrap() = params["clientInfo"].clone();
         }
@@ -185,10 +200,15 @@ fn main() {
         config: launch::Config::load(),
         caller: Mutex::new(json!({ "name": "keiroid-mcp", "version": env!("CARGO_PKG_VERSION") })),
         session: Mutex::new(None),
+        can_ask: Mutex::new(false),
         launched: Mutex::new(false),
         cancelled: Mutex::new(HashSet::new()),
         out: Mutex::new(io::stdout()),
     });
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if !words.is_empty() {
+        std::process::exit(terminal::run(&bridge, &words));
+    }
     for line in io::stdin().lock().split(b'\n') {
         let Ok(line) = line else { break };
         if line.iter().all(u8::is_ascii_whitespace) {
@@ -203,8 +223,11 @@ fn main() {
         } else if message["method"] == "initialize" {
             // Answered here, in order: what follows depends on who is calling.
             bridge.handle(message);
-        } else if message["id"].is_null() || message["method"].is_null() {
-            continue; // other notifications, and answers to questions we never ask
+        } else if message["id"].is_null() {
+            continue; // other notifications
+        } else if message["method"].is_null() {
+            let bridge = Arc::clone(&bridge);
+            spawn(move || bridge.pass_answer(&message));
         } else {
             let bridge = Arc::clone(&bridge);
             spawn(move || bridge.handle(message));

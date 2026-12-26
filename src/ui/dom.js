@@ -42,3 +42,12 @@ export function bytes(n) {
   }
   return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
 }
+
+/** Ctrl+Z outside a text box takes back the last closed tab, setting or bookmark change. */
+export function undoKey() {
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    e.preventDefault();
+    call('command', 'undo');
+  });
+}

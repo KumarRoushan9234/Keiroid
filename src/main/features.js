@@ -6,13 +6,12 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { NEW_TAB, fileUrlOf } from '../shared/address.js';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from '../shared/backgrounds.js';
-import { Downloads, safeName } from '../shared/downloads.js';
+import { Downloads, RISKY, safeName } from '../shared/downloads.js';
 import { readPage } from './reader.js';
 import { Boosts } from './boosts.js';
 import { COLOR_NAMES, Spaces } from './spaces.js';
 
 /** Files that can run code when opened: ask before opening them. */
-const RISKY = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|jar|reg|cpl|dll|sh|command|app|dmg|pkg|deb|rpm|appimage)$/i;
 const MAX_ARTICLES = 20;
 /** How many closed tabs the menu lists. */
 const MAX_CLOSED_SHOWN = 15;
@@ -39,6 +38,9 @@ const KEIRO_LINKS = [
  * @property {(name: string) => void} togglePanel
  * @property {() => void} focusAddress
  * @property {(which?: import('./session.js').TabState) => void} reopenClosed
+ * @property {() => Promise<void>} undoLast
+ * @property {import('../shared/downloads.js').AskAgentDownload} allowDownload  Whether an agent may download a file.
+ * @property {() => string} undoNext  What undo would take back, or ''.
  * @property {() => boolean} agentsRunning
  * @property {() => void} stopAgents
  * @property {(changes: Partial<import('../shared/settings.js').Settings>) => void} saveSettings
@@ -66,6 +68,7 @@ export function registerFeatures(ctx) {
     file: path.join(userData, 'downloads.json'),
     folder: () => process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'),
     ask: () => store.settings.askWhereToSave,
+    allowed: ctx.allowDownload,
     choose: (suggested) => dialog.showSaveDialogSync(win, { defaultPath: suggested }),
   });
   downloads.attach(ctx.sessions.user, 'user');
@@ -284,6 +287,7 @@ export function registerFeatures(ctx) {
     'new-tab': () => { tabs.create(NEW_TAB); ctx.focusAddress(); },
     'private-tab': newPrivateTab,
     'reopen-tab': () => ctx.reopenClosed(),
+    undo: () => ctx.undoLast(),
     // Any file: web pages, PDFs, pictures and text show in a tab; what Chromium can't show downloads, as it does anywhere.
     'open-file': async () => {
       const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Open file', properties: ['openFile', 'multiSelections'] });
@@ -346,6 +350,7 @@ export function registerFeatures(ctx) {
       item('New tab', 'new-tab', 'plus', 'CmdOrCtrl+T'),
       item('New private tab', 'private-tab', 'mask', 'CmdOrCtrl+Shift+N'),
       item('Reopen closed tab', 'reopen-tab', 'history', 'CmdOrCtrl+Shift+T'),
+      ...(ctx.undoNext() ? [item(`Undo: ${ctx.undoNext()}`, 'undo', 'reload')] : []),
       ...(ctx.closedTabs.length > 1 ? [{ label: 'Closed tabs', icon: 'history', submenu: ctx.closedTabs.slice(-MAX_CLOSED_SHOWN).reverse().map((t) => ({ label: t.entries[t.index].title || hostLabel(t.entries[t.index].url), click: () => ctx.reopenClosed(t) })) }] : []),
       ...(spaces.all.length === 1 ? [{ label: 'New space', icon: 'layout', submenu: spaces.newItems() }] : []),
       item('Open file', 'open-file', 'folder', 'CmdOrCtrl+O'),

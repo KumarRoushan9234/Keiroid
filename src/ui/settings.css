@@ -232,3 +232,4 @@ details.app > summary.row { flex-wrap: nowrap; }
 .row .actions:has(> .muted) { align-items: center; gap: 8px; }
 .form.add { grid-template-columns: 1fr auto; }
 .actions:has(.switch, .swatch) { align-items: center; gap: 8px; }
+.row:has(> .switch) { flex-wrap: nowrap; }

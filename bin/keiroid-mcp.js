@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ElicitRequestSchema, ListToolsRequestSchema, ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { INSTRUCTIONS } from '../src/shared/agent-rules.js';
 import { NAME, SERVER } from '../src/shared/brand.js';
+import { runCommand } from './terminal.js';
 
 const NOT_RUNNING = `${NAME} is not running, or its agent server is off. Open ${NAME} and try again.`;
 const LEGACY_FOLDERS = ['Keiro', 'Wayline', 'Keiro Browser'];
@@ -45,6 +46,9 @@ const server = new Server({ name: SERVER, version: '0.1.0' }, { capabilities: { 
 let browser = null;
 
 const LAUNCH_WAIT_MS = 30_000;
+const QUESTION_MS = 120_000;
+/** Given on the command line: one tool call instead of a server (see terminal.js). */
+const words = process.argv.slice(2);
 let launched = false;
 
 /**
@@ -72,7 +76,10 @@ async function launch() {
 /** @param {{ url: string, token: string }} found */
 async function tryConnect(found) {
   const caller = server.getClientVersion();
-  const client = new Client({ name: caller?.name ?? 'keiroid-mcp', version: caller?.version ?? '0.1.0' });
+  // An app that can show questions in its chat gets the ones Keiroid asks, if the user wants that.
+  const elicitation = server.getClientCapabilities()?.elicitation;
+  const client = new Client({ name: words.length ? 'Terminal' : caller?.name ?? 'keiroid-mcp', version: caller?.version ?? '0.1.0' }, { capabilities: elicitation ? { elicitation: {} } : {} });
+  if (elicitation) client.setRequestHandler(ElicitRequestSchema, (request, { signal }) => server.elicitInput(/** @type {any} */ (request.params), { signal, timeout: QUESTION_MS }));
   const transport = new StreamableHTTPClientTransport(new URL(found.url), {
     requestInit: { headers: { Authorization: `Bearer ${found.token}` } },
   });
@@ -139,6 +146,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 });
 
+if (words.length) process.exit(await runCommand(words, connect));
 await server.connect(new StdioServerTransport());
 
 // The app closed us: end the session in Keiroid, or it stays listed there as connected.

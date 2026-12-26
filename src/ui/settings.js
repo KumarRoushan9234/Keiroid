@@ -3,7 +3,7 @@
 import { BACKGROUNDS, CANVAS, PALETTES, canvasQuery, customGradient } from '../shared/backgrounds.js';
 import { EFFECTS, fromQuery, start as startBackground } from '../page/bg/engine.js';
 import { copyBlock, switchButton } from './controls.js';
-import { $, call, cleanError, h } from './dom.js';
+import { $, call, cleanError, h, undoKey } from './dom.js';
 import { boostsSection } from './settings-boosts.js';
 import { flowsSection } from './settings-flows.js';
 import { homeSection } from './settings-home.js';
@@ -460,6 +460,8 @@ function agents(s) {
   const b = state.bridge;
   const envFlags = Object.entries(b.env).map(([k, v]) => `-e ${k}=${v} `).join('');
   const stdio = `claude mcp add keiroid ${envFlags}-- "${b.command}" ${b.args.map((x) => `"${x}"`).join(' ')}`;
+  // One command from a terminal, without any agent app.
+  const terminal = `& "${b.command}" ${b.args.map((x) => `"${x}" `).join('')}open https://example.com`;
   const server = Object.keys(b.env).length ? { command: b.command, args: b.args, env: b.env } : { command: b.command, args: b.args };
   const json = JSON.stringify({ mcpServers: { keiroid: server } }, null, 2);
   return [
@@ -468,8 +470,11 @@ function agents(s) {
         button(a.paused ? 'Resume' : 'Stop', () => call('agents:pause', !a.paused), a.paused ? 'primary' : 'danger')) : null,
       a.enabled && !a.connected.length && a.paused ? row('Paused', button('Resume', () => call('agents:pause', false), 'primary')) : null),
     a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), row(h('div', { class: 'label' }, 'Tools agents see', h('div', { class: 'sub' }, 'Fewer tools cost less on every call. Agents ask for the rest')), seg('agentTools', [['core', 'Everyday'], ['all', 'All']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
-      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads, paying and the switch below ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads'),
-      row('Ask before sending, posting or deleting', switchButton(s.askFinal, () => set({ askFinal: !s.askFinal })))) : null,
+      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads, paying and the switches below ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads'),
+      row('Ask before sending, posting or deleting', switchButton(s.askFinal, () => set({ askFinal: !s.askFinal }))),
+      row('Ask before taking your data to a new site', switchButton(s.askNewSites, () => set({ askNewSites: !s.askNewSites })), 'After an agent reads your own pages'),
+      row('Let agents download files', switchButton(s.agentDownloads, () => set({ agentDownloads: !s.agentDownloads })), 'Each site asks once. Never programs'),
+      row('Answer in the agent’s chat too', switchButton(s.chatAnswers, () => set({ chatAnswers: !s.chatAnswers })), 'Only for agents you trust: their app passes on your answer. Paying stays here')) : null,
     ...(a.enabled ? handsOff(s) : []),
     a.enabled ? sites(s) : null,
     a.enabled ? signIns(s) : null,
@@ -479,6 +484,7 @@ function agents(s) {
       h('div', { class: 'pad stack' },
         copyBlock(stdio, stdio, () => toast('Copied')),
         copyBlock(json, json, () => toast('Copied')),
+        copyBlock(terminal, terminal, () => toast('Copied')),
         copyBlock(a.url, a.url, () => toast('Copied')),
         copyBlock(`Authorization: Bearer ${a.token}`, 'Authorization: Bearer ••••••••', () => toast('Copied'))))) : null,
   ];
@@ -684,4 +690,5 @@ window.keiroid.on('state', (next) => {
   else render();
 });
 window.keiroid.on('toast', toast);
+undoKey();
 window.keiroid.on('open-section', (name) => (location.hash = name));
