@@ -1,5 +1,5 @@
 // Flows: what an agent did once, kept as steps Keiroid repeats without an AI. Pure and tested directly: which steps are kept,
-// how one reads, and the same steps as a Playwright test. Running and storing them is in main/flows.js.
+// how one reads, when it runs by itself, and the same steps as a Playwright test. Running and storing them is in main/flows.js.
 
 /**
  * How a step finds its control again: what it is and says, which one when several say the same, and where it sits.
@@ -13,6 +13,53 @@
  * @property {Record<string, Spot>} [spots]  The control behind each ref argument.
  * @property {number} [opens]  The tab a click opened.
  */
+
+/**
+ * When a flow runs by itself, what it may use, and when the user hears of it.
+ * @typedef {object} Plan
+ * @property {'' | 'quarter' | 'hour' | 'day' | 'week'} every
+ * @property {string} at      For day and week: the time, as 09:30.
+ * @property {number} day     For week: 0 is Sunday.
+ * @property {'failed' | 'change' | 'always'} tell  Failures are always told.
+ * @property {number} minutes The longest a run may take.
+ * @property {number} memory  MB its pages may use together. 0 = no limit.
+ * @property {boolean} fix    Let the agent of the Ask panel fix a step that fails.
+ */
+/** @type {Plan} */
+export const NO_PLAN = { every: '', at: '09:00', day: 1, tell: 'failed', minutes: 10, memory: 0, fix: false };
+const EVERY_MS = { quarter: 15 * 60_000, hour: 60 * 60_000 };
+export const RUN_MINUTES = [2, 5, 10, 30];
+export const RUN_MEMORY = [0, 500, 1000, 2000];
+
+/** A plan with every value checked. @param {unknown} input @param {Plan} [now] @returns {Plan} */
+export function cleanPlan(input, now = NO_PLAN) {
+  const p = /** @type {Record<string, unknown>} */ (input && typeof input === 'object' ? input : {});
+  const one = (/** @type {readonly unknown[]} */ of, /** @type {unknown} */ v, /** @type {any} */ or) => (of.includes(v) ? v : or);
+  return {
+    every: one(['', 'quarter', 'hour', 'day', 'week'], p.every, now.every),
+    at: typeof p.at === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(p.at) ? p.at : now.at,
+    day: one([0, 1, 2, 3, 4, 5, 6], p.day, now.day),
+    tell: one(['failed', 'change', 'always'], p.tell, now.tell),
+    minutes: one(RUN_MINUTES, p.minutes, now.minutes),
+    memory: one(RUN_MEMORY, p.memory, now.memory),
+    fix: typeof p.fix === 'boolean' ? p.fix : now.fix,
+  };
+}
+
+/** The next time a plan is due after a moment, in the computer's own time; 0 when it has none. @param {Plan} plan @param {number} after */
+export function nextRun(plan, after) {
+  if (!plan.every) return 0;
+  if (plan.every === 'quarter' || plan.every === 'hour') return after + EVERY_MS[plan.every];
+  const [hours, minutes] = plan.at.split(':').map(Number);
+  const next = new Date(after);
+  next.setHours(hours, minutes, 0, 0);
+  // Day by day, not 24 hours at a time: a day the clock changes is longer or shorter.
+  while (next.getTime() <= after || (plan.every === 'week' && next.getDay() !== plan.day)) {
+    next.setDate(next.getDate() + 1);
+    next.setHours(hours, minutes, 0, 0);
+  }
+  return next.getTime();
+}
 
 /** Tools a flow can repeat. Anything else an agent called was for the agent: finding out, not doing. */
 const STEPS = new Set(['open', 'navigate', 'click', 'type', 'choose', 'press', 'hover', 'drag', 'scroll', 'wait', 'dialog', 'account', 'handoff', 'read', 'run_js', 'upload']);
@@ -68,14 +115,6 @@ export function sayStep({ do: tool, args, spots = {} }) {
 
 /** What a run found, without the wrapping agents get around page text. @param {string} output */
 export const answerOf = (output) => (/<untrusted_page>\n([\s\S]*?)\n?<\/untrusted_page>/.exec(output)?.[1] ?? output).trim();
-
-/** The sites a flow opens by address. @param {Step[]} steps @returns {string[]} */
-export function sitesOf(steps) {
-  const hosts = steps.flatMap((s) => {
-    try { return [new URL(String(s.args.url ?? s.args.to ?? '')).host]; } catch { return []; }
-  });
-  return [...new Set(hosts.filter(Boolean))];
-}
 
 // ---------- Playwright ----------
 

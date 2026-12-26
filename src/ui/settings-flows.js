@@ -1,6 +1,7 @@
 // Settings → Flows: jobs agents did once that Keiroid can repeat, and how every run went. Called by settings.js with its building blocks.
 // @ts-nocheck: runs in the sandboxed renderer with window.keiroid from preload.cjs.
-import { answerOf } from '../shared/flows.js';
+import { RUN_MEMORY, RUN_MINUTES, answerOf } from '../shared/flows.js';
+import { switchButton } from './controls.js';
 import { call, h } from './dom.js';
 
 /** What is open, kept between renders: a flow's id, and the runs unfolded in it. */
@@ -42,9 +43,31 @@ async function all(kit, draw) {
         h('div', { class: 'row add' }, name, button('Save as flow', save, 'primary')));
     })) : null,
     flows.length ? group('Flows', ...flows.map((f) => row(
-      h('button', { class: 'label open', onclick: () => show(f.id) }, f.name, h('div', { class: 'sub' }, f.last ? `${f.steps} steps · ${when(f.last.at)}` : `${f.steps} steps`)),
+      h('button', { class: 'label open', onclick: () => show(f.id) }, f.name, h('div', { class: 'sub' }, `${f.steps} steps${f.next ? ` · Next ${nextTime(f.next)}` : f.last ? ` · ${when(f.last.at)}` : ''}`)),
       h('span', { class: 'actions' }, f.last ? resultBadge(kit, f.last) : null, runButton(kit, f.id))))) : null,
     flows.length || recent.length ? null : h('div', { class: 'none' }, h('span', { class: 'glyph', icon: 'play' }), 'No flows yet'),
+  ];
+}
+
+const DAYS = [1, 2, 3, 4, 5, 6, 0].map((d) => [d, new Date(2026, 1, 1 + d).toLocaleDateString([], { weekday: 'long' })]);
+const nextTime = (at) => new Date(at).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+/** When it runs by itself, what it tells, and what it may use. */
+function planGroups({ group, row, fail }, flow) {
+  const { plan } = flow;
+  const put = (changes) => call('flows:plan', flow.id, changes).catch(fail);
+  const pick = (key, label, options) => h('select', { 'aria-label': label, onchange: (e) => { e.target.blur(); put({ [key]: options[e.target.selectedIndex][0] }); } }, ...options.map(([value, name]) => h('option', { value: String(value), selected: plan[key] === value }, name)));
+  const timed = plan.every === 'day' || plan.every === 'week';
+  return [
+    group('Runs by itself',
+      row(h('div', { class: 'label' }, 'Every', flow.next ? h('div', { class: 'sub' }, `Next ${nextTime(flow.next)}`) : null), h('div', { class: 'inline' },
+        pick('every', 'Every', [['', 'Never'], ['quarter', '15 minutes'], ['hour', 'Hour'], ['day', 'Day'], ['week', 'Week']]),
+        plan.every === 'week' ? pick('day', 'Day', DAYS) : null,
+        timed ? h('input', { class: 'text time', type: 'time', value: plan.at, 'aria-label': 'Time', onchange: (e) => { e.target.blur(); put({ at: e.target.value }); } }) : null)),
+      plan.every ? row('Tell me', pick('tell', 'Tell me', [['failed', 'When it fails'], ['change', 'When the result changes'], ['always', 'Every time']])) : null,
+      plan.every ? row('Let AI fix a failed step', switchButton(plan.fix, () => put({ fix: !plan.fix }), 'Let AI fix a failed step'), 'Uses the agent of the Ask panel') : null),
+    group('Limits', row('Time', pick('minutes', 'Time', RUN_MINUTES.map((m) => [m, `${m} minutes`]))), row('Memory', pick('memory', 'Memory', RUN_MEMORY.map((m) => [m, m ? `${m} MB` : 'None']))),
+      row('Sites', h('span', { class: 'muted' }, flow.sites.join(', ')))),
   ];
 }
 
@@ -59,7 +82,7 @@ async function one(kit, draw) {
   const runs = await Promise.all(flow.runs.map(async (r) => ({ ...r, details: unfolded.has(r.id) ? await call('flows:steps', r.id) : null })));
   const name = h('input', { class: 'text title', value: flow.name, 'aria-label': 'Name', maxlength: 60, onchange: (e) => call('flows:rename', flow.id, e.target.value).catch((error) => { e.target.value = flow.name; fail(error); }) });
   return [
-    h('div', { class: 'flow-head' }, h('button', { class: 'icon', icon: 'back', title: 'All flows', 'aria-label': 'All flows', onclick: back }), name, runButton(kit, flow.id)),
+    h('div', { class: 'flow-head' }, h('button', { class: 'icon', icon: 'back', title: 'All flows', 'aria-label': 'All flows', onclick: back }), name, newest?.result === 'failed' ? button('Fix with AI', () => call('flows:fix', flow.id).catch(fail)) : null, runButton(kit, flow.id)),
     runs.length ? group('Runs', ...runs.map((r) => h('details', { class: 'app', open: Boolean(r.details), ontoggle: (e) => {
       if (e.target.open === unfolded.has(r.id)) return;
       if (e.target.open) unfolded.add(r.id); else unfolded.delete(r.id);
@@ -72,6 +95,7 @@ async function one(kit, draw) {
         h('div', { class: 'label' }, `${s.n}. ${s.says}`, h('div', { class: 'sub' }, s.note ? `${seconds(s.ms)} · ${s.note}` : seconds(s.ms))))),
       r.output ? h('pre', { class: 'output selectable' }, answerOf(r.output)) : null) : null))) : null,
     group('Steps', stepList(flow.steps)),
+    ...planGroups(kit, flow),
     group('', h('div', { class: 'row' }, h('div', { class: 'label' }, 'Playwright test'), button('Copy', () => call('flows:playwright', flow.id).then(() => toast('Copied'), fail))),
       h('div', { class: 'row' }, h('div', { class: 'label' }, 'Delete this flow'), deleteButton(() => call('flows:remove', flow.id).then(back, fail)))),
   ];

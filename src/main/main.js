@@ -48,7 +48,7 @@ import { googleSignedIn } from './signins.js';
 import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
 import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
-import { playwright, sayStep } from '../shared/flows.js';
+import { answerOf, playwright, sayStep } from '../shared/flows.js';
 import { summarize } from '../shared/stats.js';
 import { GUARD_FILE } from './secrets.js';
 import { chromiumSwitches } from '../shared/switches.js';
@@ -434,7 +434,7 @@ async function start() {
   // A notification left in Windows' list from before: its own click handler is gone, so just show the window. Its buttons answer without it.
   if (process.platform === 'win32') Notification.handleActivation(({ type }) => { if (type !== 'action') showWindow(); });
   // Autonomous mode, or "keep running": closing the window hides it, and agents keep the browser.
-  const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto';
+  const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto' || Boolean(agents.flows?.scheduled);
   let toldHidden = false;
   app.on('before-quit', () => (quitting = true));
   win.on('close', (e) => {
@@ -529,7 +529,7 @@ async function start() {
     theme: currentTheme, request: (id) => agents.state().pending.find((p) => p.id === id),
   });
   agents.on('change', () => small.send());
-  const flows = new Flows({ db: library.db, agents, tabs });
+  const flows = new Flows({ db: library.db, agents, tabs, memoryOf: (ids) => measure().processes.filter((p) => p.tabs.some((t) => ids.includes(t))).reduce((sum, p) => sum + p.memory, 0) });
   agents.flows = flows;
   const updater = new Updater();
   let panel = '';
@@ -709,6 +709,17 @@ async function start() {
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
   flows.on('change', push);
+  win.on('closed', flows.start());
+  flows.on('scheduled', (/** @type {import('./flows.js').Flow} */ flow, /** @type {import('./flows.js').Run} */ run, /** @type {boolean} */ changed) => {
+    const { tell, fix } = flow.plan;
+    const look = { label: 'Look', run: () => { showWindow(); openSettings('flows'); } };
+    if (run.result === 'failed') {
+      notices.show({ kind: 'error', title: `${flow.name} failed`, body: run.note, key: `flow:${flow.id}`, sticky: true, system: true, actions: [look, ...(fix ? [] : [{ label: 'Fix with AI', run: () => fixFlow(flow.id) }])] });
+      if (fix) fixFlow(flow.id);
+    } else if (run.result === 'ok' && (tell === 'always' || (tell === 'change' && changed))) {
+      notices.show({ kind: 'success', title: changed ? `${flow.name} changed` : flow.name, body: answerOf(run.output).slice(0, 200) || 'Done', key: `flow:${flow.id}`, system: true, actions: [look] });
+    }
+  });
   sitePermissions.on('change', push);
   useChanged = push;
   // The bar above the page asks. Looking at another tab, or at another app: a notice asks too, and can be answered there.
@@ -1230,7 +1241,7 @@ async function start() {
     toast('Timeline saved', 'success');
   };
   handle('agents:export', exportTimeline);
-  handle('flows:list', () => ({ flows: flows.list().map((f) => ({ id: f.id, name: f.name, steps: f.steps.length, last: flows.runs(f.id, 1)[0] ?? null })), recent: flows.recent().slice(0, 3) }));
+  handle('flows:list', () => ({ flows: flows.list().map((f) => ({ id: f.id, name: f.name, steps: f.steps.length, next: f.next, last: flows.runs(f.id, 1)[0] ?? null })), recent: flows.recent().slice(0, 3) }));
   handle('flows:get', (id) => {
     const flow = flows.get(str(id, 60));
     return { ...flow, steps: flow.steps.map(sayStep), runs: flows.runs(flow.id) };
@@ -1241,6 +1252,8 @@ async function start() {
   handle('flows:remove', (id) => flows.remove(str(id, 60)));
   // Its page shows how it went; only a run that can't start is an error here.
   handle('flows:run', (id) => { const flow = flows.get(str(id, 60)); void flows.run(flow.id, { by: 'You' }).catch((error) => toast(error.message, 'error')); });
+  handle('flows:plan', (id, changes) => { flows.plan(str(id, 60), changes); syncTray(); });
+  handle('flows:fix', (id) => fixFlow(str(id, 60)));
   handle('flows:stop', (id) => flows.stop(str(id, 60)));
   handle('flows:playwright', (id) => { const flow = flows.get(str(id, 60)); clipboard.writeText(playwright(flow.name, flow.steps)); });
   handle('agents:export-menu', (at) => {
@@ -1368,6 +1381,20 @@ async function start() {
     const chat = chats.get(chatId);
     if (!prompt || !chat) return;
     if (runners.running(chat.id)) throw new Error('This chat is still working.');
+    const wc = activeTab().wc;
+    await askAgent(chat, prompt, withPage && /^(https?|file):/.test(wc.getURL()) ? { url: wc.getURL(), text: await pageContext() } : null);
+  });
+  /** The agent of the Ask panel runs a flow and mends the step that fails, in a chat of its own. @param {string} id */
+  const fixFlow = (id) => {
+    const flow = flows.get(id);
+    const chat = chats.create(store.settings.agentRunner);
+    chatId = chat.id;
+    if (panel !== 'ask') togglePanel('ask');
+    void askAgent(chat, `Run the Keiroid flow ${JSON.stringify(flow.name)} with the flow tool (switch it on with "more" if you don't see it). If a step fails, do that one step yourself in the tab it names, then call flow do=fix. Repeat until it finishes. Do only what the flow does, nothing else.`, null)
+      .catch((error) => toast(error.message, 'error'));
+  };
+  /** @param {NonNullable<ReturnType<typeof chats.get>>} chat @param {string} prompt @param {{ url: string, text: string } | null} page */
+  const askAgent = async (chat, prompt, page) => {
     const emit = (/** @type {any} */ event) => {
       if (event.type === 'session') {
         chat.session = event.id;
@@ -1376,8 +1403,6 @@ async function start() {
       chats.apply(chat.id, event);
       toUi('ai:event', chat.id, event);
     };
-    const wc = activeTab().wc;
-    const page = withPage && /^(https?|file):/.test(wc.getURL()) ? { url: wc.getURL(), text: await pageContext() } : null;
     const id = store.settings.agentRunner;
     // A command-line agent can only continue a conversation it started itself.
     if (chat.runner !== id) chat.session = undefined;
@@ -1387,7 +1412,7 @@ async function start() {
     changed();
     await done;
     changed();
-  });
+  };
   handle('ai:stop', () => runners.stop(chatId));
   // Voice typing is Windows' own (Win+H): it types into whatever has focus, here the question box.
   handle('ai:voice', () => {

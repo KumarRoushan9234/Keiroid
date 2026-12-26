@@ -1090,9 +1090,19 @@ export class Agents extends EventEmitter {
         return { error: Boolean(r.isError), text: r.content.map((/** @type {{ text?: string }} */ c) => c.text ?? '').join('\n') };
       },
       /** The ref of a control, or '' while it isn't there. @param {number} tab @param {import('../shared/flows.js').Spot} spot @returns {Promise<string>} */
-      find: (tab, spot) => this.conn.run(conn, async () => pageCall((await this.usableTab(tab)).wc, 'seek', spot)),
+      // A page that is just going away never answers: ask the next one.
+      find: (tab, spot) => Promise.race([this.conn.run(conn, async () => pageCall((await this.usableTab(tab)).wc, 'seek', spot)), sleep(SPOT_MS).then(() => '')]),
       done: () => this.finished(mcp),
     };
+  }
+
+  /** An agent tab changes hands, between a flow and the agent that runs or fixes it. @param {number} id @param {string} conn */
+  give(id, conn) {
+    const tab = this.tabs.get(id);
+    if (tab?.owner !== 'agent') return;
+    tab.agentId = conn;
+    tab.agentDone = 0;
+    tab.lastUsed = Date.now();
   }
 
   /** How to find the controls of a call again, for a flow. Asked before the click, which may take the page away. @param {string} tool @param {Record<string, unknown>} args @returns {Promise<Record<string, import('../shared/flows.js').Spot>>} */
@@ -1117,12 +1127,17 @@ export class Agents extends EventEmitter {
   }
 
   /** A small picture of a tab as a data URL, or '' for pages nobody should keep one of. @param {number} tabId */
-  async picture(tabId) {
+  picture(tabId) {
+    // A page that is just going away never answers, and one another tab covers may not draw.
+    return Promise.race([this.keepsake(tabId), sleep(PICTURE_MS).then(() => '')]);
+  }
+
+  /** @param {number} tabId */
+  async keepsake(tabId) {
     const tab = this.tabs.get(tabId);
     if (!tab || tab.private || tab.internal || tab.sleeping || tab.wc.isDestroyed() || this.withUser(tabId) || cdp.openDialog(tab.wc) || (!isLocalDev(tab.wc.getURL()) && await hasSecrets(tab.wc))) return '';
-    // A page another tab covers draws no picture: bring it back up, and never wait long for one.
     if (tab.owner === 'agent') this.tabs.raise(tab);
-    return Promise.race([this.shoot(tab), sleep(PICTURE_MS).then(() => '')]);
+    return this.shoot(tab);
   }
 
   /** Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size. @param {import('./tabs.js').Tab} tab */
@@ -1965,13 +1980,20 @@ ${formatRead(page, max_chars)}`);
     const { flows } = this;
     if (flows && !opts.name) {
       mcp.registerTool('flow', {
-        description: 'Flows repeat steps without an AI, so a job done once costs nothing the next time. steps: what you did so far, numbered. save: keep it under a name (keep=[1,3,4] leaves the detours out). list. run: do one again and get what it read at the end. playwright: one as a Playwright test.',
-        inputSchema: { do: z.enum(['steps', 'save', 'list', 'run', 'playwright']), name: z.string().min(1).max(60).optional(), keep: z.array(z.number().int().min(1).max(MAX_STEPS)).max(MAX_STEPS).optional() },
+        description: 'Flows repeat steps without an AI, so a job done once costs nothing the next time. steps: what you did so far, numbered. save: keep it under a name (keep=[1,3,4] leaves the detours out). list. run: do one again and get what it read at the end. When a step fails, its tab is yours: do that step yourself, then call fix, which puts your way in its place and goes on. playwright: one as a Playwright test.',
+        inputSchema: { do: z.enum(['steps', 'save', 'list', 'run', 'fix', 'playwright']), name: z.string().min(1).max(60).optional(), keep: z.array(z.number().int().min(1).max(MAX_STEPS)).max(MAX_STEPS).optional() },
       }, guarded('flow', (a) => `${a.do} ${a.name ?? ''}`.trim(), async ({ do: what, name, keep }, agent) => {
         if (what === 'steps') return text(flows.recent().find((r) => r.conn === connId)?.steps.map((s, i) => `${i + 1}. ${s}`).join('\n') || 'Nothing yet.');
         if (what === 'list') return text(flows.list().map((f) => `${f.name}: ${f.steps.length} steps`).join('\n') || 'No flows yet.');
-        if (!name) throw new Refused('Give the name of the flow.');
+        const result = (/** @type {import('./flows.js').Run} */ run) => {
+          if (run.result === 'ok') return text(`Done: ${run.of} steps in ${Math.round(run.ms / 1000)} s.${run.output ? `\n\n${run.output}` : ''}`);
+          const at = flows.broken.get(connId);
+          const step = flows.get(run.flow).steps[run.done];
+          return fail(`Stopped at step ${run.done + 1} of ${run.of} (${sayStep(step)}): ${run.note}${at ? `\nTo fix it, do that step yourself in tab ${at.tabs.get(step.tab) ?? [...at.tabs.values()].at(-1)}, then call flow do=fix.` : ''}`);
+        };
         try {
+          if (what === 'fix') return result(await flows.fix(connId, { by: agent, restricted: Boolean(opts.restricted) }));
+          if (!name) throw new Refused('Give the name of the flow.');
           if (what === 'save') {
             const flow = flows.save({ conn: connId, name, keep });
             return text(`Saved "${flow.name}": ${flow.steps.length} steps.`);
@@ -1980,9 +2002,7 @@ ${formatRead(page, max_chars)}`);
           if (what === 'playwright') return text(playwright(flow.name, flow.steps));
           // Signing in through a flow needs the same yes as signing in.
           if (flow.steps.some((s) => s.do === 'account') && !this.handsOff(agent)) throw new Refused('This flow signs in, and the user has hands-off turned off for you.');
-          const run = await flows.run(flow.id, { by: agent, restricted: Boolean(opts.restricted) });
-          if (run.result === 'ok') return text(`Done: ${run.of} steps in ${Math.round(run.ms / 1000)} s.${run.output ? `\n\n${run.output}` : ''}`);
-          return fail(`Stopped at step ${run.done + 1} of ${run.of} (${sayStep(flow.steps[run.done])}): ${run.note}`);
+          return result(await flows.run(flow.id, { by: agent, restricted: Boolean(opts.restricted), conn: connId }));
         } catch (error) {
           throw error instanceof Refused ? error : new Refused(error instanceof Error ? error.message : String(error));
         }

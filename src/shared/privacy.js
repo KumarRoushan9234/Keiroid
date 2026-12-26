@@ -142,3 +142,13 @@ export function isHumanCheckHost(url) {
     return false;
   }
 }
+
+/** The site an address belongs to: shop.example.com and example.com are one. '' for anything not on the web. @param {string} url */
+export function homeOf(url) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return /^https?:$/.test(protocol) ? getDomain(hostname, { allowPrivateDomains: true }) ?? hostname : '';
+  } catch {
+    return '';
+  }
+}

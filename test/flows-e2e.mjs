@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { launch, root, wait } from '../scripts/demo/drive.mjs';
@@ -76,9 +77,66 @@ try {
     assert.match(text, /getByRole\("searchbox"|getByRole\("textbox", \{ name: "Search the shop", exact: true \}\)\.fill\("shoes"\)/);
     assert.match(text, /nth\(1\)\.click\(\)/);
   });
+  await check('the agent does that one step its own way, and the flow learns it', async () => {
+    shop.buy = false;
+    shop.extra = '<a href="/item" target="_blank">Red shoes here</a>';
+    const stuck = await call('flow', { do: 'run', name: 'Red shoes' });
+    const tab = Number(/in tab (\d+), then call flow do=fix/.exec(stuck.text)?.[1]);
+    assert.ok(tab, stuck.text);
+    assert.ok((await call('flow', { do: 'fix' })).error, 'nothing was done yet');
+    await act('click', tab, 'Red shoes here');
+    const fixed = await call('flow', { do: 'fix' });
+    assert.ok(!fixed.error, fixed.text);
+    assert.match(fixed.text, /Price: 35 coins/);
+    const again = await call('flow', { do: 'run', name: 'Red shoes' });
+    assert.ok(!again.error, again.text);
+  });
+  await check('a schedule runs it, tells only a changed result, and catches up once after being closed', async () => {
+    const [{ id }] = (await invoke('flows:list')).flows;
+    await invoke('flows:plan', id, { every: 'day', at: '03:00', tell: 'change', minutes: 2 });
+    const flow = await invoke('flows:get', id);
+    assert.ok(flow.next > Date.now() && new Date(flow.next).getHours() === 3);
+    assert.deepEqual(flow.sites, ['shop.example']);
+    // As if the last three nights had been missed.
+    const db = new DatabaseSync(path.join(app.dir, 'data', 'library.sqlite'));
+    db.prepare('UPDATE flows SET next = ?').run(Date.now() - 3 * 86_400_000);
+    db.close();
+    shop.price = 20;
+    const before = flow.runs.length;
+    for (let i = 0; i < 350 && (await invoke('flows:get', id)).runs[0].by !== 'Schedule'; i++) await wait(100);
+    for (let i = 0; i < 200 && (await invoke('flows:get', id)).runs[0].result === 'running'; i++) await wait(100);
+    const after = await invoke('flows:get', id);
+    if (after.runs[0].result !== 'ok') console.log(after.runs[0], (await invoke('flows:steps', after.runs[0].id)).map((/** @type {any} */ s) => [s.says, s.ms, s.note, s.shot.length]));
+    assert.deepEqual([after.runs[0].by, after.runs[0].result, after.runs.length], ['Schedule', 'ok', before + 1]);
+    assert.ok(after.next > Date.now());
+    const notices = await app.connect((/** @type {{ url: string }} */ t) => t.url.includes('overlay.html'));
+    for (let i = 0; i < 50 && !(await notices.evaluate('document.body.innerText')).includes('changed'); i++) await wait(100);
+    assert.match(await notices.evaluate('document.body.innerText'), /Red shoes changed[\s\S]*20 coins/);
+    notices.close();
+    await invoke('flows:plan', id, { every: '' });
+    assert.equal((await invoke('flows:get', id)).next, 0);
+  });
+  await check('it never gets stuck between two pages, ten times over', async () => {
+    const [{ id }] = (await invoke('flows:list')).flows;
+    for (let n = 0; n < 10; n++) {
+      const started = Date.now();
+      const r = await call('flow', { do: 'run', name: 'Red shoes' });
+      const { runs } = await invoke('flows:get', id);
+      const slow = (await invoke('flows:steps', runs[0].id)).filter((/** @type {any} */ s) => s.ms > 4000 || !s.shot).map((/** @type {any} */ s) => [s.says, s.ms, s.shot.length]);
+      assert.ok(!r.error && Date.now() - started < 20_000, `run ${n + 1}: ${Date.now() - started} ms, ${JSON.stringify(slow)} ${r.text.slice(0, 300)}`);
+    }
+  });
+  await check('it stops on a site it was not made on', async () => {
+    shop.extra = `<script>if (location.search) location.href = 'http://elsewhere.example:${port}/'</script>`;
+    const r = await call('flow', { do: 'run', name: 'Red shoes' });
+    shop.extra = '<a href="/item" target="_blank">Red shoes here</a>';
+    assert.ok(r.error);
+    assert.match(r.text, /elsewhere\.example, a site this flow was not made on/);
+  });
   await check('its page runs it again and shows each step with a picture', async () => {
     const [flow] = (await invoke('flows:list')).flows;
     assert.equal(flow.last.result, 'failed');
+    await invoke('flows:plan', flow.id, { every: 'week', day: 1, at: '09:00' });
     await invoke('settings:open', 'flows');
     const page = await app.connect((/** @type {{ url: string }} */ t) => t.url.includes('/settings.html'));
     const until = async (/** @type {string} */ test, what = test) => {
@@ -98,12 +156,11 @@ try {
     await shot('flows-list');
     await page.evaluate(`document.querySelector('.label.open').click()`);
     await until(`document.querySelectorAll('.flow-head').length === 1`);
-    await page.evaluate(`document.querySelector('.flow-head .btn').click()`);
-    await until(`document.querySelectorAll('.run .ran.ok').length >= 6 || document.querySelector('.badge').textContent === 'Worked'`, 'the run finished');
+    await page.evaluate(`document.querySelector('.flow-head .btn.primary').click()`);
     await until(`document.querySelector('.badge')?.textContent === 'Worked'`);
     await page.evaluate(`[...document.querySelectorAll('details.app')][0].open || document.querySelector('details.app summary').click()`);
     await until(`document.querySelector('details.app').querySelectorAll('.ran.ok img').length === 6`, 'six steps with a picture');
-    assert.match(await page.evaluate(`document.querySelector('details.app .output').textContent`), /Price: 35 coins/);
+    assert.match(await page.evaluate(`document.querySelector('details.app .output').textContent`), /Price: 20 coins/);
     await shot('flows-one');
     page.close();
   });
