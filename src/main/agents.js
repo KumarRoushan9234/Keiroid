@@ -825,6 +825,39 @@ export class Agents extends EventEmitter {
     }
   }
 
+  /** The names of the user's keys for this page. @param {import('./tabs.js').Tab} t */
+  keysHere(t) {
+    const names = this.accounts.vault.keysFor(t.wc.getURL());
+    return names.length ? `The user's keys for this site: ${names.join(', ')}. For one of those, call type with key instead of text. ` : '';
+  }
+
+  /**
+   * Type one of the user's API keys, by name. It only goes into the sites they saved it for, and no answer ever shows it.
+   * @param {import('./tabs.js').Tab} t @param {string} agent @param {string} ref @param {string} name @param {{ target?: string }} ctx
+   */
+  async typeKey(t, agent, ref, name, ctx) {
+    const url = t.wc.getURL();
+    if (this.restricted.getStore()) throw new Refused('Keys are not for models on this computer.');
+    if (!/^https:/.test(url) && !isLocalDev(url)) throw new Refused('Keys go into https pages only: anyone on the way could read them.');
+    if (!this.accounts.vault.keysFor(url).some((k) => k.toLowerCase() === name.toLowerCase())) throw new Refused(`No key "${name}" for ${siteOf(url)}. ${this.keysHere(t)}The user saves keys in Settings, Passwords.`);
+    if (t.scripted || await wasScripted(t.wc)) throw new Refused('A script of yours ran on this page and could see the key. Reload the page, then try again without scripts.');
+    const target = await pageCall(t.wc, 'target', ref);
+    if (!target) throw new Refused(`No control ${ref} on this page. Call read again.`);
+    ctx.target = target.label;
+    const action = `type your key "${name}" into "${target.label}"`;
+    await this.approve(t, agent, action);
+    // A plain field may be a comment or a message that others read.
+    if (!target.protected && !(await this.ask(t, agent, action, { once: true }))) throw new Refused('The user said no.');
+    const { origin } = new URL(url);
+    const field = await pageCall(t.wc, 'focus', ref, true).catch(() => null);
+    if (!field || !t.wc.getURL().startsWith(`${origin}/`)) throw new Refused('The page changed while waiting. Call read again.');
+    const value = this.accounts.vault.useKey(name, url);
+    this.filled.add(value);
+    await cdp.insertText(t.wc, value);
+    await ready(t.wc);
+    return text(`The key "${name}" is in "${field.label}"; you never see it.`);
+  }
+
   /** Who fills a protected field in. */
   whoFills() {
     return !this.restricted.getStore() && this.store.settings.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a sign-in code, use do=code. For a card, call handoff.' : 'Ask the user to fill it in.';
@@ -1441,15 +1474,17 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('type', {
-      description: 'Replace the text in a field. submit=true presses Enter after.',
-      inputSchema: { tab, ref, text: z.string().max(20_000), submit: z.boolean().optional() },
-    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, submit }, agent, ctx) => {
+      description: 'Replace the text in a field. submit=true presses Enter after. key: instead of text, the name of an API key the user saved for this site; it goes in without you seeing it.',
+      inputSchema: { tab, ref, text: z.string().max(20_000).optional(), key: z.string().min(1).max(60).optional(), submit: z.boolean().optional() },
+    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, key, submit }, agent, ctx) => {
       const t = await this.usableTab(id);
+      if (key) return this.typeKey(t, agent, r, key, ctx);
+      if (value === undefined) throw new Refused('Give the text to type.');
       const focus = await pageCall(t.wc, 'focus', r);
       if (!focus) throw new Refused(`No control ${r} on this page. Call read again.`);
       ctx.target = focus.label;
       this.notACheck(focus.label);
-      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). ${this.whoFills()}`);
+      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). ${this.keysHere(t)}${this.whoFills()}`);
       await this.approve(t, agent, `type into "${focus.label}"`, { says: submit ? await pageCall(t.wc, 'pressSays') : [] });
       // Re-focus after approval: the page may have scrolled or moved focus while the user decided.
       const again = await pageCall(t.wc, 'focus', r).catch(() => null);

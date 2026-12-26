@@ -288,6 +288,20 @@ const deleteButton = (run) => h('button', { class: 'icon', icon: 'trash', title:
   b.title = 'Click again to delete';
 } });
 
+/** API keys agents use by name: each goes only into the sites it was saved for, and nobody sees it again. */
+function apiKeys() {
+  const list = h('div', {});
+  const field = (placeholder, props = {}) => h('input', { class: 'text', placeholder, 'aria-label': placeholder, autocomplete: 'off', spellcheck: false, onkeydown: (e) => { if (e.key === 'Enter') save(); }, ...props });
+  const name = field('Name');
+  const sites = field('stripe.com');
+  const value = field('Key', { type: 'password' });
+  const load = () => call('keys:list').then((keys) => list.replaceChildren(...keys.map((k) =>
+    row(h('div', { class: 'label' }, k.name, h('div', { class: 'sub' }, k.sites.join(', '))), deleteButton(() => call('keys:remove', k.id).then(load, fail))))), fail);
+  const save = () => call('keys:save', name.value, sites.value, value.value).then(() => { for (const el of [name, sites, value]) el.value = ''; return load(); }, fail);
+  load();
+  return [group('Keys for agents', list, h('div', { class: 'pad form keys' }, name, sites, value, button('Save', save)))];
+}
+
 function passwords(s) {
   const list = h('div', {});
   const never = h('div', {});
@@ -307,6 +321,9 @@ function passwords(s) {
   return [
     group('', toggle('savePasswords', 'Offer to save passwords'),
       row('Import from a CSV file', button('Import', () => call('logins:import').then((m) => m && (toast(m), load()), fail)))),
+    group('Password app', row('Also fill from', select('passwordApp', [['', 'None'], ['1password', '1Password'], ['bitwarden', 'Bitwarden']]), { '1password': 'Needs its op command line', bitwarden: 'Needs its bw command line' }[state.settings.passwordApp]),
+      state.settings.passwordApp === 'bitwarden' ? secret('bitwardenSession', 'Session key from bw unlock --raw') : null),
+    ...apiKeys(),
     group('Saved', h('div', { class: 'pad' }, h('input', { class: 'text', type: 'search', placeholder: 'Search', oninput: (e) => { filter = e.target.value.toLowerCase(); draw(); } })), list),
     group('Never saved for', never),
   ];

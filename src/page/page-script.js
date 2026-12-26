@@ -367,11 +367,13 @@
       const top = /** @type {Document} */ (el.getRootNode()).elementFromPoint?.(own.left + own.width / 2, own.top + own.height / 2);
       return { x, y, label: labelOf(el), says: says(el), protected: isProtected(el), covered: !!top && top !== el && !el.contains(top) };
     },
-    /** Focus a field and select what's in it, so typing replaces it. */
-    focus(ref) {
+    /** Focus a field and select what's in it, so typing replaces it. secret: what goes in is hidden from agents from now on. */
+    focus(ref, secret) {
       const el = find(ref);
       if (!el) return null;
-      if (isProtected(el)) return { protected: true, label: labelOf(el) };
+      const hidden = isProtected(el);
+      if (hidden && !secret) return { protected: true, label: labelOf(el) };
+      if (secret) /** @type {any} */ (window).__keiroSecrets.protect(el);
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
       /** @type {HTMLElement} */ (el).focus();
       if (kind(el, 'HTMLInputElement') || kind(el, 'HTMLTextAreaElement')) el.select();
@@ -381,7 +383,7 @@
         getSelection()?.removeAllRanges();
         getSelection()?.addRange(range);
       }
-      return { protected: false, label: labelOf(el) };
+      return { protected: hidden, label: labelOf(el) };
     },
     /** Pick an option in a <select> by its visible text. */
     choose(ref, text) {

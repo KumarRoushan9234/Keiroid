@@ -42,6 +42,7 @@ main { padding-top: 32px; }
 .card textarea { min-height: 120px; }
 .form { display: grid; grid-template-columns: 1fr 0.7fr 2fr auto; gap: 8px; }
 .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr 2fr auto; }
+.form.keys { grid-template-columns: 1fr 1fr 1.6fr auto; }
 .form > * { min-width: 0; }
 .login { display: flex; flex-direction: column; min-width: 0; }
 .login > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -137,7 +138,7 @@ details.app[open] .chev { transform: rotate(180deg); }
   main { padding-top: 0; }
   .content { padding: 20px 16px 48px; }
   .levels, .levels.two { grid-template-columns: 1fr; }
-  .form, .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr; }
+  .form, .form.keys, .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr; }
   .row { flex-wrap: wrap; }
   .row .choice button { padding: 0 8px; }
   .row input.text, .row select { width: 100%; max-width: none; }

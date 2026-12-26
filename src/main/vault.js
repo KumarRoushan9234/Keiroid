@@ -2,10 +2,13 @@
 // Keychain on macOS, libsecret on Linux) before it touches disk. Passwords never go to the UI or to agents:
 // main decrypts one only to fill a page the user clicked, or to put it on the clipboard.
 
+import { homeOf } from '../shared/privacy.js';
+
 /** @typedef {{ encrypt(text: string): Buffer, decrypt(data: Buffer): string, available(): boolean }} Cipher */
 /** @typedef {{ id: number, origin: string, username: string, usedAt: number }} Login */
 
 const MAX_FIELD = 1000;
+const MAX_KEY = 10_000;
 
 /** The origin a password belongs to, or '' for pages that can't have one. @param {string} url */
 export function loginOrigin(url) {
@@ -84,6 +87,7 @@ export class Vault {
       CREATE TABLE IF NOT EXISTS logins (id INTEGER PRIMARY KEY, origin TEXT NOT NULL, username TEXT NOT NULL, secret BLOB NOT NULL,
         created_at INTEGER NOT NULL, used_at INTEGER NOT NULL, UNIQUE(origin, username));
       CREATE TABLE IF NOT EXISTS never_save (origin TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, sites TEXT NOT NULL, secret BLOB NOT NULL, used_at INTEGER NOT NULL DEFAULT 0);
     `);
   }
 
@@ -143,6 +147,45 @@ export class Vault {
   /** @param {number} id */
   remove(id) {
     this.db.prepare('DELETE FROM logins WHERE id = ?').run(id);
+  }
+
+  // ---------- keys agents use by name ----------
+
+  /** Every key, without its value. @returns {{ id: number, name: string, sites: string[], usedAt: number }[]} */
+  keys() {
+    return this.db.prepare('SELECT id, name, sites, used_at FROM keys ORDER BY name COLLATE NOCASE').all()
+      .map((r) => ({ id: Number(r.id), name: String(r.name), sites: JSON.parse(String(r.sites)), usedAt: Number(r.used_at) }));
+  }
+
+  /** The names of the keys that may go into this page. @param {string} url */
+  keysFor(url) {
+    const home = homeOf(url);
+    return home ? this.keys().filter((k) => k.sites.includes(home)).map((k) => k.name) : [];
+  }
+
+  /** Save a key; the same name again replaces it. @param {string} name @param {string[]} sites @param {string} value */
+  saveKey(name, sites, value) {
+    const label = name.replace(/\s+/g, ' ').trim();
+    if (!label || label.length > 60) throw new Error('Give the key a name.');
+    const homes = [...new Set(sites.map((s) => homeOf(/^https?:\/\//.test(s) ? s : `https://${s}`)))];
+    if (!homes.length || homes.includes('')) throw new Error('Enter a site like example.com');
+    if (!value.trim() || value.length > MAX_KEY) throw new Error('Paste the key.');
+    if (!this.available) throw new Error('This system has no secure storage for keys');
+    this.db.prepare('INSERT INTO keys (name, sites, secret) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET name = excluded.name, sites = excluded.sites, secret = excluded.secret')
+      .run(label, JSON.stringify(homes), this.cipher.encrypt(value.trim()));
+  }
+
+  /** A key's value, for one of its own sites only. @param {string} name @param {string} url */
+  useKey(name, url) {
+    const row = this.db.prepare('SELECT id, sites, secret FROM keys WHERE name = ?').get(name);
+    if (!row || !JSON.parse(String(row.sites)).includes(homeOf(url))) return '';
+    this.db.prepare('UPDATE keys SET used_at = ? WHERE id = ?').run(Date.now(), row.id);
+    return this.cipher.decrypt(Buffer.from(/** @type {Uint8Array} */ (row.secret)));
+  }
+
+  /** @param {number} id */
+  removeKey(id) {
+    this.db.prepare('DELETE FROM keys WHERE id = ?').run(id);
   }
 
   /** @param {string} url */

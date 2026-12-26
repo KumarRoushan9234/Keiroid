@@ -96,7 +96,7 @@ export function sayStep({ do: tool, args, spots = {} }) {
     case 'open': return `Open ${short(args.url, 80)}`;
     case 'navigate': return ['back', 'forward', 'reload'].includes(String(args.to)) ? `Go: ${args.to}` : `Go to ${short(args.to, 80)}`;
     case 'click': return `Click ${at}`;
-    case 'type': return `Type “${short(args.text)}” in ${at}${args.submit ? ' and press Enter' : ''}`;
+    case 'type': return args.key ? `Type your key “${short(args.key)}” in ${at}` : `Type “${short(args.text)}” in ${at}${args.submit ? ' and press Enter' : ''}`;
     case 'choose': return `Choose “${short(args.option)}” in ${at}`;
     case 'press': return `Press ${args.key}`;
     case 'hover': return `Point at ${at}`;
@@ -139,7 +139,7 @@ function playwrightLines(step) {
     case 'click': return step.opens
       ? [`const [page${step.opens}] = await Promise.all([${page}.waitForEvent('popup'), ${at}.click()]);`]
       : [`await ${at}.click();`];
-    case 'type': return [`await ${at}.fill(${q(args.text)});`, ...(args.submit ? [`await ${at}.press('Enter');`] : [])];
+    case 'type': return [`await ${at}.fill(${args.key ? `process.env[${q(args.key)}] ?? ''` : q(args.text)});`, ...(args.submit ? [`await ${at}.press('Enter');`] : [])];
     case 'choose': return [`await ${at}.selectOption({ label: ${q(args.option)} });`];
     case 'press': return [`await ${page}.keyboard.press(${q(args.key)});`];
     case 'hover': return [`await ${at}.hover();`];

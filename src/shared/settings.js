@@ -83,6 +83,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
  * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
+ * @property {'' | '1password' | 'bitwarden'} passwordApp  The password app whose logins fill too, through its command line (password-app.js).
  * @property {string[]} handsOffNot  Agents, by name, that hands-off leaves out.
  * @property {'mine' | 'own'} googleForAgents  Whose Google account agents sign in with: the user's, lent for sign-ins only, or one the user signed in to for agents.
  * @property {boolean} mailCodes  With hands-off: look for a sign-in code in the user's Gmail before asking them for it (codes.js).
@@ -187,6 +188,7 @@ export const DEFAULTS = Object.freeze({
   lightMode: false,
   handsOff: false,
   mailCodes: false,
+  passwordApp: '',
   handsOffNot: [],
   googleForAgents: 'mine',
   askFinal: true,
@@ -197,7 +199,7 @@ export const DEFAULTS = Object.freeze({
 });
 
 /** Secrets live encrypted, apart from settings, and never go back to the UI. */
-export const SECRET_NAMES = /** @type {const} */ (['keiroKey', 'anthropicKey', 'openaiKey', 'lakeKey']);
+export const SECRET_NAMES = /** @type {const} */ (['keiroKey', 'anthropicKey', 'openaiKey', 'lakeKey', 'bitwardenSession']);
 /** @typedef {typeof SECRET_NAMES[number]} SecretName */
 
 const MAX_RULES_CHARS = 200_000;
@@ -284,6 +286,7 @@ export function cleanSettings(input, current = DEFAULTS) {
     if (colors.length >= 2) s.bgColors = colors;
   }
   if (typeof input.bgAngle === 'number' && Number.isFinite(input.bgAngle)) s.bgAngle = Math.round(Math.min(360, Math.max(0, input.bgAngle)));
+  if (input.passwordApp === '' || input.passwordApp === '1password' || input.passwordApp === 'bitwarden') s.passwordApp = input.passwordApp;
   if (Array.isArray(input.handsOffNot)) s.handsOffNot = [...new Set(input.handsOffNot.filter((a) => typeof a === 'string' && a.length > 0 && a.length <= 40))].slice(0, 100);
   if (input.googleForAgents === 'mine' || input.googleForAgents === 'own') s.googleForAgents = input.googleForAgents;
   if (input.keiroSearch === 'search' || input.keiroSearch === 'lite') s.keiroSearch = input.keiroSearch;

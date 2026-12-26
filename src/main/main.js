@@ -11,6 +11,7 @@ import { Agents } from './agents.js';
 import { registerFeatures } from './features.js';
 import { Chats } from './chats.js';
 import { Flows } from './flows.js';
+import { PasswordApp } from './password-app.js';
 import { Runners } from './runners.js';
 import { CLAUDE_MODELS } from '../shared/runners.js';
 import * as lake from './lake.js';
@@ -127,7 +128,8 @@ const vault = new Vault(library.db, {
   decrypt: (data) => safeStorage.decryptString(data),
   available: () => safeStorage.isEncryptionAvailable(),
 });
-const accounts = new Accounts(library.db, vault, () => store.details());
+const passwordApp = new PasswordApp({ which: () => store.settings.passwordApp, session: () => store.secret('bitwardenSession') });
+const accounts = new Accounts(library.db, vault, () => store.details(), passwordApp);
 const sitePermissions = new SitePermissions({ rules: () => store.settings.sitePermissions, save: (rules) => store.update({ sitePermissions: rules }) });
 /** The tab a page belongs to; set once there are tabs. @type {(wc: Electron.WebContents) => import('./tabs.js').Tab | undefined} */
 let tabOf = () => undefined;
@@ -605,7 +607,7 @@ async function start() {
         bridge,
         theme: currentTheme(),
         bookmarked: active ? library.isBookmarked(active.wc.getURL()) : false,
-        logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length : 0,
+        logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length || Number(Boolean(store.settings.passwordApp) && /^https:/.test(active.wc.getURL())) : 0,
         permission: active ? { question: sitePermissions.question(active.id), decided: sitePermissions.decided(active.wc.getURL(), active.private, active.id), using: active.using } : null,
         // Another tab with the camera on shows too.
         using: [...tabs.all.values()].filter((t) => t !== active && t.using.length).map((t) => ({ host: t.private ? '' : hostOf(t.wc.getURL()), kinds: t.using })),
@@ -1030,15 +1032,29 @@ async function start() {
     tab.wc.focus();
     tab.wc.send('keiroid:fill', login);
   };
-  handle('logins:menu', (at) => {
+  /** Fill a login from the user's password app, unless the tab has moved on meanwhile. @param {import('./tabs.js').Tab} tab @param {string} url @param {string} id */
+  const fillOutside = async (tab, url, id) => {
+    const { username, password } = await passwordApp.reveal(id);
+    const { origin } = new URL(url);
+    if (tabs.active !== tab || new URL(tab.wc.getURL()).origin !== origin) return;
+    tab.wc.focus();
+    tab.wc.send('keiroid:fill', { origin, username, password });
+  };
+  handle('logins:menu', async (at) => {
     const tab = activeTab();
-    const list = tab.owner === 'user' ? vault.forPage(tab.wc.getURL()) : [];
+    const url = tab.wc.getURL();
+    const list = tab.owner === 'user' ? vault.forPage(url) : [];
+    const outside = tab.owner === 'user' ? await passwordApp.forPage(url).catch((error) => { toast(error.message, 'error'); return []; }) : [];
     menus.show([
+      ...outside.map((l) => ({ label: `${l.username || '(no username)'} · ${passwordApp.app?.name}`, icon: 'key', click: () => void fillOutside(tab, url, l.id).catch((error) => toast(error.message, 'error')) })),
       ...list.map((l) => ({ label: l.username || '(no username)', icon: 'user', click: () => fillLogin(l.id) })),
       { type: 'separator' },
       { label: 'Manage passwords', icon: 'key', click: () => openSettings('passwords') },
     ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 });
   });
+  handle('keys:list', () => vault.keys());
+  handle('keys:save', (name, sites, value) => vault.saveKey(str(name, 200), str(sites, 2000).split(/[\s,]+/).filter(Boolean), str(value, 10_000)));
+  handle('keys:remove', (id) => vault.removeKey(num(id)));
   handle('logins:fill', (id) => fillLogin(num(id)));
   handle('details:get', () => DETAILS.map(([key, label]) => ({ key, label, value: store.details()[key] ?? '' })));
   handle('details:set', (details) => store.setDetails(details));

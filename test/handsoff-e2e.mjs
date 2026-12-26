@@ -27,6 +27,7 @@ const SHOP = {
     <div style="position:absolute;left:-4000px"><label>Phone <input name="phone"></label></div>
     <label>Password <input name="pw" type="password" autocomplete="new-password"></label><label>Confirm password <input name="pw2" type="password"></label>
     <label>Company <input name="company"></label><button>Create account</button></form>`,
+  '/keys': `<title>Keys</title><h1>Keys</h1><form method="post" action="/code"><label>Your secret key <input name="k" type="password"></label><label>Note <input name="note"></label><button>Connect</button></form>`,
   '/login': `<title>Login</title><h1>Login</h1><form method="post" action="/login"><label>Email <input name="email" type="email"></label><label>Password <input id="pw" name="pw" type="password"></label><button>Sign in</button></form>
     <button onclick="window.open('https://accounts.google.com/o/oauth2/v2/auth?scope=openid%20email%20profile&client_id=1')">Continue with Google</button>
     <button onclick="window.open('https://accounts.google.com/o/oauth2/v2/auth?scope=email%20https://www.googleapis.com/auth/gmail.readonly&client_id=1')">Import my mail</button>`,
@@ -278,6 +279,25 @@ try {
     await press('agent-bar', 'Done');
     assert.match((await working).text, /clicked the link/);
     assert.ok(!(await app.targets()).some((/** @type {{ url: string }} */ t) => t.url.includes('message_id=1')), 'the mail stayed open');
+  });
+  await check('a key by its name: into its own site only, a plain field asks, and the agent never sees it', async () => {
+    const value = `kv_${'z9Q'.repeat(9)}`;
+    await invoke('keys:save', 'Shop key', 'shop.example', value);
+    const other = await open('https://other.example/keys');
+    const refused = await call('type', { tab: other.tab, ref: refOf(other.text, 'secret key'), key: 'Shop key' });
+    assert.ok(refused.error, refused.text);
+    const { tab, text } = await open('https://shop.example/keys');
+    assert.match((await call('type', { tab, ref: refOf(text, 'secret key'), text: 'x' })).text, /keys for this site: Shop key/);
+    const r = await call('type', { tab, ref: refOf(text, 'secret key'), key: 'shop key' });
+    assert.ok(!r.error, r.text);
+    const asks = call('type', { tab, ref: refOf(text, 'Note'), key: 'Shop key' });
+    await press('agent-bar', 'Deny');
+    assert.ok((await asks).error, 'a plain field took the key without a yes');
+    assert.ok((await call('run_js', { tab, code: 'return document.forms[0].k.value' })).error, 'a script could read the key');
+    await call('read', { tab, mode: 'full' });
+    await click(tab, 'Connect');
+    assert.deepEqual([sent.at(-1)?.form.k, sent.at(-1)?.form.note], [value, '']);
+    assert.ok(!told.includes(value), 'the agent saw it');
   });
   await check('an agent left out of hands-off is refused, and asked for nothing', async () => {
     const { tab } = await open('https://shop.example/code');

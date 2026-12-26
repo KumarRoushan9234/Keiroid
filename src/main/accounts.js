@@ -48,9 +48,10 @@ async function fill(wc, origin, values) {
 export class Accounts {
   /**
    * @param {import('node:sqlite').DatabaseSync} db @param {import('./vault.js').Vault} vault
-   * @param {() => import('../shared/hands-off.js').Details} details
+   * @param {() => import('../shared/hands-off.js').Details} details @param {import('./password-app.js').PasswordApp} [outside]  The user's own password app.
    */
-  constructor(db, vault, details) {
+  constructor(db, vault, details, outside) {
+    this.outside = outside;
     this.db = db;
     this.vault = vault;
     this.details = details;
@@ -98,13 +99,15 @@ export class Accounts {
    */
   async login(wc, agent, username) {
     const url = wc.getURL();
-    const logins = this.vault.forPage(url);
+    const saved = this.vault.forPage(url);
+    const logins = saved.length ? saved : await this.outside?.forPage(url).catch((error) => { throw new AccountError(error.message); }) ?? [];
     if (!logins.length) throw new AccountError('No saved login for this site. Use do=signup for a new account, or do=google if the site offers it.');
     const login = username ? logins.find((l) => l.username === username) : logins[0];
     if (!login) throw new AccountError(`No saved login for "${username}" here. Saved: ${logins.map((l) => l.username || '(no username)').join(', ')}`);
     const plan = loginPlan(await fieldsOf(wc));
     if (!plan) throw new AccountError('There is no sign-in form on this page. Open the sign-in page first.');
-    const { password } = this.vault.reveal(login.id);
+    const { password } = typeof login.id === 'number' ? this.vault.reveal(login.id) : await /** @type {import('./password-app.js').PasswordApp} */ (this.outside).reveal(login.id).catch((error) => { throw new AccountError(error.message); });
+    if (!password) throw new AccountError('That login has no password.');
     /** @type {Value[]} */
     const values = [];
     if (plan.user !== null && login.username) values.push([plan.user, login.username, 'text']);
