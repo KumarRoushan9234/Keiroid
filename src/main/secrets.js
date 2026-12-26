@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { KEY_PATTERN } from '../shared/api-keys.js';
 import { runInPage } from './in-page.js';
 
 /** The isolated world preloads run in, where the guard lives. Pages can't reach it. */
@@ -35,6 +36,9 @@ async function ask(wc, expression) {
 
 /** @param {Electron.WebContents} wc @returns {Promise<boolean>} */
 export const hasSecrets = async (wc) => (await ask(wc, 'has()')) !== false;
+
+/** Whether the page shows an API key as text. @param {Electron.WebContents} wc @returns {Promise<boolean>} */
+export const showsKeys = async (wc) => (await ask(wc, `showsKeys(${JSON.stringify(KEY_PATTERN)})`)) !== false;
 
 /** @param {Electron.WebContents} wc @returns {Promise<boolean>} */
 export const wasScripted = async (wc) => (await ask(wc, 'wasScripted()')) === true;
@@ -71,11 +75,11 @@ async function coverFrames(wc, on) {
 }
 
 /**
- * Take a picture of a page (screenshot, PDF) with its secret fields blank.
+ * Take a picture of a page (screenshot, PDF) with its secret fields and API keys blank.
  * @template T @param {Electron.WebContents} wc @param {() => Promise<T>} take @returns {Promise<T>}
  */
 export async function withCover(wc, take) {
-  await Promise.all([ask(wc, 'cover()'), coverFrames(wc, true)]);
+  await Promise.all([ask(wc, `cover(${JSON.stringify(KEY_PATTERN)})`), coverFrames(wc, true)]);
   try {
     return await take();
   } finally {

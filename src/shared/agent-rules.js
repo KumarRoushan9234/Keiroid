@@ -80,7 +80,7 @@ export function cdpRefusal(method, params, { userTab, local, secrets }) {
   const listed = CDP_ANYWHERE.some((r) => r.test(method));
   if (!listed && !local) return `${method} works on localhost pages only. Use read, click, type, run_js or screenshot here.`;
   if (!listed && userTab && method.startsWith('Runtime.')) return `${method} isn't allowed on the user's tabs: use run_js.`;
-  if (secrets && !local && CDP_SHOWS_FIELDS.test(method)) return `This page has a password, card or code field, so ${method} is off here. Use read or screenshot, which leave those out.`;
+  if (secrets && !local && CDP_SHOWS_FIELDS.test(method)) return `This page has a password, card or code field, or shows an API key, so ${method} is off here. Use read or screenshot, which leave those out.`;
   return '';
 }
 

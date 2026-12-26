@@ -71,6 +71,19 @@ export function isPayment(label) {
   return PAYS.some((re) => re.test(said));
 }
 
+const SENDS = [
+  /^(send|post|tweet|publish|reply|reply all)( (it|now|all|anyway|again))?$/, /^(send|post|publish|submit) (your |my |the |this |a |an )?(message|e-?mail|mail|reply|comment|post|review|invites?|invitations?|answer|tweet|update|article|story|dm)s?\b/,
+  /^(delete|erase|destroy)\b/, /^(yes,? )?(delete|remove) (it|forever|permanently|all|everything)\b/, /\b(delete|remove|close|deactivate) (your |my |the |this )?(account|repository|repo|project|workspace|organi[sz]ation|database|server)\b/, /^empty (the )?(trash|bin)\b/,
+  /^(yes,? )?cancel (your |my |the |this )?(subscription|membership|plan|order|booking|reservation)\b/,
+  /^(löschen|senden|eliminar|enviar|supprimer|envoyer|elimina|invia|हटाएं|भेजें|删除|发送|削除|送信)$/,
+];
+
+/** Whether a control sends something to people, or deletes it: neither can be taken back. Asked until the user says Always for the site. @param {string} label */
+export function isFinal(label) {
+  const said = label.toLowerCase().replace(/\s+/g, ' ').trim();
+  return SENDS.some((re) => re.test(said));
+}
+
 // ---------- Google ----------
 
 const BASIC_SCOPES = /^(openid|email|profile|https:\/\/www\.googleapis\.com\/auth\/(userinfo\.(email|profile)|plus\.(me|login)))$/;

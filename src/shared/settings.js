@@ -82,6 +82,7 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {boolean} keepRunning  Keep running in the tray when the window closes, so agents can still use the browser.
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
+ * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
  * @property {boolean} mailCodes  With hands-off: look for a sign-in code in the user's Gmail before asking them for it (codes.js).
  * @property {string[]} signInLent  Every site whose sign-in was ever copied into the agent profile: agent scripts stay off there.
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
@@ -177,6 +178,7 @@ export const DEFAULTS = Object.freeze({
   memorySaver: true,
   handsOff: false,
   mailCodes: false,
+  askFinal: true,
   signInSites: [],
   signInLent: [],
   siteRules: {},
@@ -255,7 +257,7 @@ export function cleanSettings(input, current = DEFAULTS) {
   }
   // Themes from before the redesign (Night, Paper…) become the mode they were closest to.
   if (typeof input.theme === 'string') s.theme = themeId(input.theme);
-  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'topSites', 'showShortcuts', 'showSearch'])) {
+  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'topSites', 'showShortcuts', 'showSearch'])) {
     if (typeof input[key] === 'boolean') s[key] = input[key];
   }
   if (input.customEngines !== undefined) s.customEngines = cleanCustomEngines(input.customEngines);

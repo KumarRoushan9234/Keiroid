@@ -22,11 +22,12 @@ import { viewportFor } from '../shared/screenshot.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { documentReady, runInPage } from './in-page.js';
-import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.js';
+import { hasSecrets, markScripted, secretValues, showsKeys, wasScripted } from './secrets.js';
 import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.js';
 import { AccountError } from './accounts.js';
+import { withoutKeys } from '../shared/api-keys.js';
 import { cleanCode, codeMail } from '../shared/codes.js';
-import { extraGoogleAccess, googlePrivate, isPayment, isSensitiveSite } from '../shared/hands-off.js';
+import { extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite } from '../shared/hands-off.js';
 import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
 import { cleanLog, duration, matches, sessions } from '../shared/timeline.js';
@@ -587,7 +588,7 @@ export class Agents extends EventEmitter {
 
   /**
    * Ask the user before acting on a tab they shared. Agent tabs need no approval. `always` asks whatever the tab, site
-   * rule or control level (sending the user's files to a site); so does `says`, the words on the control, when they mean paying.
+   * rule or control level (sending the user's files to a site); so does `says`, the words on the control, when they mean paying. Words that send or delete ask until the user says Always for the site.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {{ always?: boolean, says?: string[] }} [opts]
    */
   async approve(tab, agent, action, opts = {}) {
@@ -598,18 +599,25 @@ export class Agents extends EventEmitter {
     await this.approveGoogle(tab, agent);
     const pay = this.paying(url, opts.says);
     const once = Boolean(opts.always || pay);
-    const forced = once || rule === 'ask';
+    const final = pay || rule === 'allow' ? '' : this.final(url, opts.says);
+    const forced = once || final || rule === 'ask';
     if (!forced) {
       // Liberal agents (the default) are never asked about anything else; "Allow" sites and full control never ask either.
       if (this.store.settings.agentLiberal || rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing) return;
     }
     // The words that mean paying, even when the control is named something else.
-    if (!(await this.ask(tab, agent, pay && !action.includes(pay) ? `${action} ("${pay}")` : action, { once }))) throw new Refused('The user said no to this action.');
+    const words = pay || final;
+    if (!(await this.ask(tab, agent, words && !action.includes(words) ? `${action} ("${words}")` : action, { once }))) throw new Refused('The user said no to this action.');
   }
 
   /** The words that mean paying, or '' (test shops on localhost take no money). @param {string} url @param {string[]} [says] */
   paying(url, says = []) {
     return isLocalDev(url) ? '' : says.find(isPayment) ?? '';
+  }
+
+  /** The words that mean sending or deleting, or ''. @param {string} url @param {string[]} [says] */
+  final(url, says = []) {
+    return isLocalDev(url) || !this.store.settings.askFinal ? '' : says.find(isFinal) ?? '';
   }
 
   /**
@@ -734,6 +742,7 @@ export class Agents extends EventEmitter {
     const family = this.family(tab);
     for (const t of family) {
       if (await hasSecrets(t.wc)) throw new Refused('This page has, or had, a password, card or code field, so scripts are off here. Use read, click, type and screenshot; for the field itself, call handoff.');
+      if (await showsKeys(t.wc)) throw new Refused('This page shows an API key, so scripts are off here. Use read, click, type and screenshot; the key itself stays hidden.');
     }
     for (const t of family) await this.scripted(t);
   }
@@ -767,6 +776,8 @@ export class Agents extends EventEmitter {
     const texts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ c) => c.type === 'text') : [];
     // A site can show a new password again on a later page ("Your password is ...").
     if (this.filled.size) for (const part of texts) part.text = withoutSecrets(part.text, [...this.filled]);
+    // A developer working on their own page sees everything; anywhere else a key shown as text stays with the user.
+    if (!tab || tab.wc.isDestroyed() || !isLocalDev(tab.wc.getURL())) for (const part of texts) part.text = withoutKeys(part.text);
     // While a dialog is open the page can't answer, and no tool can read it either.
     if (!tab || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || !tab.wc.getURL() || isLocalDev(tab.wc.getURL()) || cdp.openDialog(tab.wc)) return;
     if (!texts.length) return;
@@ -1040,7 +1051,7 @@ export class Agents extends EventEmitter {
         const url = t && !t.wc.isDestroyed() && !t.private && !t.internal ? this.urlOf(t) : '';
         const site = siteOf(url);
         return {
-          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: withoutSecrets(url, [...this.filled]).slice(0, 2000), title: withoutSecrets(t.wc.getTitle(), [...this.filled]).slice(0, 200) } : {}),
+          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: withoutKeys(withoutSecrets(url, [...this.filled])).slice(0, 2000), title: withoutKeys(withoutSecrets(t.wc.getTitle(), [...this.filled])).slice(0, 200) } : {}),
           ...(ctx.target ? { target: ctx.target.slice(0, 120) } : {}), ...(ctx.note ? { note: ctx.note.slice(0, 300) } : {}),
         };
       };
@@ -1066,7 +1077,7 @@ export class Agents extends EventEmitter {
         ctx.note = (error instanceof Error ? error.message : String(error)).split('\n')[0];
         this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
-        return fail(error instanceof Error ? error.message : String(error));
+        return fail(withoutKeys(error instanceof Error ? error.message : String(error)));
       } finally {
         for (const t of held) t.busy--;
         for (const stop of stops) stop();
@@ -1234,7 +1245,7 @@ ${formatRead(page, max_chars)}`);
       // The page can move while the user decides: find the control again, and refuse to click through an overlay.
       const fresh = await pageCall(t.wc, 'target', r).catch(() => null);
       if (!fresh) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
-      if (this.paying(t.wc.getURL(), fresh.says) && fresh.says.join() !== target.says.join()) throw new Refused(`"${fresh.label}" changed while waiting. Call read again.`);
+      if ((this.paying(t.wc.getURL(), fresh.says) || this.final(t.wc.getURL(), fresh.says)) && fresh.says.join() !== target.says.join()) throw new Refused(`"${fresh.label}" changed while waiting. Call read again.`);
       if (fresh.covered) throw new Refused(`Something is covering "${fresh.label}" (an overlay or popup), so the click could land on the wrong element. Close it or call read again.`);
       await cdp.click(t.wc, fresh.x, fresh.y);
       await ready(t.wc);
@@ -1647,7 +1658,7 @@ ${formatRead(page, max_chars)}`);
       if (action === 'cdp') {
         if (!method) throw new Refused('cdp needs a method, like DOM.getDocument.');
         const local = isLocalDev(wc.getURL());
-        const secrets = !local && await hasSecrets(wc);
+        const secrets = !local && (await hasSecrets(wc) || await showsKeys(wc));
         const why = cdpRefusal(method, params ?? {}, { userTab, local, secrets });
         if (why) throw new Refused(why);
         // Raw navigation goes through the same site and metadata rules as navigate.
