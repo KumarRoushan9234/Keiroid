@@ -11,14 +11,14 @@ import { THEMES, cssVars, resolveTheme, textOn } from '../src/shared/themes.js';
 import { ENGINES, cleanCustomEngines, engineUrl } from '../src/shared/engines.js';
 import { httpsUpgrade, isHumanCheckHost, isThirdParty, originOnly, stripTracking } from '../src/shared/privacy.js';
 
-test('address bar: URLs, local dev servers, searches, deep search', () => {
+test('address bar: URLs, local dev servers, searches', () => {
   assert.equal(toUrl('example.com'), 'https://example.com');
   assert.equal(toUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
   assert.equal(toUrl('localhost:3000'), 'http://localhost:3000');
   assert.equal(toUrl('127.0.0.1:8765/v1'), 'http://127.0.0.1:8765/v1');
   assert.equal(toUrl('myapp.localhost'), 'http://myapp.localhost');
   assert.equal(toUrl('best pizza in delhi'), 'keiroid://search?q=best+pizza+in+delhi');
-  assert.equal(toUrl('?why is the sky blue'), 'keiroid://search?q=why+is+the+sky+blue&deep=1');
+  assert.equal(toUrl('?why is the sky blue'), 'keiroid://search?q=why+is+the+sky+blue');
   assert.equal(toUrl('javascript:alert(1)'), 'keiroid://search?q=javascript%3Aalert%281%29');
   assert.equal(toUrl('   '), 'keiroid://newtab');
   assert.equal(toUrl('react'), 'keiroid://search?q=react');
@@ -26,7 +26,7 @@ test('address bar: URLs, local dev servers, searches, deep search', () => {
 
 test('address bar shows the query for search pages and nothing for new tab', () => {
   assert.equal(displayUrl('keiroid://search?q=cats'), 'cats');
-  assert.equal(displayUrl('keiroid://search?q=cats&deep=1'), '?cats');
+  assert.equal(displayUrl('keiroid://search?q=cats&deep=1'), 'cats', 'a link from an older version');
   assert.equal(displayUrl('keiroid://newtab'), '');
   assert.equal(displayUrl('keiroid://newtab/'), '');
   assert.equal(hostOf('https://www.Example.com/x'), 'example.com');
@@ -162,7 +162,7 @@ test('appearance settings keep only known values', () => {
 test('search engines: default, keywords, custom engines, Keiro stays on keiroid://', () => {
   assert.equal(toUrl('rust borrow checker', { engine: 'google' }), 'https://www.google.com/search?q=rust%20borrow%20checker');
   assert.equal(toUrl('gh electron', { engine: 'keiro' }), 'https://github.com/search?q=electron');
-  assert.equal(toUrl('kd why is the sky blue'), 'keiroid://search?deep=1&q=why+is+the+sky+blue');
+  assert.equal(toUrl('kl why is the sky blue'), 'keiroid://search?m=lite&q=why+is+the+sky+blue');
   assert.equal(toUrl('react', { engine: 'duckduckgo' }), 'https://duckduckgo.com/?q=react');
   assert.equal(toUrl('example.com', { engine: 'google' }), 'https://example.com');
   const custom = cleanCustomEngines([

@@ -42,6 +42,7 @@ main { padding-top: 32px; }
 .card textarea { min-height: 120px; }
 .form { display: grid; grid-template-columns: 1fr 0.7fr 2fr auto; gap: 8px; }
 .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr 2fr auto; }
+.form.keys { grid-template-columns: 1fr 1fr 1.6fr auto; }
 .form > * { min-width: 0; }
 .login { display: flex; flex-direction: column; min-width: 0; }
 .login > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -137,7 +138,7 @@ details.app[open] .chev { transform: rotate(180deg); }
   main { padding-top: 0; }
   .content { padding: 20px 16px 48px; }
   .levels, .levels.two { grid-template-columns: 1fr; }
-  .form, .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr; }
+  .form, .form.keys, .form:has(> :last-child:nth-child(3)) { grid-template-columns: 1fr; }
   .row { flex-wrap: wrap; }
   .row .choice button { padding: 0 8px; }
   .row input.text, .row select { width: 100%; max-width: none; }
@@ -193,6 +194,10 @@ details.app > .row:not(summary) { display: flex; align-items: center; justify-co
 /* Appearance: accent colours */
 .swatches { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: var(--r-sm); background: var(--swatch, var(--raised)); transition: transform var(--t) var(--spring), border-color var(--t-fast) var(--ease); }
+.space-name { display: flex; align-items: center; gap: 10px; }
+.space-name i { width: 10px; height: 10px; flex: none; border-radius: 50%; corner-shape: round; background: var(--group); }
+.with-switch { display: flex; align-items: center; gap: 8px; margin: 0 8px; }
+.form.rules { grid-template-columns: 1fr 1fr auto; }
 .swatch:hover { transform: scale(1.12); }
 .swatch.on { border-color: var(--fg); }
 .swatch.none { background: conic-gradient(var(--accent) 0 50%, var(--raised) 0); }
@@ -200,3 +205,31 @@ details.app > .row:not(summary) { display: flex; align-items: center; justify-co
 .swatch.pick::-webkit-color-swatch-wrapper { padding: 0; }
 .swatch.pick::-webkit-color-swatch { border: 0; border-radius: var(--r-sm); }
 @media (prefers-reduced-motion: reduce) { .slot, .swatch { transition: none; } }
+
+/* Flows: the list, one flow, and its runs step by step */
+.badge.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.actions:has(.badge) { align-items: center; gap: 12px; }
+.label.open { flex: 1; text-align: left; }
+.flow-head { display: flex; align-items: center; gap: 8px; margin: 0 0 24px; }
+.row input.text.time { width: 120px; }
+.flow-head .title { flex: 1; min-width: 0; font-weight: 600; }
+.steps { margin: 0; padding: 12px 16px 12px 40px; line-height: 1.8; overflow-wrap: anywhere; }
+.steps li::marker { color: var(--muted); }
+.run { display: grid; gap: 12px; padding: 4px 16px 16px; }
+.ran { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; align-items: center; }
+.ran .label { overflow-wrap: anywhere; }
+.ran img, .ran .blank { width: 120px; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+.ran.failed .sub { color: var(--danger); }
+.output { margin: 0; padding: 12px; max-height: 320px; overflow: auto; border-radius: var(--radius); background: var(--raised); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.none { display: grid; justify-items: center; gap: 12px; padding: 96px 0; color: var(--muted); }
+.none .glyph svg { width: 32px; height: 32px; }
+@media (max-width: 480px) { .ran { grid-template-columns: 72px minmax(0, 1fr); } .ran img, .ran .blank { width: 72px; } }
+details.app > summary.row { flex-wrap: nowrap; }
+/* Settings → Spaces: name, colour, agents and delete on one line; under the name when narrow. */
+.space-name input { min-width: 0; width: 160px; }
+.row:has(.space-name) .actions { flex-wrap: wrap; align-items: center; }
+.row:has(.space-name) .actions select { width: 104px; min-width: 0; }
+.row .actions:has(> .muted) { align-items: center; gap: 8px; }
+.form.add { grid-template-columns: 1fr auto; }
+.actions:has(.switch, .swatch) { align-items: center; gap: 8px; }
+.row:has(> .switch) { flex-wrap: nowrap; }

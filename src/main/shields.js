@@ -104,10 +104,7 @@ export class Shields extends EventEmitter {
     ipcMain.on('keiroid:fp-seed', (event, url) => {
       event.returnValue = this.fingerprintSeed(typeof url === 'string' ? url : '');
     });
-    for (const s of sessions) {
-      for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
-      s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
-    }
+    for (const s of sessions) this.prepare(s);
     this.applyFingerprinting();
     const timer = setInterval(() => void this.saveStats(), STATS_SAVE_MS);
     timer.unref();
@@ -117,6 +114,42 @@ export class Shields extends EventEmitter {
     // A browser left running for days (tray, agents) still picks up new lists.
     const refresh = setInterval(() => void this.listsStale().then((stale) => (stale ? this.build() : undefined)).catch((error) => console.error('Shields refresh failed:', error)), LISTS_CHECK_MS);
     refresh.unref();
+  }
+
+  /** @param {Electron.Session} s */
+  prepare(s) {
+    for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
+    s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
+    this.listen(s);
+  }
+
+  /**
+   * Whether a request the shields let through may go out. Set by main: agents' scripts and light agent tabs.
+   * @type {(details: Electron.OnBeforeRequestListenerDetails) => boolean | Promise<boolean>}
+   */
+  allows = () => true;
+
+  /** @param {Electron.Session} s */
+  listen(s) {
+    s.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+      const last = (/** @type {Electron.CallbackResponse} */ response) => {
+        if (response.cancel || response.redirectURL) return callback(response);
+        const allowed = this.allows(details);
+        if (typeof allowed === 'boolean') return callback(allowed ? response : { cancel: true });
+        void allowed.then((ok) => callback(ok ? response : { cancel: true }), () => callback({ cancel: true }));
+      };
+      if (this.blocker) this.blocker.onBeforeRequest(details, last);
+      else last({});
+    });
+  }
+
+  /** A profile that came later (a new space with its own sign-ins). @param {Electron.Session} s */
+  add(s) {
+    if (!this.sessions.length || this.sessions.includes(s)) return; // before start(): it is in that list
+    this.sessions.push(s);
+    this.prepare(s);
+    this.applyFingerprinting();
+    if (this.blocker) this.blockIn(this.blocker, s);
   }
 
   /** Saved lists that are due for a refresh still block while the fresh ones download. */
@@ -310,13 +343,17 @@ export class Shields extends EventEmitter {
     this.blocker = blocker;
     this.appliedRules = [];
     this.applyCustomRules();
-    for (const s of this.sessions) {
-      // Ghostery registers its cosmetic-filter IPC handlers globally, once per session. Both sessions share one
-      // engine, so the handlers are identical: clear the previous registration before each session adds its own.
-      for (const channel of IPC_CHANNELS) ipcMain.removeHandler(channel);
-      blocker.enableBlockingInSession(s);
-    }
+    for (const s of this.sessions) this.blockIn(blocker, s);
     this.emit('change');
+  }
+
+  /** @param {ElectronBlocker} blocker @param {Electron.Session} s */
+  blockIn(blocker, s) {
+    // Ghostery registers its cosmetic-filter IPC handlers globally, once per session. All sessions share one
+    // engine, so the handlers are identical: clear the previous registration before each session adds its own.
+    for (const channel of IPC_CHANNELS) ipcMain.removeHandler(channel);
+    blocker.enableBlockingInSession(s);
+    this.listen(s); // a session has one listener: the blocker runs inside ours
   }
 
   /** @param {ElectronBlocker} blocker */

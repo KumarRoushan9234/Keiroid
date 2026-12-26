@@ -51,7 +51,7 @@ export class Store {
 
   /** Env vars win, so a developer can run with KEIRO_API_KEY etc. without saving anything. @param {SecretName} name */
   secret(name) {
-    const env = { keiroKey: 'KEIRO_API_KEY', anthropicKey: 'ANTHROPIC_API_KEY', openaiKey: 'OPENAI_API_KEY', lakeKey: 'KEIROLAKE_API_KEY' }[name];
+    const env = { keiroKey: 'KEIRO_API_KEY', anthropicKey: 'ANTHROPIC_API_KEY', openaiKey: 'OPENAI_API_KEY', lakeKey: 'KEIROLAKE_API_KEY', bitwardenSession: 'BW_SESSION' }[name];
     if (process.env[env]) return /** @type {string} */ (process.env[env]);
     return this.decrypted().get(name) ?? '';
   }

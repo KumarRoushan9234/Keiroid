@@ -24,13 +24,13 @@ function library() {
 /**
  * Call window.__keiro[method](...args) in the page. Arguments are JSON, never pasted as code.
  * @param {Electron.WebContents} wc
- * @param {'read' | 'target' | 'focus' | 'choose' | 'scroll' | 'activeIsProtected' | 'pressSays' | 'pick' | 'fileInput' | 'waitFor' | 'mark' | 'unmark' | 'quiet'} method
+ * @param {'read' | 'target' | 'focus' | 'choose' | 'scroll' | 'activeIsProtected' | 'pressSays' | 'pick' | 'fileInput' | 'waitFor' | 'mark' | 'unmark' | 'quiet' | 'spotOf' | 'seek' | 'partAt'} method
  * @param {unknown[]} args
  * @returns {Promise<any>}
  */
 export async function pageCall(wc, method, ...args) {
   // A tab that never committed a page (a link that was a download, say) would make the script below wait forever.
-  if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file download: agents can’t download files.');
+  if (!wc.getURL()) throw new Error('Nothing loaded in this tab. If the link was a file: the downloads tool says how it is going (call more for it first).');
   const loaded = await runInPage(wc, WORLD_ID, 'typeof window.__keiro === "object"');
   if (!loaded) await runInPage(wc, WORLD_ID, library());
   const call = `window.__keiro[${JSON.stringify(method)}](...${JSON.stringify(args)})`;

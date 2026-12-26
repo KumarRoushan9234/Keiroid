@@ -10,7 +10,10 @@ import { NEW_TAB, fileUrlOf, hostOf, isFile, launchTarget } from '../shared/addr
 import { Agents } from './agents.js';
 import { registerFeatures } from './features.js';
 import { Chats } from './chats.js';
+import { Flows } from './flows.js';
+import { PasswordApp } from './password-app.js';
 import { Runners } from './runners.js';
+import { MAIN_SPACE, ruleFor } from '../shared/spaces.js';
 import { CLAUDE_MODELS } from '../shared/runners.js';
 import * as lake from './lake.js';
 import * as pages from './pages.js';
@@ -18,6 +21,7 @@ import * as connect from './connect.js';
 import { PROGRAM, installBridge } from './bridge.js';
 import { readSource, sources as importSources } from './import.js';
 import { Library } from './library.js';
+import { Undo } from './undo.js';
 import { Menus } from './menus.js';
 import { Overlay } from './overlay.js';
 import { FULL_NAME, REPO } from '../shared/brand.js';
@@ -26,14 +30,15 @@ import { Notices } from './notices.js';
 import { installedBrowsers, signInWith, toElectronCookie } from './google-signin.js';
 import { APP_NAME, profilesRoot } from './identity.js';
 import { requestWipe, wipeIfRequested, wipeTargets } from './wipe.js';
-import { chromiumUserAgent, isGoogleAccounts } from '../shared/privacy.js';
+import { chromiumUserAgent, isGoogleAccounts, siteOf } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
-import { MAX_CLOSED, cleanTab, loadSession, saveSession } from './session.js';
+import { MAX_CLOSED, cleanTab, isBlank, loadSession, saveSession } from './session.js';
 import { SECRET_NAMES } from '../shared/settings.js';
 import { PANEL, clampPanel } from '../shared/panel.js';
 import { DETAILS } from '../shared/hands-off.js';
 import { answeredOutside } from '../shared/notices.js';
 import { Shields } from './shields.js';
+import { SmallWindow } from './small-window.js';
 import { SitePermissions } from './site-permissions.js';
 import { cpuLoad } from '../shared/computer.js';
 import { HEAVY_MB } from '../shared/sleep.js';
@@ -46,6 +51,7 @@ import { googleSignedIn } from './signins.js';
 import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
 import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
+import { answerOf, playwright, sayStep } from '../shared/flows.js';
 import { summarize } from '../shared/stats.js';
 import { GUARD_FILE } from './secrets.js';
 import { chromiumSwitches } from '../shared/switches.js';
@@ -124,7 +130,8 @@ const vault = new Vault(library.db, {
   decrypt: (data) => safeStorage.decryptString(data),
   available: () => safeStorage.isEncryptionAvailable(),
 });
-const accounts = new Accounts(library.db, vault, () => store.details());
+const passwordApp = new PasswordApp({ which: () => store.settings.passwordApp, session: () => store.secret('bitwardenSession') });
+const accounts = new Accounts(library.db, vault, () => store.details(), passwordApp);
 const sitePermissions = new SitePermissions({ rules: () => store.settings.sitePermissions, save: (rules) => store.update({ sitePermissions: rules }) });
 /** The tab a page belongs to; set once there are tabs. @type {(wc: Electron.WebContents) => import('./tabs.js').Tab | undefined} */
 let tabOf = () => undefined;
@@ -177,11 +184,18 @@ function prepareSession(s, kind) {
   });
   s.protocol.handle('keiroid', (request) => pages.handle(request, { keiroKey: () => store.secret('keiroKey'), keiroZdr: () => store.settings.keiroZdr, backgroundCustom: () => ({ colors: store.settings.bgColors, angle: store.settings.bgAngle }), keiroKind: () => store.settings.keiroSearch, theme: currentTheme, blocked: () => blockedTotal(), search: searchOptions, ...shieldPages, background: featurePages.background, backgroundTune: featurePages.backgroundTune, ...(kind !== 'agent' ? { article: featurePages.article } : {}), ...(own ? { backgroundImage: featurePages.backgroundImage, library, agentsCleared: (which) => featurePages.agentsCleared?.(which), home: () => store.settings, system: () => featurePages.system?.() ?? { memoryMB: 0, cpu: 0, tabs: 0, asleep: 0 }, working: () => featurePages.working?.() ?? { agents: [], tabs: 0, recent: [] }, removeTile: (/** @type {string} */ url) => featurePages.removeTile?.(url), clearData: async (/** @type {number} */ _since, /** @type {{ cookies: boolean, cache: boolean }} */ what) => {
     // Chromium clears cookies and cache for all time only; the history page labels them that way.
-    if (what.cookies) await s.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'filesystem', 'shadercache'] });
-    if (what.cache) await s.clearCache();
+    await clearUserProfiles(what);
   } } : {}) }));
   return s;
 }
+
+/** @param {Electron.Session} s @param {{ cookies?: boolean, cache?: boolean }} what */
+async function clearProfile(s, what) {
+  if (what.cookies) await s.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage', 'filesystem', 'shadercache'] });
+  if (what.cache) await s.clearCache();
+}
+/** Set by start(): clears every one of the user's profiles. @type {(what: { cookies?: boolean, cache?: boolean }) => Promise<void>} */
+let clearUserProfiles = async () => {};
 
 /**
  * Whether the page lets the frame at this address use these. Chromium refuses the others too, but only after the
@@ -242,6 +256,9 @@ async function start() {
   const userSession = prepareSession(session.fromPartition('persist:main'), 'user');
   // The password manager's page script runs in the user's own tabs only, never in agent tabs.
   userSession.registerPreloadScript({ type: 'frame', filePath: LOGIN_PRELOAD });
+  /** The user's profiles: their main one, and one for each space with its own sign-ins. @type {Map<string, Electron.Session>} */
+  const userSessions = new Map([[MAIN_SPACE, userSession]]);
+  const isUserSession = (/** @type {Electron.Session} */ s) => [...userSessions.values()].includes(s);
   const agentSession = prepareSession(session.fromPartition('persist:agent'), 'agent');
   // Remembers which fields are secret, wherever an agent may work.
   for (const s of [userSession, agentSession]) s.registerPreloadScript({ type: 'frame', filePath: GUARD_FILE });
@@ -293,11 +310,28 @@ async function start() {
 
   const tabs = new Tabs(win, { user: userSession, agent: agentSession, private: privateSession });
   tabs.searchOptions = searchOptions;
+  tabs.spaces = () => store.settings.spaces;
+  tabs.sessionFor = (id) => {
+    const known = userSessions.get(id);
+    if (known || !store.settings.spaces.some((s) => s.id === id && s.own)) return known ?? userSession;
+    const s = prepareSession(session.fromPartition(`persist:space-${id}`), 'user');
+    for (const filePath of [LOGIN_PRELOAD, GUARD_FILE, PERMISSION_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
+    userSessions.set(id, s);
+    tabs.watchNetwork(s);
+    features.downloads.attach(s, 'user');
+    shields.add(s);
+    return s;
+  };
+  clearUserProfiles = async (what) => {
+    for (const { id } of store.settings.spaces) tabs.sessionFor(id);
+    await Promise.all([...userSessions.values()].map((s) => clearProfile(s, what)));
+  };
   tabOf = (wc) => [...tabs.all.values()].find((t) => t.wc === wc);
+  tabs.peekPinned = () => store.settings.peekPinned;
   tabs.notifies = (tab) => sitePermissions.state(tab.wc.getURL(), ['notifications'], tab.private, tab.id) === 'allow';
   ipcMain.on('keiroid:permission', (event, name) => {
     const kinds = kindsOf(name) ?? KINDS.filter((k) => k === name);
-    const known = kinds.length && (event.sender.session === userSession || event.sender.session === privateSession);
+    const known = kinds.length && (isUserSession(event.sender.session) || event.sender.session === privateSession);
     const state = known ? sitePermissions.state(event.sender.getURL(), kinds, event.sender.session === privateSession, tabOf(event.sender)?.id) : 'block';
     event.returnValue = { allow: 'granted', block: 'denied', ask: 'prompt' }[state];
   });
@@ -431,7 +465,7 @@ async function start() {
   // A notification left in Windows' list from before: its own click handler is gone, so just show the window. Its buttons answer without it.
   if (process.platform === 'win32') Notification.handleActivation(({ type }) => { if (type !== 'action') showWindow(); });
   // Autonomous mode, or "keep running": closing the window hides it, and agents keep the browser.
-  const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto';
+  const keepsRunning = () => store.settings.keepRunning || store.settings.agentControl === 'auto' || Boolean(agents.flows?.scheduled);
   let toldHidden = false;
   app.on('before-quit', () => (quitting = true));
   win.on('close', (e) => {
@@ -457,26 +491,38 @@ async function start() {
       setVisible: (visible) => setBackground(!visible, 'agent browser tool'),
       resolved: (id) => {
         notices.closeKey(`attention:${id}`);
+        small.close(id);
         win.flashFrame(false);
       },
-      attention: (tabId, message, id, title, answers) => {
-        const away = background || win.isMinimized() || !win.isFocused();
-        // A question is answered on the notification, or in the bar of whatever tab is open. Something only a person can do in the page brings the window up on it.
-        if (!answers) tabs.activate(tabId);
+      always: (id) => alwaysAllow(id),
+      knows: (site) => library.knows(site, (url) => siteOf(url, true)),
+      attention: (tabId, message, id, title, answers, asks) => {
+        const out = background || win.isMinimized();
+        const away = out || !win.isFocused();
+        const page = tabs.get(tabId);
+        // A question is answered on the notification, or in the bar of whatever tab is open. Something only a person can do in the page brings the page up:
+        // in the browser, or in a window of its own while the browser is out of the way.
+        if (!answers && out && page && page.id !== tabs.activeId) small.open(page, id);
+        else if (!answers) tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
-          answers: answers ? [
+          ...(answers === 'code' ? { reply: { hint: asks ?? 'Code', run: (text) => agents.answer(id, true, text) } } : {}),
+          answers: answers === 'code' ? [{ label: 'Can’t', run: () => agents.answer(id, false) }] : answers ? [
             { label: 'Allow', run: () => agents.answer(id, true) },
             ...(answers === 'always' ? [{ label: 'Always', run: () => void alwaysAllow(id) }] : []),
             { label: 'Deny', run: () => agents.answer(id, false) },
           ] : [],
           actions: [{ label: 'Show', run: () => {
+            if (small.id === id && small.focus()) return;
             showWindow();
             // Windows can report a toast click as the user switches tabs; a switch just made wins.
             if (Date.now() - tabs.switchedAt > USER_SWITCH_WINS_MS) tabs.activate(tabId);
           } }] });
         if (!away) return;
-        if (!(answers && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
+        // Linux notifications have no box to type in.
+        const onNotice = answers && !(answers === 'code' && process.platform === 'linux');
+        if (small.id === id) return;
+        if (!(onNotice && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
           if (background) setBackground(false, 'attention: Show');
           if (win.isMinimized()) win.restore();
         }
@@ -484,7 +530,7 @@ async function start() {
         win.once('focus', () => win.flashFrame(false));
       },
       setSettings: (changes) => {
-        void applySettings(changes);
+        void changeSettings(changes);
         return store.settings;
       },
       setBackgroundImage: (file) => features.setBackgroundImage(file),
@@ -508,9 +554,33 @@ async function start() {
         if (del.range) return library.deleteWhere({ from: del.range === 'all' ? 1 : pages.rangeBounds(del.range).from });
         return 0;
       },
-      downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file })),
+      downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file, agent: d.agent })),
     },
   });
+  const small = new SmallWindow(tabs, {
+    page: path.join(SRC, 'ui', 'small.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs'), icon: path.join(SRC, 'ui', 'assets', 'icon.png'),
+    theme: currentTheme, request: (id) => agents.state().pending.find((p) => p.id === id),
+  });
+  agents.on('change', () => small.send());
+  // Links from other apps, when Settings or a rule for their site says so.
+  const little = new SmallWindow(tabs, {
+    page: path.join(SRC, 'ui', 'small.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs'), icon: path.join(SRC, 'ui', 'assets', 'icon.png'), links: true,
+    theme: currentTheme, request: () => {
+      const tab = [...little.pages.values()].pop();
+      const { spaces } = store.settings;
+      return tab && { link: true, title: tab.wc.getTitle() || hostOf(tab.wc.getURL()), display: hostOf(tab.wc.getURL()), space: spaces.length > 1 ? spaces.find((s) => s.id === tab.space)?.name : '' };
+    },
+  });
+  /** A link another app opened: in the space its site has, in the small window, or in a tab here. @param {string} url */
+  const openOutside = (url) => {
+    const { linkRules, outsideLinks } = store.settings;
+    const to = ruleFor(url, linkRules) || (/^https?:/.test(url) && outsideLinks === 'little' ? 'little' : '');
+    if (to === 'little') return little.open(tabs.create(url, { activate: false }), 'link');
+    tabs.create(url, to ? { space: to } : {});
+    showWindow();
+  };
+  const flows = new Flows({ db: library.db, agents, tabs, memoryOf: (ids) => measure().processes.filter((p) => p.tabs.some((t) => ids.includes(t))).reduce((sum, p) => sum + p.memory, 0) });
+  agents.flows = flows;
   const updater = new Updater();
   let panel = '';
   /** The panel's width while its edge is dragged; saved when let go. @type {number | null} */
@@ -571,6 +641,7 @@ async function start() {
       const snapshot = {
         tabs: tabs.snapshot().map(withSavedIcon),
         groups: [...tabs.groups.values()],
+        space: tabs.space,
         split: tabs.split && tabs.splitShown() ? { ...tabs.split } : null,
         dividers: tabs.dividers(),
         activeId: tabs.activeId,
@@ -578,13 +649,14 @@ async function start() {
         panelWidth: panelDrag ?? store.settings[panel === 'ask' ? 'askWidth' : 'panelWidth'],
         shields: { ...shields.stateFor(active?.id ?? -1, active?.wc.getURL() ?? ''), level: store.settings.shieldsLevel },
         agents: agents.state(panel === 'agents'),
+        flows: { rev: flows.rev, running: [...flows.active.keys()] },
         settings: store.settings,
         secrets: store.secretsSet(),
         platform: process.platform,
         bridge,
         theme: currentTheme(),
         bookmarked: active ? library.isBookmarked(active.wc.getURL()) : false,
-        logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length : 0,
+        logins: active?.owner === 'user' ? vault.forPage(active.wc.getURL()).length || Number(Boolean(store.settings.passwordApp) && /^https:/.test(active.wc.getURL())) : 0,
         permission: active ? { question: sitePermissions.question(active.id), decided: sitePermissions.decided(active.wc.getURL(), active.private, active.id), using: active.using } : null,
         // Another tab with the camera on shows too.
         using: [...tabs.all.values()].filter((t) => t !== active && t.using.length).map((t) => ({ host: t.private ? '' : hostOf(t.wc.getURL()), kinds: t.using })),
@@ -626,11 +698,20 @@ async function start() {
   tabs.on('change', () => {
     if (!closing && !saveTimer) saveTimer = setTimeout(saveNow, SESSION_SAVE_MS);
   });
+  const undo = new Undo();
+  library.bookmarksChanged = (what, before) => { if (before.length) undo.add(what, () => library.restoreBookmarks(before)); };
+  const undoLast = async () => {
+    const what = await undo.undo();
+    if (what.includes('bookmark')) features.reloadKeiroPages();
+    toast(what ? `Undone: ${what}` : 'Nothing to undo');
+    push();
+  };
   tabs.on('closed', (/** @type {import('./session.js').TabState} */ state) => {
     const clean = cleanTab(state);
-    if (!clean || closing) return;
+    if (!clean || isBlank(clean) || closing) return;
     closedTabs.push(clean);
     if (closedTabs.length > MAX_CLOSED) closedTabs.shift();
+    undo.add('closed tab', () => reopenClosed(clean));
   });
   const ICON_TYPES = ['image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
   /** An icon URL as a small data: URL, or '' if it isn't a small image. @param {string} url */
@@ -643,9 +724,11 @@ async function start() {
     const bytes = Buffer.from(await res.arrayBuffer());
     return bytes.length && bytes.length <= 46_000 ? `data:${type};base64,${bytes.toString('base64')}` : '';
   };
-  const reopenClosed = () => {
-    const state = closedTabs.pop();
-    if (state) tabs.create(undefined, { restore: state });
+  /** @param {import('./session.js').TabState} [which]  The last one when left out. */
+  const reopenClosed = (which) => {
+    const at = which ? closedTabs.indexOf(which) : closedTabs.length - 1;
+    const [state] = at < 0 ? [] : closedTabs.splice(at, 1);
+    if (state) tabs.create(undefined, { restore: { ...state, usedAt: Date.now() } });
   };
   win.on('close', () => {
     saveNow();
@@ -685,8 +768,21 @@ async function start() {
     if (![...tabs.all.values()].some((t) => t.private)) sitePermissions.forgetPrivate();
   });
   shields.on('change', push);
+  shields.allows = (details) => agents.allowsRequest(details);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
+  flows.on('change', push);
+  win.on('closed', flows.start());
+  flows.on('scheduled', (/** @type {import('./flows.js').Flow} */ flow, /** @type {import('./flows.js').Run} */ run, /** @type {boolean} */ changed) => {
+    const { tell, fix } = flow.plan;
+    const look = { label: 'Look', run: () => { showWindow(); openSettings('flows'); } };
+    if (run.result === 'failed') {
+      notices.show({ kind: 'error', title: `${flow.name} failed`, body: run.note, key: `flow:${flow.id}`, sticky: true, system: true, actions: [look, ...(fix ? [] : [{ label: 'Fix with AI', run: () => fixFlow(flow.id) }])] });
+      if (fix) fixFlow(flow.id);
+    } else if (run.result === 'ok' && (tell === 'always' || (tell === 'change' && changed))) {
+      notices.show({ kind: 'success', title: changed ? `${flow.name} changed` : flow.name, body: answerOf(run.output).slice(0, 200) || 'Done', key: `flow:${flow.id}`, system: true, actions: [look] });
+    }
+  });
   sitePermissions.on('change', push);
   useChanged = push;
   // The bar above the page asks. Looking at another tab, or at another app: a notice asks too, and can be answered there.
@@ -711,7 +807,7 @@ async function start() {
   /** @param {string} channel @param {(...args: any[]) => unknown} fn */
   const handle = (channel, fn) =>
     ipcMain.handle(channel, (event, ...args) => {
-      if (event.sender !== ui.webContents && !overlay.owns(event.sender) && !isSettings(event.sender)) throw new Error('Not allowed');
+      if (event.sender !== ui.webContents && !overlay.owns(event.sender) && !small.owns(event.sender) && !little.owns(event.sender) && !isSettings(event.sender)) throw new Error('Not allowed');
       return fn(...args);
     });
 
@@ -754,7 +850,14 @@ async function start() {
     tabs.create(url);
     win.focus();
   });
-  handle('tab:reopen', reopenClosed);
+  handle('little:keep', () => {
+    const tab = [...little.pages.values()].pop();
+    if (!tab) return;
+    little.close('link');
+    tabs.activate(tab.id);
+    showWindow();
+  });
+  handle('tab:reopen', () => reopenClosed());
   handle('tab:close', (id) => tabs.close(num(id)));
   handle('tab:activate', (id) => tabs.activate(num(id)));
   // Dragging: a tab to a new place, and a link or text dropped on the strip opens in a new tab.
@@ -842,9 +945,10 @@ async function start() {
     if (after.customRules !== before.customRules) shields.applyCustomRules();
     if (after.blockFingerprinting !== before.blockFingerprinting) shields.applyFingerprinting();
     if (after.background !== before.background || HOME_KEYS.some((k) => after[k] !== before[k])) features.reloadKeiroPages();
+    if (after.boosts !== before.boosts) features.boosts.refresh();
     if (after.textSize !== before.textSize) for (const tab of tabs.all.values()) applyTextZoom(tab.wc);
     // Switches are read at launch. Turning agents on needs it too: covered windows keep painting only from then.
-    const needsRestart = after.memorySaver !== before.memorySaver || after.cdpPort !== before.cdpPort || (after.agentsEnabled && !before.agentsEnabled);
+    const needsRestart = after.memorySaver !== before.memorySaver || after.lightMode !== before.lightMode || after.cdpPort !== before.cdpPort || (after.agentsEnabled && !before.agentsEnabled);
     if (needsRestart) toast('Restart Keiroid to apply this');
     if (LOOK_KEYS.some((k) => after[k] !== before[k])) {
       applyTheme();
@@ -855,12 +959,21 @@ async function start() {
       if (after.agentsEnabled) await agents.start().catch((e) => console.error('Agent server failed to start:', e));
     }
     if (after.handsOff !== before.handsOff) await agents.handsOffChanged();
+    // The account agents used until now signs out of their profile; the user's own profile is not touched.
+    if (after.googleForAgents !== before.googleForAgents) await agents.dropGoogle();
     if (after.autoUpdate !== before.autoUpdate) updater.setEnabled(after.autoUpdate);
     if (after.keepRunning !== before.keepRunning || after.agentControl !== before.agentControl) syncTray();
     push();
     return after;
   };
-  handle('settings:set', applySettings);
+  /** A change someone asked for, which undo can take back. @param {Partial<import('../shared/settings.js').Settings>} changes */
+  const changeSettings = async (changes) => {
+    const before = store.settings;
+    const after = await applySettings(changes);
+    undo.settings(before, after, Object.keys(changes ?? {}), applySettings);
+    return after;
+  };
+  handle('settings:set', changeSettings);
   handle('secret:set', (name, value) => {
     if (!SECRET_NAMES.includes(name)) throw new Error('Unknown key');
     store.setSecret(name, str(value, 4000));
@@ -937,13 +1050,14 @@ async function start() {
   handle('history:clear', () => {
     library.clearHistory();
     savedIcons.clear();
-    void userSession.clearCache();
+    for (const s of userSessions.values()) void s.clearCache();
   });
   handle('import:sources', () => importSources().map(({ id, name }) => ({ id, name })));
   handle('import:run', (id) => {
     const data = readSource(str(id, 60));
     const added = library.import(data);
-    return `${data.name}: ${added.bookmarks} bookmarks, ${added.history} pages`;
+    const spaces = features.spaces.bring(data.spaces);
+    return `${data.name}: ${added.bookmarks} bookmarks, ${added.history} pages${spaces ? `, ${spaces} spaces` : ''}`;
   });
   // ---------- passwords ----------
   /** @type {Map<number, { url: string, username: string, password: string, kind: 'save' | 'update', at: number }>} */
@@ -959,7 +1073,7 @@ async function start() {
   /** A message from the login page script, accepted only from the main frame of a user tab. @param {Electron.IpcMainEvent} event */
   const loginTab = (event) => {
     const tab = tabs.all.get(event.sender.id);
-    if (!tab || tab.owner !== 'user' || event.sender.session !== userSession || event.senderFrame !== event.sender.mainFrame) return null;
+    if (!tab || tab.owner !== 'user' || !isUserSession(event.sender.session) || event.senderFrame !== event.sender.mainFrame) return null;
     return tab;
   };
   ipcMain.on('keiroid:login-name', (event, name) => {
@@ -995,15 +1109,29 @@ async function start() {
     tab.wc.focus();
     tab.wc.send('keiroid:fill', login);
   };
-  handle('logins:menu', (at) => {
+  /** Fill a login from the user's password app, unless the tab has moved on meanwhile. @param {import('./tabs.js').Tab} tab @param {string} url @param {string} id */
+  const fillOutside = async (tab, url, id) => {
+    const { username, password } = await passwordApp.reveal(id);
+    const { origin } = new URL(url);
+    if (tabs.active !== tab || new URL(tab.wc.getURL()).origin !== origin) return;
+    tab.wc.focus();
+    tab.wc.send('keiroid:fill', { origin, username, password });
+  };
+  handle('logins:menu', async (at) => {
     const tab = activeTab();
-    const list = tab.owner === 'user' ? vault.forPage(tab.wc.getURL()) : [];
+    const url = tab.wc.getURL();
+    const list = tab.owner === 'user' ? vault.forPage(url) : [];
+    const outside = tab.owner === 'user' ? await passwordApp.forPage(url).catch((error) => { toast(error.message, 'error'); return []; }) : [];
     menus.show([
+      ...outside.map((l) => ({ label: `${l.username || '(no username)'} · ${passwordApp.app?.name}`, icon: 'key', click: () => void fillOutside(tab, url, l.id).catch((error) => toast(error.message, 'error')) })),
       ...list.map((l) => ({ label: l.username || '(no username)', icon: 'user', click: () => fillLogin(l.id) })),
       { type: 'separator' },
       { label: 'Manage passwords', icon: 'key', click: () => openSettings('passwords') },
     ], { x: Number(at?.x) || 0, y: Number(at?.y) || 0 });
   });
+  handle('keys:list', () => vault.keys());
+  handle('keys:save', (name, sites, value) => vault.saveKey(str(name, 200), str(sites, 2000).split(/[\s,]+/).filter(Boolean), str(value, 10_000)));
+  handle('keys:remove', (id) => vault.removeKey(num(id)));
   handle('logins:fill', (id) => fillLogin(num(id)));
   handle('details:get', () => DETAILS.map(([key, label]) => ({ key, label, value: store.details()[key] ?? '' })));
   handle('details:set', (details) => store.setDetails(details));
@@ -1067,12 +1195,14 @@ async function start() {
 
   // ---------- accounts ----------
   const GOOGLE_SIGN_IN = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F';
-  handle('accounts:google', async () => ({ signedIn: await googleSignedIn() }));
-  handle('accounts:google-sign-in', () => tabs.create(GOOGLE_SIGN_IN).id);
+  handle('accounts:google', async (forAgents) => ({ signedIn: await googleSignedIn(forAgents ? 'persist:agent' : 'persist:main') }));
+  // For agents: a tab in their profile, which the user signs in to. No agent owns it, so none can read or use it.
+  handle('accounts:google-sign-in', (forAgents) => tabs.create(GOOGLE_SIGN_IN, forAgents ? { owner: 'agent', agent: 'You' } : {}).id);
   // Google refuses some browsers it doesn't know. Signing in through the installed Chrome/Edge/Brave always works.
   let signingIn = false;
   handle('accounts:google-browsers', () => installedBrowsers().map(({ id, name }) => ({ id, name })));
-  handle('accounts:google-sign-in-with', async (id) => {
+  handle('accounts:google-sign-in-with', async (id, forAgents) => {
+    const into = forAgents ? agentSession : userSession;
     const browser = installedBrowsers().find((b) => b.id === id);
     if (!browser) throw new Error('That browser is not installed');
     if (signingIn) throw new Error('A sign-in window is already open');
@@ -1083,15 +1213,15 @@ async function start() {
       let copied = 0;
       for (const c of cookies) {
         try {
-          await userSession.cookies.set(toElectronCookie(c));
+          await into.cookies.set(toElectronCookie(c));
           copied++;
         } catch {
           // A cookie Electron won't take is skipped; the session cookies are what matter.
         }
       }
-      await userSession.cookies.flushStore();
+      await into.cookies.flushStore();
       if (!copied) throw new Error('Google sign-in did not finish');
-      for (const tab of tabs.all.values()) if (tab.owner === 'user' && !tab.sleeping && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
+      for (const tab of tabs.all.values()) if (tab.owner === (forAgents ? 'agent' : 'user') && !tab.sleeping && /^https:\/\/([\w-]+\.)*(google\.com|youtube\.com)\//.test(tab.wc.getURL())) tab.wc.reload();
       if (win.isMinimized()) win.restore();
       win.focus();
       toast('Signed in to Google');
@@ -1100,7 +1230,8 @@ async function start() {
       signingIn = false;
     }
   });
-  handle('accounts:google-sign-out', () => tabs.create('https://accounts.google.com/Logout').id);
+  handle('accounts:google-sign-out', (forAgents) => tabs.create('https://accounts.google.com/Logout', forAgents ? { owner: 'agent', agent: 'You' } : {}).id);
+  handle('agents:known', () => [...new Set([...agents.connectedAgents(), ...library.agentTotals().map((t) => t.agent), ...store.settings.handsOffNot])].slice(0, 20));
   handle('update:install', () => updater.install());
   handle('update:check', () => updater.check());
   handle('data:wipe', () => {
@@ -1203,10 +1334,26 @@ async function start() {
     toast('Timeline saved', 'success');
   };
   handle('agents:export', exportTimeline);
+  handle('flows:list', () => ({ flows: flows.list().map((f) => ({ id: f.id, name: f.name, steps: f.steps.length, next: f.next, last: flows.runs(f.id, 1)[0] ?? null })), recent: flows.recent().slice(0, 3) }));
+  handle('flows:get', (id) => {
+    const flow = flows.get(str(id, 60));
+    return { ...flow, steps: flow.steps.map(sayStep), runs: flows.runs(flow.id) };
+  });
+  handle('flows:steps', (run) => flows.steps(num(run)));
+  handle('flows:save', (conn, name) => flows.save({ conn: str(conn, 60), name: str(name, 200) }).id);
+  handle('flows:rename', (id, name) => flows.rename(str(id, 60), str(name, 200)));
+  handle('flows:remove', (id) => flows.remove(str(id, 60)));
+  // Its page shows how it went; only a run that can't start is an error here.
+  handle('flows:run', (id) => { const flow = flows.get(str(id, 60)); void flows.run(flow.id, { by: 'You' }).catch((error) => toast(error.message, 'error')); });
+  handle('flows:plan', (id, changes) => { flows.plan(str(id, 60), changes); syncTray(); });
+  handle('flows:fix', (id) => fixFlow(str(id, 60)));
+  handle('flows:stop', (id) => flows.stop(str(id, 60)));
+  handle('flows:playwright', (id) => { const flow = flows.get(str(id, 60)); clipboard.writeText(playwright(flow.name, flow.steps)); });
   handle('agents:export-menu', (at) => {
     const p = /** @type {{ x?: unknown, y?: unknown }} */ (at ?? {});
     menus.show([
       { label: 'Agent history', icon: 'history', click: () => tabs.create('keiroid://history/agents') },
+      { label: 'Flows', icon: 'play', click: () => openSettings('flows') },
       { type: 'separator' },
       { label: 'Export as Markdown', icon: 'download', click: () => void exportTimeline('md') },
       { label: 'Export as JSON', icon: 'download', click: () => void exportTimeline('json') },
@@ -1327,6 +1474,20 @@ async function start() {
     const chat = chats.get(chatId);
     if (!prompt || !chat) return;
     if (runners.running(chat.id)) throw new Error('This chat is still working.');
+    const wc = activeTab().wc;
+    await askAgent(chat, prompt, withPage && /^(https?|file):/.test(wc.getURL()) ? { url: wc.getURL(), text: await pageContext() } : null);
+  });
+  /** The agent of the Ask panel runs a flow and mends the step that fails, in a chat of its own. @param {string} id */
+  const fixFlow = (id) => {
+    const flow = flows.get(id);
+    const chat = chats.create(store.settings.agentRunner);
+    chatId = chat.id;
+    if (panel !== 'ask') togglePanel('ask');
+    void askAgent(chat, `Run the Keiroid flow ${JSON.stringify(flow.name)} with the flow tool (switch it on with "more" if you don't see it). If a step fails, do that one step yourself in the tab it names, then call flow do=fix. Repeat until it finishes. Do only what the flow does, nothing else.`, null)
+      .catch((error) => toast(error.message, 'error'));
+  };
+  /** @param {NonNullable<ReturnType<typeof chats.get>>} chat @param {string} prompt @param {{ url: string, text: string } | null} page */
+  const askAgent = async (chat, prompt, page) => {
     const emit = (/** @type {any} */ event) => {
       if (event.type === 'session') {
         chat.session = event.id;
@@ -1335,8 +1496,6 @@ async function start() {
       chats.apply(chat.id, event);
       toUi('ai:event', chat.id, event);
     };
-    const wc = activeTab().wc;
-    const page = withPage && /^(https?|file):/.test(wc.getURL()) ? { url: wc.getURL(), text: await pageContext() } : null;
     const id = store.settings.agentRunner;
     // A command-line agent can only continue a conversation it started itself.
     if (chat.runner !== id) chat.session = undefined;
@@ -1346,7 +1505,7 @@ async function start() {
     changed();
     await done;
     changed();
-  });
+  };
   handle('ai:stop', () => runners.stop(chatId));
   // Voice typing is Windows' own (Win+H): it types into whatever has focus, here the question box.
   handle('ai:voice', () => {
@@ -1369,7 +1528,12 @@ async function start() {
   };
   const features = registerFeatures({
     win, ui, tabs, store, handle, push, toast, notify: (o) => notices.show(o), menu: (items, at) => menus.show(items, at),
-    agentsRunning: () => !agents.paused && agents.connectedAgents().length > 0, stopAgents: () => agents.setPaused(true), togglePanel, focusAddress, reopenClosed, toggleBookmark, openSettings,
+    agentsRunning: () => !agents.paused && agents.connectedAgents().length > 0, stopAgents: () => agents.setPaused(true), togglePanel, focusAddress, reopenClosed, undoLast, undoNext: () => undo.next, allowDownload: (wc, entry) => agents.allowDownload(wc, entry), closedTabs, toggleBookmark, openSettings,
+    saveSettings: (changes) => void applySettings(changes),
+    forgetSpace: (id) => {
+      userSessions.delete(id);
+      return clearProfile(session.fromPartition(`persist:space-${id}`), { cookies: true, cache: true });
+    },
     sessions: { user: userSession, private: privateSession, agent: agentSession },
   });
   tabs.popupAsTab = (tab) => tab.owner === 'user' && agents.full && agents.connectedAgents().length > 0;
@@ -1400,7 +1564,8 @@ async function start() {
           { label: 'New tab', accelerator: 'CmdOrCtrl+T', click: run['new-tab'] },
           { label: 'New private tab', accelerator: 'CmdOrCtrl+Shift+N', click: run['private-tab'] },
           { label: 'Close tab', accelerator: 'CmdOrCtrl+W', click: run['close-tab'] },
-          { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: reopenClosed },
+          { label: 'Reopen closed tab', accelerator: 'CmdOrCtrl+Shift+T', click: () => reopenClosed() },
+          { label: 'Undo last change', click: () => void undoLast() },
           { label: 'Open file', accelerator: 'CmdOrCtrl+O', click: run['open-file'] },
           { label: 'Command palette', accelerator: 'CmdOrCtrl+K', click: run.palette },
           { label: 'Address bar', accelerator: 'CmdOrCtrl+L', click: focusAddress },
@@ -1474,6 +1639,10 @@ async function start() {
             },
           })),
           ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
+            label: `space ${n}`, accelerator: `CmdOrCtrl+Shift+${n}`,
+            click: () => { const space = store.settings.spaces[n - 1]; if (space) tabs.showSpace(space.id); },
+          })),
+          ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({
             label: `tab ${n}`, accelerator: `CmdOrCtrl+${n}`,
             click: () => { const id = tabForNumber(tabs.ordered().map((t) => t.id), n); if (id !== undefined) tabs.activate(id); },
           })),
@@ -1486,23 +1655,29 @@ async function start() {
   await ui.webContents.loadFile(path.join(SRC, 'ui', 'index.html'));
   const firstUrl = launchTarget(process.argv.slice(app.isPackaged ? 1 : 2), fs.existsSync) || osOpened.shift();
   const restoring = store.settings.startup === 'restore' ? lastSession.tabs : [];
+  if (store.settings.spaces.some((s) => s.id === lastSession.space)) tabs.space = lastSession.space;
   if (restoring.length) tabs.restoreGroups(lastSession.groups);
-  restoring.forEach((state, i) => tabs.create(undefined, { restore: state, activate: !firstUrl && i === lastSession.active }));
-  if (firstUrl || !restoring.length) tabs.create(firstUrl ?? NEW_TAB);
-  openFromOs = (url) => {
-    tabs.create(url);
-    if (background) setBackground(false, 'opened a link');
-    win.focus();
-  };
-  for (const url of osOpened.splice(0)) tabs.create(url);
+  // The tab on show may have been an empty one, which isn't kept: then the space's most recent.
+  const inSpace = (/** @type {import('./session.js').TabState | undefined} */ t) => Boolean(t) && (t?.space ?? MAIN_SPACE) === tabs.space;
+  const shown = inSpace(restoring[lastSession.active]) ? restoring[lastSession.active] : restoring.filter(inSpace).sort((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0))[0];
+  for (const state of restoring) tabs.create(undefined, { restore: state, activate: !firstUrl && state === shown });
+  if (firstUrl || !shown) tabs.create(firstUrl ?? NEW_TAB);
+  openFromOs = openOutside;
+  for (const url of osOpened.splice(0)) openOutside(url);
   if (!store.settings.setupDone) openSettings('setup');
 
-  shields.start([userSession, agentSession, privateSession]).catch((error) => console.error('Shields failed to load filter lists:', error));
+  shields.start([...userSessions.values(), agentSession, privateSession]).catch((error) => console.error('Shields failed to load filter lists:', error));
   const sleepTimer = setInterval(() => {
     // Short on memory: sleep idle tabs after a minute instead of waiting for the setting.
     const low = os.freemem() / os.totalmem() < LOW_MEMORY_SHARE;
     if (store.settings.sleepAfterMin || low) void tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000, new Set(measure().processes.filter((p) => p.memory >= HEAVY_MB).map((p) => p.pid)));
+    if (store.settings.memoryLimit) {
+      const { memory, processes } = measure();
+      if (memory > store.settings.memoryLimit) void tabs.sleepOver(memory - store.settings.memoryLimit, new Map(processes.map((p) => [p.pid, p.memory])));
+    }
+    if (store.settings.archiveHours) void features.spaces.archive();
     if (store.settings.closeAgentTabs) agents.closeFinished();
+    void tabs.freezeIdle();
     tabs.layout(false);
   }, 30_000);
   win.on('closed', () => clearInterval(sleepTimer));
@@ -1521,9 +1696,9 @@ async function start() {
 
   app.on('second-instance', (_e, argv) => {
     const url = launchTarget(argv.slice(1), fs.existsSync);
-    if (url) tabs.create(url);
+    if (url) return openOutside(url);
     // A second "--background" or "--agent-launch" (an MCP app starting Keiroid again) leaves it as it is.
-    if ((argv.includes('--background') || argv.includes('--headless') || argv.includes('--agent-launch')) && !url) return;
+    if ((argv.includes('--background') || argv.includes('--headless') || argv.includes('--agent-launch'))) return;
     if (background) setBackground(false, 'opened again (second launch)');
     if (win.isMinimized()) win.restore();
     win.focus();

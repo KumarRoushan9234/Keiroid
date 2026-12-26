@@ -295,6 +295,16 @@ export class Library {
     this.db.prepare(`DELETE FROM history WHERE url IN (SELECT url FROM history ORDER BY last_at DESC LIMIT -1 OFFSET ?)`).run(this.maxHistory);
   }
 
+  /** Told before bookmarks change or go, with how they were. @type {(what: string, before: Bookmark[]) => void} */
+  bookmarksChanged = () => {};
+
+  /** Whether the user has been to a site or bookmarked it. @param {string} site @param {(url: string) => string} siteOf */
+  knows(site, siteOf) {
+    const like = `%${site.replace(/[\\%_]/g, '\\$&')}%`;
+    const rows = this.db.prepare("SELECT url FROM (SELECT url FROM history WHERE url LIKE ? ESCAPE '\\' LIMIT 500) UNION SELECT url FROM bookmarks WHERE url LIKE ? ESCAPE '\\'").all(like, like);
+    return rows.some((r) => siteOf(String(r.url)) === site);
+  }
+
   /** @returns {Bookmark[]} */
   bookmarks() {
     return this.db.prepare('SELECT id, url, title, folder, added_at FROM bookmarks ORDER BY folder, added_at').all()
@@ -316,17 +326,25 @@ export class Library {
 
   /** @param {string} url */
   removeBookmark(url) {
-    this.db.prepare('DELETE FROM bookmarks WHERE url = ?').run(url);
+    this.deleteBookmarks(this.bookmarks().filter((b) => b.url === url).map((b) => b.id));
+  }
+
+  /** Put bookmarks back as they were. @param {Bookmark[]} list */
+  restoreBookmarks(list) {
+    const put = this.db.prepare('INSERT OR REPLACE INTO bookmarks (id, url, title, folder, added_at) VALUES (?, ?, ?, ?, ?)');
+    for (const b of list) put.run(b.id, b.url, b.title, b.folder, b.addedAt);
   }
 
   /** Rename a bookmark or move it to another folder ('' is the top level). @param {number} id @param {{ title: string, folder: string }} change */
   editBookmark(id, { title, folder }) {
     const clean = folder.split('/').map((part) => part.trim()).filter(Boolean).join('/').slice(0, 200);
+    this.bookmarksChanged('bookmark change', this.bookmarks().filter((b) => b.id === id));
     return Number(this.db.prepare('UPDATE bookmarks SET title = ?, folder = ? WHERE id = ?').run(title.trim().slice(0, 500), clean, id).changes) > 0;
   }
 
   /** @param {number[]} ids */
   deleteBookmarks(ids) {
+    this.bookmarksChanged(ids.length === 1 ? 'removed bookmark' : 'removed bookmarks', this.bookmarks().filter((b) => ids.includes(b.id)));
     const del = this.db.prepare('DELETE FROM bookmarks WHERE id = ?');
     let removed = 0;
     for (const id of ids) removed += Number(del.run(id).changes);

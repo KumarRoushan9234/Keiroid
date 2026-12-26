@@ -6,12 +6,15 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { NEW_TAB, fileUrlOf } from '../shared/address.js';
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from '../shared/backgrounds.js';
-import { Downloads, safeName } from '../shared/downloads.js';
+import { Downloads, RISKY, safeName } from '../shared/downloads.js';
 import { readPage } from './reader.js';
+import { Boosts } from './boosts.js';
+import { COLOR_NAMES, Spaces } from './spaces.js';
 
 /** Files that can run code when opened: ask before opening them. */
-const RISKY = /\.(exe|msi|msix|appx|bat|cmd|com|scr|pif|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|jar|reg|cpl|dll|sh|command|app|dmg|pkg|deb|rpm|appimage)$/i;
 const MAX_ARTICLES = 20;
+/** How many closed tabs the menu lists. */
+const MAX_CLOSED_SHOWN = 15;
 const KEIRO_LINKS = [
   ['KeiroLabs', 'https://keirolabs.cloud'],
   ['Docs', 'https://keirolabs.cloud/docs'],
@@ -34,9 +37,15 @@ const KEIRO_LINKS = [
  * @property {(items: import('../shared/menu.js').MenuItem[], at: { x: number, y: number, align?: 'left' | 'right' }) => void} menu
  * @property {(name: string) => void} togglePanel
  * @property {() => void} focusAddress
- * @property {() => void} reopenClosed
+ * @property {(which?: import('./session.js').TabState) => void} reopenClosed
+ * @property {() => Promise<void>} undoLast
+ * @property {import('../shared/downloads.js').AskAgentDownload} allowDownload  Whether an agent may download a file.
+ * @property {() => string} undoNext  What undo would take back, or ''.
  * @property {() => boolean} agentsRunning
  * @property {() => void} stopAgents
+ * @property {(changes: Partial<import('../shared/settings.js').Settings>) => void} saveSettings
+ * @property {(id: string) => Promise<void>} forgetSpace
+ * @property {import('./session.js').TabState[]} closedTabs
  * @property {() => boolean} toggleBookmark
  * @property {(section?: string) => void} openSettings
  */
@@ -52,11 +61,14 @@ export function registerFeatures(ctx) {
   /** A menu point from the UI. @param {any} p @returns {{ x: number, y: number, align: 'left' | 'right' }} */
   const at = (p) => ({ x: Math.max(0, Math.round(Number(p?.x) || 0)), y: Math.max(0, Math.round(Number(p?.y) || 0)), align: p?.align === 'right' ? 'right' : 'left' });
 
+  const spaces = new Spaces({ tabs, store, push, toast, rename: () => { ui.webContents.focus(); ui.webContents.send('space-rename', tabs.space); }, forget: ctx.forgetSpace, settings: () => ctx.openSettings('spaces') });
+
   // ---------- downloads ----------
   const downloads = new Downloads({
     file: path.join(userData, 'downloads.json'),
     folder: () => process.env.KEIRO_DOWNLOADS_DIR || app.getPath('downloads'),
     ask: () => store.settings.askWhereToSave,
+    allowed: ctx.allowDownload,
     choose: (suggested) => dialog.showSaveDialogSync(win, { defaultPath: suggested }),
   });
   downloads.attach(ctx.sessions.user, 'user');
@@ -119,7 +131,7 @@ export function registerFeatures(ctx) {
   handle('tab:menu', (id, point) => {
     const tab = tabs.get(num(id));
     if (!tab) return;
-    const others = [...tabs.all.values()].filter((t) => t !== tab && t.owner === tab.owner && !t.pinned);
+    const others = [...tabs.all.values()].filter((t) => t !== tab && t.owner === tab.owner && t.space === tab.space && !t.pinned);
     /** @type {import('../shared/menu.js').MenuItem[]} */
     const items = [
       { label: 'Reload', icon: 'reload', click: () => tabs.reload(tab) },
@@ -129,13 +141,21 @@ export function registerFeatures(ctx) {
       ...(tab.owner === 'user' && !tab.private && !tab.internal ? [{ label: tab.shared ? 'Stop sharing with agents' : 'Share with agents', icon: 'agent', click: () => { tab.shared = !tab.shared; push(); } }] : []),
       ...splitItems(tab),
       ...groupItems(tab),
+      ...spaces.tabItems(tab),
       { type: 'separator' },
       { label: 'Close', icon: 'x', accelerator: 'CmdOrCtrl+W', click: () => tabs.close(tab.id) },
       { label: 'Close other tabs', enabled: others.length > 0, click: () => others.forEach((t) => tabs.close(t.id)) },
-      { label: 'Reopen closed tab', icon: 'history', accelerator: 'CmdOrCtrl+Shift+T', click: ctx.reopenClosed },
+      { label: 'Reopen closed tab', icon: 'history', accelerator: 'CmdOrCtrl+Shift+T', click: () => ctx.reopenClosed() },
     ];
     ctx.menu(items, at(point));
   });
+
+  // ---------- spaces ----------
+  handle('space:menu', (point) => ctx.menu(spaces.menu(), at(point)));
+  handle('space:show', (id) => tabs.showSpace(String(id)));
+  handle('space:change', (id, changes) => spaces.change(String(id), changes));
+  handle('space:add', (own) => { spaces.add({ own: own === true }); push(); });
+  handle('space:remove', (id) => spaces.remove(String(id)));
 
   // ---------- split view ----------
   /** Split the active tab with your most recent other tab (or a new tab); in split view, end it. */
@@ -143,7 +163,7 @@ export function registerFeatures(ctx) {
     const tab = tabs.active;
     if (!tab) return;
     if (tabs.splitShown()) return tabs.closeSplit();
-    const other = [...tabs.all.values()].filter((t) => t !== tab && t.owner === 'user' && !t.internal).sort((a, b) => b.lastUsed - a.lastUsed)[0];
+    const other = [...tabs.all.values()].filter((t) => t !== tab && t.owner === 'user' && t.space === tabs.space && !t.internal).sort((a, b) => b.lastUsed - a.lastUsed)[0];
     tabs.openSplit(tab, other ?? tabs.create(NEW_TAB, { activate: false }));
   };
   /** Tab menu items for split view. @param {import('./tabs.js').Tab} tab @returns {import('../shared/menu.js').MenuItem[]} */
@@ -168,7 +188,6 @@ export function registerFeatures(ctx) {
 
   // ---------- tab groups ----------
   const groupLabel = (/** @type {import('../shared/groups.js').Group} */ g) => g.name || 'Unnamed group';
-  const COLOR_NAMES = { accent: 'Accent', agent: 'Violet', good: 'Green', danger: 'Red', muted: 'Grey' };
   /** Start a group with a tab, then let the user name it in the strip. @param {import('./tabs.js').Tab} tab */
   const startGroup = (tab) => {
     const id = tabs.newGroup(tab);
@@ -177,7 +196,8 @@ export function registerFeatures(ctx) {
   /** Tab menu items for groups. @param {import('./tabs.js').Tab} tab @returns {import('../shared/menu.js').MenuItem[]} */
   const groupItems = (tab) => {
     if (tab.owner !== 'user' || tab.internal) return [];
-    const others = [...tabs.groups.values()].filter((g) => g.id !== tab.group);
+    const here = new Set(tabs.ordered(tab.space).map((t) => t.group));
+    const others = [...tabs.groups.values()].filter((g) => g.id !== tab.group && here.has(g.id));
     return [
       { type: 'separator' },
       { label: 'Add to new group', icon: 'group', click: () => startGroup(tab) },
@@ -221,7 +241,9 @@ export function registerFeatures(ctx) {
     }
   };
   handle('reader:open', () => openReader());
-  tabs.pageMenu = (tab, params) => (tab.owner === 'user' && /^https?:/.test(params.pageURL) && !params.isEditable ? [{ label: 'Reader mode', icon: 'book', click: () => void openReader(tab) }] : []);
+  const boosts = new Boosts({ tabs, store, save: ctx.saveSettings, edit: () => ctx.openSettings('boosts') });
+  handle('peek:keep', () => { if (tabs.active) tabs.keep(tabs.active); });
+  tabs.pageMenu = (tab, params) => [...(tab.owner === 'user' && /^https?:/.test(params.pageURL) && !params.isEditable ? [{ label: 'Reader mode', icon: 'book', click: () => void openReader(tab) }] : []), ...(params.isEditable ? [] : boosts.menu(tab, params))];
 
   // ---------- new tab background ----------
   const backgroundFile = () => {
@@ -264,7 +286,8 @@ export function registerFeatures(ctx) {
   const commands = {
     'new-tab': () => { tabs.create(NEW_TAB); ctx.focusAddress(); },
     'private-tab': newPrivateTab,
-    'reopen-tab': ctx.reopenClosed,
+    'reopen-tab': () => ctx.reopenClosed(),
+    undo: () => ctx.undoLast(),
     // Any file: web pages, PDFs, pictures and text show in a tab; what Chromium can't show downloads, as it does anywhere.
     'open-file': async () => {
       const picked = await dialog.showOpenDialog(/** @type {any} */ (win), { title: 'Open file', properties: ['openFile', 'multiSelections'] });
@@ -311,6 +334,9 @@ export function registerFeatures(ctx) {
     'split-view': () => toggleSplit(),
     // Vertical tabs: switch to the sidebar, or fold it to icons and back.
     sidebar: () => layout(store.settings.tabLayout === 'side' ? { sidebarCollapsed: !store.settings.sidebarCollapsed } : { tabLayout: 'side', sidebarCollapsed: false }),
+    'new-space': () => spaces.start(),
+    'next-space': () => spaces.cycle(1),
+    'previous-space': () => spaces.cycle(-1),
     'tab-layout': () => layout({ tabLayout: store.settings.tabLayout === 'side' ? 'top' : 'side' }),
   };
   // The toolbar's one menu button: everything that used to be its own button, plus the common commands.
@@ -324,6 +350,9 @@ export function registerFeatures(ctx) {
       item('New tab', 'new-tab', 'plus', 'CmdOrCtrl+T'),
       item('New private tab', 'private-tab', 'mask', 'CmdOrCtrl+Shift+N'),
       item('Reopen closed tab', 'reopen-tab', 'history', 'CmdOrCtrl+Shift+T'),
+      ...(ctx.undoNext() ? [item(`Undo: ${ctx.undoNext()}`, 'undo', 'reload')] : []),
+      ...(ctx.closedTabs.length > 1 ? [{ label: 'Closed tabs', icon: 'history', submenu: ctx.closedTabs.slice(-MAX_CLOSED_SHOWN).reverse().map((t) => ({ label: t.entries[t.index].title || hostLabel(t.entries[t.index].url), click: () => ctx.reopenClosed(t) })) }] : []),
+      ...(spaces.all.length === 1 ? [{ label: 'New space', icon: 'layout', submenu: spaces.newItems() }] : []),
       item('Open file', 'open-file', 'folder', 'CmdOrCtrl+O'),
       { type: 'separator' },
       item('History', 'history', 'history', 'CmdOrCtrl+H'),
@@ -361,6 +390,8 @@ export function registerFeatures(ctx) {
 
   return {
     downloads,
+    spaces,
+    boosts,
     commands,
     /** keiroid:// page hooks for the user's own sessions. */
     pages: { article: (/** @type {string} */ token) => articles.get(token), background: () => store.settings.background, backgroundTune: () => store.settings, backgroundImage: backgroundFile },

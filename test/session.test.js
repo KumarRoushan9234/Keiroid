@@ -30,19 +30,19 @@ test('session: blank new tabs are dropped and the active tab still points at the
   const s = cleanSession({
     tabs: [{ entries: [e('keiroid://newtab')], index: 0 }, { entries: [e('https://a.com')], index: 0 }, { entries: [e('https://b.com')], index: 0 }],
     active: 2,
-    closed: Array.from({ length: 40 }, (_, i) => ({ entries: [e(`https://c.com/${i}`)], index: 0 })),
+    closed: Array.from({ length: MAX_CLOSED + 5 }, (_, i) => ({ entries: [e(`https://c.com/${i}`)], index: 0 })),
   });
   assert.deepEqual(s.tabs.map((t) => t.entries[0].url), ['https://a.com', 'https://b.com']);
   assert.equal(s.active, 1);
   assert.equal(s.closed.length, MAX_CLOSED);
-  assert.equal(s.closed.at(-1)?.entries[0].url, 'https://c.com/39');
-  assert.deepEqual(cleanSession('garbage'), { tabs: [], active: 0, closed: [], groups: [] });
+  assert.equal(s.closed.at(-1)?.entries[0].url, `https://c.com/${MAX_CLOSED + 4}`);
+  assert.deepEqual(cleanSession('garbage'), { tabs: [], active: 0, closed: [], groups: [], space: '' });
 });
 
 test('session: file round trip; missing or damaged files are empty; file: pages never come back', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keiro-session-'));
   const file = path.join(dir, 'session.json');
-  assert.deepEqual(loadSession(file), { tabs: [], active: 0, closed: [], groups: [] });
+  assert.deepEqual(loadSession(file), { tabs: [], active: 0, closed: [], groups: [], space: '' });
   saveSession(file, { tabs: [{ entries: [e('https://a.com', 'A'), e('https://b.com', 'B')], index: 1 }], active: 0, closed: [] });
   assert.deepEqual(loadSession(file).tabs, [{ entries: [e('https://a.com', 'A'), e('https://b.com', 'B')], index: 1 }]);
   assert.equal(fs.existsSync(`${file}.tmp`), false);

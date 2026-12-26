@@ -57,12 +57,15 @@ export function httpsUpgrade(url, allowedHttp) {
   return parsed.toString();
 }
 
-/** The site (registrable domain) of a URL, or the host for IPs and local names. @param {string} url */
-export function siteOf(url) {
+/**
+ * The site (registrable domain) of a URL, or the host for IPs and local names.
+ * @param {string} url @param {boolean} [allowPrivateDomains]  Tell people who share a host apart (one.github.io, two.github.io).
+ */
+export function siteOf(url, allowPrivateDomains = false) {
   try {
     const { hostname, protocol } = new URL(url);
     if (protocol !== 'http:' && protocol !== 'https:') return '';
-    return getDomain(hostname) ?? hostname;
+    return getDomain(hostname, { allowPrivateDomains }) ?? hostname;
   } catch {
     return '';
   }
@@ -141,4 +144,20 @@ export function isHumanCheckHost(url) {
   } catch {
     return false;
   }
+}
+
+/** The site an address belongs to: shop.example.com and example.com are one. '' for anything not on the web. @param {string} url */
+export function homeOf(url) {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return /^https?:$/.test(protocol) ? getDomain(hostname, { allowPrivateDomains: true }) ?? hostname : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a link goes to another site. Sign-in pages don't count: they report back to the page that sent you. @param {string} from @param {string} to */
+export function leavesSite(from, to) {
+  if (!/^https?:/.test(from) || !/^https?:/.test(to) || isSignInHost(to) || isGoogleAccounts(to)) return false;
+  return new URL(from).hostname !== new URL(to).hostname && siteOf(from) !== siteOf(to);
 }

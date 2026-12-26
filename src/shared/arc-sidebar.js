@@ -49,5 +49,28 @@ export function parseArcSidebar(json) {
   });
 }
 
+/** Tabs taken from one Arc space, so a huge sidebar doesn't open hundreds. All of them are bookmarks as well. */
+const MAX_SPACE_TABS = 40;
+
+/**
+ * Arc's spaces as Keiroid's: pinned tabs stay pinned, a folder becomes a tab group. Favourites belong to every space in Arc: they have no name here.
+ * @param {ReturnType<typeof parseArcSidebar>} tabs
+ * @returns {{ name: string, tabs: { url: string, title: string, pinned: boolean, group: string }[] }[]}
+ */
+export function arcSpaces(tabs) {
+  /** @type {Map<string, { url: string, title: string, pinned: boolean, group: string }[]>} */
+  const out = new Map();
+  for (const { url, title, folder } of tabs) {
+    const [place, ...path] = folder.split('/');
+    const loose = path[0] === 'Unpinned';
+    const group = (loose ? path.slice(1) : path).join(', ');
+    const name = place === 'Favorites' ? '' : place;
+    const list = out.get(name) ?? [];
+    if (/^https?:/.test(url) && list.length < MAX_SPACE_TABS) list.push({ url, title, pinned: !loose && !group, group });
+    out.set(name, list);
+  }
+  return [...out].map(([name, list]) => ({ name, tabs: list }));
+}
+
 /** "/" separates folders. @param {unknown} name */
 const folderName = (name) => (typeof name === 'string' ? name.replaceAll('/', '-').trim() : '');

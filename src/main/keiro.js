@@ -1,8 +1,7 @@
-// KeiroLabs v2 API: search, lite search, deep search, extract. Calls ask for zero data retention (ZDR) unless the user turned it off.
+// KeiroLabs v2 API: search, lite search, extract. Calls ask for zero data retention (ZDR) unless the user turned it off.
 
 export const KEIRO_API = 'https://api.keirolabs.cloud/api/v2';
 const TIMEOUT_MS = 30_000;
-const DEEP_TIMEOUT_MS = 180_000;
 
 /** @typedef {{ url: string, title: string, snippet: string, content?: string }} WebResult */
 
@@ -82,11 +81,6 @@ export async function lite(apiKey, query, zdr = true, count = 10) {
 
 /** Keiro's free searches have run out for today (or was refused) and only a key would help. @param {unknown} error */
 export const keylessSpent = (error) => error instanceof KeiroError && [401, 402, 403, 429].includes(error.status);
-
-/** Answer-ranked pages, read in full by KeiroLabs (15–50 s). @param {string} apiKey @param {string} question @param {boolean} [zdr] */
-export async function deep(apiKey, question, zdr = true) {
-  return parseResults(await post(apiKey, '/deep', { query: question.slice(0, 500), content: false }, DEEP_TIMEOUT_MS, false, zdr));
-}
 
 /** Clean markdown for a URL without opening it. @param {string} apiKey @param {string} url @param {boolean} [zdr] */
 export async function extract(apiKey, url, zdr = true) {

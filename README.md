@@ -104,7 +104,9 @@ Agents can't read or fill password, card and one-time code fields: not by typing
 3. **Use a sign-in you already have.** With `signed_in: true` on `open`, an agent tab gets your cookies for that one site, after you say yes. Your history, bookmarks and saved passwords stay out of reach, and every other site stays signed out. Say Always and the site joins the list in Settings, Agents & MCP, Sign-ins agents may use, where you can remove it. Agents can't edit that list. (Sites that keep the login in page storage instead of cookies won't carry over.)
 4. **Hands-off.** One switch in Settings, Agents & MCP, off until you turn it on. Agents may then sign in, sign up, fill forms and use "Continue with Google" on any site, new ones included, without asking each time. Keiroid fills the passwords itself: the agent never sees them, and a new account gets a random password saved with your others. Accounts agents made are listed there. Turning it off signs agents out of everything it signed them in to.
 
-What still asks with hands-off on: banks, government sites, payment services and mailboxes; an app that wants more of your Google account than your name, email and picture; and paying. A button that says Pay, Buy now or Place order asks every time, in every mode. Keiroid knows them by their words, so a pay button that says something unusual, or one pressed by a script, can be missed. Codes sent to your phone or email still come to you.
+What still asks with hands-off on: banks, government sites, payment services and mailboxes; an app that wants more of your Google account than your name, email and picture; and paying. A button that says Pay, Buy now or Place order asks every time, in every mode. Keiroid knows them by their words, so a pay button that says something unusual, or one pressed by a script, can be missed.
+
+**Codes.** When a site sends one, Keiroid asks you for it on the notification or in the bar, whatever tab you are in, and fills it in; the agent never sees it. Turn on "Find sign-in codes in your Gmail" and it looks there first: only at unread mail from the last ten minutes, only its sender, title and first line, and nothing is opened or marked read. A code from the site's own address goes in without a question. If the mail came from another address that names the site, you are asked. Codes for payments, password resets and banks are never taken from your mail. It reads the first Google account you are signed in to in Keiroid, and no other mail service. Confirmation links in a mail are still yours to click.
 
 ![A handoff](docs/demo/bank-handoff.gif)
 
@@ -137,7 +139,7 @@ Playwright MCP is built for tests. Chrome DevTools MCP is DevTools for a coding 
 | Extensions | ❌ | ❌ | ✅ | ◐ | ❔ |
 | Firefox and WebKit as well as Chromium | ❌ | ✅ | ❌ | ❌ | ❌ |
 | Runs in CI and Docker | ❌ | ✅ | ✅ | ❔ | ❌ |
-| Scheduled tasks and memory | ❌ | ❌ | ❌ | ✅ | ◐ |
+| Scheduled tasks and memory | ◐ | ❌ | ❌ | ✅ | ◐ |
 | Built-in assistant, nothing to connect | ◐ | ❌ | ❌ | ✅ | ✅ |
 | **Measured against Playwright MCP** | | | | | |
 | Tokens to read a long page | 5,067 | 66,325 | _not measured_ | _not measured_ | _not measured_ |
@@ -150,12 +152,12 @@ Playwright MCP is built for tests. Chrome DevTools MCP is DevTools for a coding 
 
 | Against | Keiroid ahead | Level | Keiroid behind |
 | --- | ---: | ---: | ---: |
-| Playwright MCP | 11 | 6 | 3 |
-| Chrome DevTools MCP | 8 | 5 | 2 |
+| Playwright MCP | 12 | 5 | 3 |
+| Chrome DevTools MCP | 9 | 4 | 2 |
 | BrowserOS | 1 | 4 | 3 |
-| Comet, Dia, Atlas | 3 | 3 | 2 |
+| Comet, Dia, Atlas | 3 | 4 | 1 |
 
-Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, scheduled tasks, and on the first look at a single-page app.
+Answers are from each project's own documentation, December 2026. The measured rows are this repository's benchmark and exist only for Playwright MCP, the one we ran. Keiroid loses on extensions, other browser engines, CI and Docker, and on the first look at a single-page app.
 
 <!-- compare:end -->
 
@@ -292,7 +294,18 @@ Everyday tools: `search`, `extract`, `crawl`, `tabs`, `open`, `read`, `click`, `
 - `browser`: status, show or hide the window, switch to a tab, open a URL in your tabs.
 - `settings`: read settings; with full control, change theme, accent, background, search engine, shields, toolbar, startup and more.
 - `usage`: memory and CPU per process.
+- `downloads`: the files it got; with full control yours too.
+- `flow`: save what it did, run it again.
 - `crawl` reads a page over plain HTTP when it can (much lighter than a tab), uses a site's `llms.txt`, and only opens a tab for pages that need JavaScript.
+
+**From a terminal:** the same program runs one tool and prints the answer. `keiroid-mcp tools` lists them; tabs stay open between commands for 15 minutes. Settings has the full path.
+
+```powershell
+keiroid-mcp open https://example.com
+keiroid-mcp read tab=3
+```
+
+**Answer in the chat:** turn on "Answer in the agent's chat too" and yes-or-no questions also show in apps that support it (MCP elicitation). It is off by default because the app passes on your answer, so it could answer for you. Paying is only ever answered in Keiroid.
 
 Playwright and Puppeteer: set a DevTools port in Settings, Advanced, restart, then connect to `http://127.0.0.1:<port>`. Anything that connects there has full control, so leave it off unless you need it.
 
@@ -314,7 +327,9 @@ Either way:
 - Page text reaches the agent fenced as untrusted.
 - Password, card and code fields can't be read or filled by any tool, and scripts are off on pages that have one (localhost excepted). Before you take over a tab, it is loaded again if an agent ran a script in it.
 - Outside localhost, `devtools` only does layout, styles and speed: no input, scripts, cookies, storage or response bodies.
-- Agents can't open `file:` URLs or download files.
+- Agents can't open `file:` URLs. A file they download waits until you allow the site, and programs are never downloaded.
+- An upload asks you every time, with the file's full path. Files that hold keys or passwords (`.env`, SSH and signing keys, browsers' password files, anything with a private key inside) are refused without asking.
+- After an agent has read one of your own pages, going to a site you have never visited asks you first, because an address can carry what it read. The same goes for a script it runs on a page: nothing it sends reaches such a site before your yes, and after a no that page reaches nothing new.
 - The agent server listens on `127.0.0.1` only, needs a token, and refuses any request from a web page.
 - Human checks (Cloudflare, hCaptcha, reCAPTCHA and similar) are never solved by an agent. If one doesn't pass on its own within a few seconds, Keiroid brings the tab to the front, flashes the window and asks you; the agent waits until you finish. Agents can also hand you a step with the `handoff` tool.
 
@@ -338,7 +353,7 @@ Turn shields off per site, add your own rules, and see today's counts in the Shi
 
 Settings, Search: Private (Keiro), Popular, and every engine in a list you can filter. Only Keiro is called private, because it is ours and zero data retention is a setting you control (on by default). Every other engine sees your IP address and follows its own policy.
 
-- **Keiro** (KeiroLabs): without a key, a few searches a day with no key. With a key from [platform.keirolabs.cloud](https://platform.keirolabs.cloud) you choose **Search** (better quality) or **Lite** (cheaper), plus Keiro Deep. The key and billing live on the platform; Keiroid stores the key encrypted.
+- **Keiro** (KeiroLabs): without a key, a few searches a day with no key. With a key from [platform.keirolabs.cloud](https://platform.keirolabs.cloud) you choose **Search** (better quality) or **Lite** (cheaper, from $0.03 per 1,000). The key and billing live on the platform; Keiroid stores the key encrypted.
 - **The rest:** Google, Bing, DuckDuckGo, Brave Search, Startpage, Kagi, Ecosia, Qwant and more, then code and reference sources: GitHub, Stack Overflow, MDN, npm, PyPI, crates.io, NuGet, Maven, Hacker News, Wikipedia, arXiv and others. Add your own (`https://...?q=%s`).
 
 Each has a keyword: type `gh chromium` or `so rust lifetimes` to use another engine once, or a keyword and Tab. Type `@` to pick from a list. The address bar suggests pages from your bookmarks and history; nothing you type leaves the browser for suggestions.
@@ -356,15 +371,34 @@ After you sign in somewhere, a bar offers to save the password (or update it). O
 
 Each password is encrypted with your system's keychain (Windows DPAPI, macOS Keychain). Passwords never reach the browser's UI or any agent.
 
+**Password app:** Keiroid can fill from 1Password or Bitwarden instead, through their own command-line programs. **Keys for agents:** save an API key with the sites it is for; an agent asks for it by name, Keiroid types it, and the agent never sees it.
+
 ## History, bookmarks, profiles
 
-Ctrl+D bookmarks a page. Ctrl+H opens history, Ctrl+Shift+O bookmarks. Settings, Your data imports bookmarks and history from Chrome, Edge, Brave and Arc, whose spaces and folders become bookmark folders (never passwords or cookies), clears history, and manages profiles. Each profile is its own folder with its own logins, history and window.
+Ctrl+D bookmarks a page. Ctrl+H opens history, Ctrl+Shift+O bookmarks. Settings, Your data imports bookmarks and history from Chrome, Edge, Brave and Arc, whose spaces become Spaces and whose folders become bookmark folders (never passwords or cookies), clears history, and manages profiles. Each profile is its own folder with its own logins, history and window.
 
 ## Tabs
 
 Your tabs come back when you restart; only the one you were on loads. Ctrl+Shift+T reopens the last closed tab. Right-click a tab to pin, mute, duplicate, share with agents, or close the others. Ctrl+Shift+N opens a private tab: in-memory, never in history or the password manager, wiped when the last one closes. Background tabs you haven't used for 5 minutes sleep and reload when you come back.
 
+## Spaces
+
+A space is a set of tabs with its own name and colour, for work, home or one project. Switch with the button beside the tabs, Ctrl+Shift+1 to 9, or Ctrl+K. In Settings, Spaces a space can get its own sign-ins, so two accounts of the same site sit side by side, and agents can be kept out of it. Spaces you aren't using sleep.
+
+- **Preview a link:** Shift+click. Esc goes back; one button keeps it as a tab.
+- **Link rules:** which site opens in which space. Links from other apps can open in a small window instead.
+- **Auto-archive:** unused tabs close after 12 hours, 1, 7 or 30 days, if you turn it on. Never pinned ones, and you can reopen them.
+- **Boosts:** right-click a page to hide a part, or change its font and colours. Your own CSS works, scripts don't.
+
+[Coming from Arc?](https://kumarroushan9234.github.io/Keiroid/arc.html) lists what is where, and what is missing.
+
+## Flows
+
+Save what an agent did and Keiroid repeats it without an AI: no tokens, the same steps, on a schedule if you like. Each run stops at your time and memory limits, and Keiroid tells you when it fails or the result changes. If a step no longer fits the page, an agent can mend it. Settings, Flows, or the agent's `flow` tool.
+
 ## Everyday
+
+- **Undo:** Ctrl+Z outside a text box, or Ctrl+K, takes back the last closed tab, settings change or removed bookmark.
 
 - **Command palette (Ctrl+K):** commands, open tabs, history, bookmarks and engines in one box.
 - **Find in page (Ctrl+F)**, **reader mode (Alt+R)**, **downloads (Ctrl+Shift+J)**, **print (Ctrl+P)**, **full screen (F11)**.
@@ -383,6 +417,8 @@ Light, dark or follow the system; an accent colour; text size, font and corner r
 ## Memory and disk
 
 Memory saver (Settings, General, on by default) keeps tabs on the same site in one process, drops the spare page process and keeps audio in the main process; restart to apply. The usage panel shows private memory per process, the number Task Manager shows by default. An empty window uses about 300 MB; each extra site adds roughly 60 to 150 MB. The disk cache is capped at 128 MB. The installer is large because it carries its own copy of Chromium.
+
+**Limit** makes the longest unused tabs sleep once Keiroid goes over 1, 2 or 4 GB. **Light mode** draws without the graphics card and saves about 200 MB; video and 3D run slower. **Pictures and fonts in agent tabs** can be switched off to save memory and data. An agent's tab nobody used for a minute stands still until the next call.
 
 ## Your data
 

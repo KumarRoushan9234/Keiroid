@@ -162,4 +162,4 @@ meter::-moz-meter-bar { border-radius: var(--r-sm); background: var(--accent); }
 @media (max-width: 1000px) { #jelly { opacity: .4; } }
 
 /* Phones: long words in the plain tables break instead of widening the page. */
-@media (max-width: 600px) { table:not(.cmp) { font-size: 13px; } table:not(.cmp) :is(th, td) { padding: 12px 8px 12px 0; overflow-wrap: anywhere; } }
+@media (max-width: 600px) { table:not(.cmp) { font-size: 13px; } table:not(.cmp) :is(th, td) { padding: 12px 8px 12px 0; overflow-wrap: anywhere; } .doc tr > :first-child { min-width: 92px; } }

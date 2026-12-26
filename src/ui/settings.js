@@ -3,8 +3,11 @@
 import { BACKGROUNDS, CANVAS, PALETTES, canvasQuery, customGradient } from '../shared/backgrounds.js';
 import { EFFECTS, fromQuery, start as startBackground } from '../page/bg/engine.js';
 import { copyBlock, switchButton } from './controls.js';
-import { $, call, cleanError, h } from './dom.js';
+import { $, call, cleanError, h, undoKey } from './dom.js';
+import { boostsSection } from './settings-boosts.js';
+import { flowsSection } from './settings-flows.js';
 import { homeSection } from './settings-home.js';
+import { spacesSection } from './settings-spaces.js';
 import { KINDS, KIND_NAMES } from '../shared/permissions.js';
 import { KEIRO_IDS, POPULAR_IDS, allEngines, engineById, findEngines, usableEngines } from '../shared/engines.js';
 
@@ -20,11 +23,14 @@ const SECTIONS = [
   ['general', 'General', 'sliders'],
   ['appearance', 'Appearance', 'palette'],
   ['home', 'Home', 'layout'],
+  ['spaces', 'Spaces', 'split'],
+  ['boosts', 'Boosts', 'eye'],
   ['search', 'Search', 'search'],
   ['privacy', 'Privacy', 'shield'],
   ['passwords', 'Passwords', 'key'],
   ['accounts', 'Accounts', 'user'],
   ['agents', 'Agents & MCP', 'agent'],
+  ['flows', 'Flows', 'play'],
   ['ai', 'AI', 'ask'],
   ['data', 'Your data', 'database'],
   ['advanced', 'Advanced', 'terminal'],
@@ -67,8 +73,11 @@ const privacyBadge = (engine) => (engine.privacy === 'zdr' && (state.settings.ke
 function general(s) {
   return [
     group('Startup', row('On startup', seg('startup', [['restore', 'Last session'], ['newtab', 'New tab']])), defaultBrowserRow()),
-    group('Tabs', row('Sleep background tabs', select('sleepAfterMin', [[5, 'After 5 minutes'], [10, 'After 10 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [0, 'Never']])),
-      toggle('memorySaver', 'Memory saver')),
+    group('Tabs', row('Sleep background tabs', select('sleepAfterMin', [[5, 'After 5 minutes'], [10, 'After 10 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [0, 'Never']]))),
+    group('Memory', row('Limit', select('memoryLimit', [[0, 'None'], [1024, '1 GB'], [2048, '2 GB'], [4096, '4 GB']])),
+      toggle('memorySaver', 'Share processes between tabs'),
+      row('Light mode', switchButton(s.lightMode, () => set({ lightMode: !s.lightMode })), 'About 200 MB less. Video and 3D run slower'),
+      row('Pictures and fonts in agent tabs', switchButton(s.agentPictures, () => set({ agentPictures: !s.agentPictures })), 'Off uses less memory and data')),
     group('Downloads', toggle('askWhereToSave', 'Ask where to save each file')),
     group('Window', toggle('keepRunning', 'Keep running in the tray when closed')),
     group('Notifications', row('System notifications', seg('systemNotifications', [['all', 'All'], ['important', 'Important'], ['off', 'Off']])), row('Test', button('Send', () => call('notice:test')))),
@@ -203,13 +212,16 @@ function engineFinder(s, engines, groups) {
     list);
 }
 
-/** The one ad in Settings besides About's: KeiroLabs search, cheap and private. */
+/** The coupon for the first KeiroLabs payment, copied with a click. */
+const COUPON = 'KEIRO20';
+
+/** The one ad in Settings besides About's: KeiroLabs search, cheap and private. Also in the setup, until a key is saved. */
 function keiroAd() {
   return h('div', { class: 'ad' },
     h('div', {},
       h('div', { class: 'ad-tag' }, maker()),
-      h('div', { class: 'ad-text' }, 'Private search at a low price. Zero data retention by default, from 0.5 credits a search on paid plans (half price in the beta).')),
-    button('Get a key', () => call('open-url', PLATFORM), 'primary'));
+      h('div', { class: 'ad-text' }, 'Lite search from $0.03 per 1,000, with zero data retention.')),
+    h('span', { class: 'actions' }, button(COUPON, () => call('copy', COUPON).then(() => toast('Coupon copied'), fail)), button('Get a key', () => call('open-url', PLATFORM), 'primary')));
 }
 
 function search(s) {
@@ -281,6 +293,20 @@ const deleteButton = (run) => h('button', { class: 'icon', icon: 'trash', title:
   b.title = 'Click again to delete';
 } });
 
+/** API keys agents use by name: each goes only into the sites it was saved for, and nobody sees it again. */
+function apiKeys() {
+  const list = h('div', {});
+  const field = (placeholder, props = {}) => h('input', { class: 'text', placeholder, 'aria-label': placeholder, autocomplete: 'off', spellcheck: false, onkeydown: (e) => { if (e.key === 'Enter') save(); }, ...props });
+  const name = field('Name');
+  const sites = field('stripe.com');
+  const value = field('Key', { type: 'password' });
+  const load = () => call('keys:list').then((keys) => list.replaceChildren(...keys.map((k) =>
+    row(h('div', { class: 'label' }, k.name, h('div', { class: 'sub' }, k.sites.join(', '))), deleteButton(() => call('keys:remove', k.id).then(load, fail))))), fail);
+  const save = () => call('keys:save', name.value, sites.value, value.value).then(() => { for (const el of [name, sites, value]) el.value = ''; return load(); }, fail);
+  load();
+  return [group('Keys for agents', list, h('div', { class: 'pad form keys' }, name, sites, value, button('Save', save)))];
+}
+
 function passwords(s) {
   const list = h('div', {});
   const never = h('div', {});
@@ -300,25 +326,31 @@ function passwords(s) {
   return [
     group('', toggle('savePasswords', 'Offer to save passwords'),
       row('Import from a CSV file', button('Import', () => call('logins:import').then((m) => m && (toast(m), load()), fail)))),
+    group('Password app', row('Also fill from', select('passwordApp', [['', 'None'], ['1password', '1Password'], ['bitwarden', 'Bitwarden']]), { '1password': 'Needs its op command line', bitwarden: 'Needs its bw command line' }[state.settings.passwordApp]),
+      state.settings.passwordApp === 'bitwarden' ? secret('bitwardenSession', 'Session key from bw unlock --raw') : null),
+    ...apiKeys(),
     group('Saved', h('div', { class: 'pad' }, h('input', { class: 'text', type: 'search', placeholder: 'Search', oninput: (e) => { filter = e.target.value.toLowerCase(); draw(); } })), list),
     group('Never saved for', never),
   ];
 }
 
-function accounts(s) {
+/** Google's sign-in row and its other ways in, for the user or for agents' own account. @param {boolean} forAgents */
+function googleRows(forAgents) {
   const google = row('Google', h('span', { class: 'muted' }, '…'));
   const ways = h('div', { class: 'pad ways' });
-  Promise.all([call('accounts:google'), call('accounts:google-browsers')]).then(([{ signedIn }, browsers]) => {
+  Promise.all([call('accounts:google', forAgents), call('accounts:google-browsers')]).then(([{ signedIn }, browsers]) => {
     google.replaceChildren(h('div', { class: 'label' }, 'Google', h('div', { class: 'sub' }, signedIn ? 'Signed in' : 'Not signed in')),
-      signedIn ? button('Sign out', () => call('accounts:google-sign-out')) : button('Sign in', () => call('accounts:google-sign-in'), 'primary'));
+      signedIn ? button('Sign out', () => call('accounts:google-sign-out', forAgents)) : button('Sign in', () => call('accounts:google-sign-in', forAgents), 'primary'));
     ways.replaceChildren(...(signedIn ? [] : browsers.map((b) => button(`Sign in with ${b.name}`, (e) => {
       e.currentTarget.disabled = true;
-      call('accounts:google-sign-in-with', b.id).then(() => render(true), fail).finally(() => (e.currentTarget.disabled = false));
+      call('accounts:google-sign-in-with', b.id, forAgents).then(() => render(true), fail).finally(() => (e.currentTarget.disabled = false));
     }))));
     ways.hidden = signedIn || !browsers.length;
   });
-  return [group('Accounts', google, ways, toggle('googleSignIn', 'Google sign-in compatibility'))];
+  return [google, ways];
 }
+
+const accounts = () => [group('Accounts', ...googleRows(false), toggle('googleSignIn', 'Google sign-in compatibility'))];
 
 function connectApps() {
   const list = h('div', {});
@@ -395,7 +427,13 @@ function signIns(s) {
 function handsOff(s) {
   const fields = h('div', { class: 'pad details' });
   const made = h('div', {});
+  const who = h('div', {});
+  const google = h('div', {});
   if (s.handsOff) {
+    // One switch per agent, once there is more than one to choose between.
+    call('agents:known').then((names) => who.replaceChildren(...(names.length > 1 || s.handsOffNot.length ? names : []).map((name) =>
+      row(name, switchButton(!s.handsOffNot.includes(name), () => set({ handsOffNot: s.handsOffNot.includes(name) ? s.handsOffNot.filter((n) => n !== name) : [...s.handsOffNot, name] }))))), fail);
+    if (s.googleForAgents === 'own') google.replaceChildren(...googleRows(true));
     call('details:get').then((list) => fields.replaceChildren(...list.map(({ key, label, value }) => {
       const input = h('input', { class: 'text', value, maxlength: 200, autocomplete: 'off', spellcheck: false, 'data-detail': key, onchange: () => {
         call('details:set', Object.fromEntries([...fields.querySelectorAll('input')].map((el) => [el.dataset.detail, el.value]))).catch(fail);
@@ -410,7 +448,10 @@ function handsOff(s) {
         deleteButton(() => call('accounts:forget', a.id).then(load, fail)))))), fail);
   load();
   return [
-    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'), s.handsOff ? fields : null),
+    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail, paying and sites set to Ask still ask'),
+      s.handsOff ? row('Find sign-in codes in your Gmail', switchButton(s.mailCodes, () => set({ mailCodes: !s.mailCodes })), 'Otherwise you type them') : null,
+      s.handsOff ? row('Google account', seg('googleForAgents', [['mine', 'Mine'], ['own', 'Their own']])) : null, google, s.handsOff ? fields : null),
+    s.handsOff ? group('Agents with hands-off', who) : null,
     group('Accounts agents made', made),
   ];
 }
@@ -420,6 +461,8 @@ function agents(s) {
   const b = state.bridge;
   const envFlags = Object.entries(b.env).map(([k, v]) => `-e ${k}=${v} `).join('');
   const stdio = `claude mcp add keiroid ${envFlags}-- "${b.command}" ${b.args.map((x) => `"${x}"`).join(' ')}`;
+  // One command from a terminal, without any agent app.
+  const terminal = `& "${b.command}" ${b.args.map((x) => `"${x}" `).join('')}open https://example.com`;
   const server = Object.keys(b.env).length ? { command: b.command, args: b.args, env: b.env } : { command: b.command, args: b.args };
   const json = JSON.stringify({ mcpServers: { keiroid: server } }, null, 2);
   return [
@@ -428,7 +471,11 @@ function agents(s) {
         button(a.paused ? 'Resume' : 'Stop', () => call('agents:pause', !a.paused), a.paused ? 'primary' : 'danger')) : null,
       a.enabled && !a.connected.length && a.paused ? row('Paused', button('Resume', () => call('agents:pause', false), 'primary')) : null),
     a.enabled ? group('', row('When an agent starts Keiroid', seg('agentLaunch', [['show', 'Show window'], ['tray', 'Stay in tray']])), row(h('div', { class: 'label' }, 'Tools agents see', h('div', { class: 'sub' }, 'Fewer tools cost less on every call. Agents ask for the rest')), seg('agentTools', [['core', 'Everyday'], ['all', 'All']])), toggle('closeAgentTabs', 'Close agent tabs when they are done'),
-      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads and paying ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads')) : null,
+      row('No stops for agents', switchButton(s.agentLiberal, () => set({ agentLiberal: !s.agentLiberal })), s.agentLiberal ? 'Only uploads, paying and the switches below ask. Passwords and your blocked sites still hold' : 'Agents ask before acting on your tabs and before uploads'),
+      row('Ask before sending, posting or deleting', switchButton(s.askFinal, () => set({ askFinal: !s.askFinal }))),
+      row('Ask before taking your data to a new site', switchButton(s.askNewSites, () => set({ askNewSites: !s.askNewSites })), 'After an agent reads your own pages'),
+      row('Let agents download files', switchButton(s.agentDownloads, () => set({ agentDownloads: !s.agentDownloads })), 'Each site asks once. Never programs'),
+      row('Answer in the agent’s chat too', switchButton(s.chatAnswers, () => set({ chatAnswers: !s.chatAnswers })), 'Only for agents you trust: their app passes on your answer. Paying stays here')) : null,
     ...(a.enabled ? handsOff(s) : []),
     a.enabled ? sites(s) : null,
     a.enabled ? signIns(s) : null,
@@ -438,6 +485,7 @@ function agents(s) {
       h('div', { class: 'pad stack' },
         copyBlock(stdio, stdio, () => toast('Copied')),
         copyBlock(json, json, () => toast('Copied')),
+        copyBlock(terminal, terminal, () => toast('Copied')),
         copyBlock(a.url, a.url, () => toast('Copied')),
         copyBlock(`Authorization: Bearer ${a.token}`, 'Authorization: Bearer ••••••••', () => toast('Copied'))))) : null,
   ];
@@ -523,7 +571,10 @@ function about() {
   ];
 }
 
-const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, ai, data, advanced, about };
+const spaces = () => spacesSection({ state, group, row, button, select, set, deleteButton, switchButton, toast, fail });
+const boosts = () => boostsSection({ state, group, row, button, set, deleteButton, switchButton, toast });
+const flows = () => flowsSection({ state, group, row, button, badge, deleteButton, toast, fail });
+const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, flows, ai, data, advanced, about, spaces, boosts };
 
 // ---------- motion ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -560,7 +611,8 @@ function setupView() {
     },
     search: () => [h('h1', {}, 'Pick a search engine'), engineCards(s, [...KEIRO_IDS, ...POPULAR_IDS]),
       isKeiro(s.searchEngine) && !state.secrets.keiroKey
-        ? h('div', { class: 'card' }, secret('keiroKey', 'KeiroLabs API key'), row('No key yet', button('Get one', () => call('open-url', KEIRO_KEYS)))) : null],
+        ? h('div', { class: 'card' }, secret('keiroKey', 'KeiroLabs API key')) : null,
+      state.secrets.keiroKey ? null : keiroAd()],
     privacy: () => [h('h1', {}, 'Privacy'),
       h('div', { class: 'levels two' },
         ...[['standard', 'shield', 'Standard', 'Ads and trackers blocked'], ['strict', 'lock', 'Strict', 'Also fingerprinting and more lists']].map(([id, icon, title, sub]) =>
@@ -596,7 +648,7 @@ function applyTheme(theme) {
 
 /** Only what Settings shows: tab and page changes don't rebuild (and refetch) the open section. */
 const renderKey = () => JSON.stringify([current, setup.step, state.settings, state.secrets, state.theme, state.version, state.update, state.updating,
-  state.agents.enabled, state.agents.paused, state.agents.connected, state.agents.url]);
+  state.agents.enabled, state.agents.paused, state.agents.connected, state.agents.url, current === 'flows' ? state.flows : 0]);
 
 function render(force = false) {
   if (!state) return;
@@ -639,4 +691,5 @@ window.keiroid.on('state', (next) => {
   else render();
 });
 window.keiroid.on('toast', toast);
+undoKey();
 window.keiroid.on('open-section', (name) => (location.hash = name));

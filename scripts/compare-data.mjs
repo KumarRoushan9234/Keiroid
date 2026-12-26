@@ -28,7 +28,7 @@ export const FEATURES = [
   { group: 'Where others are ahead', label: 'Extensions', keiroid: 'no', playwright: 'no', devtools: 'yes', browseros: 'part', assistant: 'unknown' },
   { group: 'Where others are ahead', label: 'Firefox and WebKit as well as Chromium', keiroid: 'no', playwright: 'yes', devtools: 'no', browseros: 'no', assistant: 'no' },
   { group: 'Where others are ahead', label: 'Runs in CI and Docker', keiroid: 'no', playwright: 'yes', devtools: 'yes', browseros: 'unknown', assistant: 'no', note: 'Keiroid has a headless tray mode; a server image is planned.' },
-  { group: 'Where others are ahead', label: 'Scheduled tasks and memory', keiroid: 'no', playwright: 'no', devtools: 'no', browseros: 'yes', assistant: 'part' },
+  { group: 'Where others are ahead', label: 'Scheduled tasks and memory', keiroid: 'part', playwright: 'no', devtools: 'no', browseros: 'yes', assistant: 'part' },
   { group: 'Where others are ahead', label: 'Built-in assistant, nothing to connect', keiroid: 'part', playwright: 'no', devtools: 'no', browseros: 'yes', assistant: 'yes', note: "Keiroid's Ask panel uses a model you choose." },
 ];
 

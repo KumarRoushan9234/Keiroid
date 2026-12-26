@@ -109,10 +109,37 @@
   /** @type {[HTMLElement, string, string, string][]} */
   let covered = [];
 
+  const KEY_TEXT_CHARS = 2000;
+  const KEY_NODES = 50_000;
+  /** Elements that show an API key, also one a highlighter cut into pieces, and fields that hold one. @param {string} pattern @returns {HTMLElement[]} */
+  function keyHolders(pattern) {
+    const key = new RegExp(pattern);
+    /** @type {Set<HTMLElement>} */
+    const out = new Set();
+    let seen = 0;
+    for (const root of roots()) {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode() && seen++ < KEY_NODES) {
+        const el = walk.currentNode.parentElement;
+        const text = walk.currentNode.nodeValue ?? '';
+        if (!el || !text.trim() || /^(script|style|noscript)$/i.test(el.tagName)) continue;
+        if (key.test(text)) { out.add(el); continue; }
+        const around = el.parentElement;
+        if (around && around.childElementCount > 1 && (around.textContent ?? '').length <= KEY_TEXT_CHARS && key.test(around.textContent ?? '')) out.add(around);
+      }
+      for (const f of root.querySelectorAll('input, textarea')) if (key.test(/** @type {HTMLInputElement} */ (f).value)) out.add(/** @type {HTMLElement} */ (f));
+    }
+    return [...out];
+  }
+
   w.__keiroSecrets = {
     isSecret,
+    /** A code goes in this field, whatever its label says. @param {Element} el */
+    protect: (el) => { ever.add(el); },
     /** Every field on the page, for form-fill.js. */
     inputs: () => roots().flatMap((root) => [...root.querySelectorAll('input, textarea, select')]),
+    /** Whether an API key is on the page as text. @param {string} pattern */
+    showsKeys: (pattern) => keyHolders(pattern).length > 0,
     /** Whether this page has, or had since it loaded, a secret field. */
     has: () => had || fields().length > 0,
     /** What is in the secret fields now, and what was typed into ones that are gone. */
@@ -138,10 +165,11 @@
       }
       return needed;
     },
-    /** Hide what is in secret fields while a picture is taken. */
-    cover() {
+    /** Hide what is in secret fields, and API keys, while a picture is taken. @param {string} pattern */
+    cover(pattern) {
       w.__keiroSecrets.uncover();
-      for (const f of fields()) {
+      const holders = keyHolders(pattern).flatMap((el) => [el, .../** @type {NodeListOf<HTMLElement>} */ (el.querySelectorAll('*'))]);
+      for (const f of [...fields(), ...holders]) {
         for (const [name, value] of [['-webkit-text-fill-color', 'transparent'], ['-webkit-text-security', 'disc'], ['text-shadow', 'none']]) {
           covered.push([f, name, f.style.getPropertyValue(name), f.style.getPropertyPriority(name)]);
           f.style.setProperty(name, value, 'important');

@@ -23,6 +23,7 @@ const DETAIL_CHARS = 200;
  * @property {string} label
  * @property {boolean} secret  A password, card or code field.
  * @property {number} maxLength  -1 for none.
+ * @property {boolean} [required]
  */
 
 /** Only the known details, as one line of text each. @param {unknown} input @returns {Record<string, string>} */
@@ -71,6 +72,19 @@ export function isPayment(label) {
   return PAYS.some((re) => re.test(said));
 }
 
+const SENDS = [
+  /^(send|post|tweet|publish|reply|reply all)( (it|now|all|anyway|again))?$/, /^(send|post|publish|submit) (your |my |the |this |a |an )?(message|e-?mail|mail|reply|comment|post|review|invites?|invitations?|answer|tweet|update|article|story|dm)s?\b/,
+  /^(delete|erase|destroy)\b/, /^(yes,? )?(delete|remove) (it|forever|permanently|all|everything)\b/, /\b(delete|remove|close|deactivate) (your |my |the |this )?(account|repository|repo|project|workspace|organi[sz]ation|database|server)\b/, /^empty (the )?(trash|bin)\b/,
+  /^(yes,? )?cancel (your |my |the |this )?(subscription|membership|plan|order|booking|reservation)\b/,
+  /^(löschen|senden|eliminar|enviar|supprimer|envoyer|elimina|invia|हटाएं|भेजें|删除|发送|削除|送信)$/,
+];
+
+/** Whether a control sends something to people, or deletes it: neither can be taken back. Asked until the user says Always for the site. @param {string} label */
+export function isFinal(label) {
+  const said = label.toLowerCase().replace(/\s+/g, ' ').trim();
+  return SENDS.some((re) => re.test(said));
+}
+
 // ---------- Google ----------
 
 const BASIC_SCOPES = /^(openid|email|profile|https:\/\/www\.googleapis\.com\/auth\/(userinfo\.(email|profile)|plus\.(me|login)))$/;
@@ -111,7 +125,8 @@ const TEXT_TYPES = new Set(['text', 'email', 'tel', 'date', '', 'textarea', 'sel
 /** Labels longer than this are questions, not names of a detail. */
 const LABEL_CHARS = 40;
 
-const plain = (/** @type {string} */ s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+/** Lower-case words: "otpCode" and "otp_code" are both "otp code". */
+export const plain = (/** @type {string} */ s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
 
 /** The detail a field asks for, or ''. @param {FormField} f @returns {DetailKey | 'fullName' | ''} */
 export function detailFor(f) {
@@ -171,6 +186,12 @@ export function detailsPlan(fields, details) {
     used[key] = value;
   }
   return { values, filled, missing, username: used.username ?? used.email ?? used.phone ?? '' };
+}
+
+/** Details a form must have and the user hasn't given, to ask them for. @param {FormField[]} fields @param {Details} details @returns {[DetailKey, string][]} */
+export function neededDetails(fields, details) {
+  const keys = new Set(fields.filter((f) => f.required).flatMap((f) => { const key = detailFor(f); return key === 'fullName' ? ['firstName', 'lastName'] : key; }));
+  return DETAILS.filter(([key]) => keys.has(key) && !details[key]);
 }
 
 /**

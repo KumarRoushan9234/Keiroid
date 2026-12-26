@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  cleanDetails, detailFor, extraGoogleAccess, googlePrivate, isPayment, isSensitiveSite, loginPlan, makePassword, signupPlan,
+  cleanDetails, detailFor, extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite, loginPlan, makePassword, signupPlan,
 } from '../src/shared/hands-off.js';
 import { isCheckControl } from '../src/shared/agent-rules.js';
 import { AGENT_SETTINGS, DEFAULTS, cleanSettings } from '../src/shared/settings.js';
@@ -112,4 +112,9 @@ test('a site’s own human check is told apart from ordinary fields and buttons'
 test('Chromium’s own camera and location buttons are off: they do nothing in Electron', () => {
   const off = chromiumSwitches({ memorySaver: true, cdpPort: 0, agentsEnabled: true }).find(([name]) => name === 'disable-blink-features')?.[1];
   assert.equal(off, 'UserMediaElement,GeolocationElement');
+});
+
+test('sending and deleting are told apart from ordinary buttons', () => {
+  for (const label of ['Send', 'Send message', 'Post', 'Post reply', 'Publish', 'Reply all', 'Delete', 'Delete my account', 'Delete this repository', 'Yes, delete it', 'Close account', 'Empty trash', 'Cancel subscription', 'Enviar', 'Senden']) assert.ok(isFinal(label), label);
+  for (const label of ['Sender', 'Posts', 'Sign up', 'Log in', 'Cancel', 'Close', 'Submit', 'Save', 'Remove filter', 'Search', 'Send feedback settings', 'Posted yesterday', 'Next', 'Resend', 'Deleted items']) assert.ok(!isFinal(label), label);
 });

@@ -17,7 +17,6 @@ export const ENGINES = [
   { id: 'keiro', name: 'Keiro', keyword: 'k', url: 'keiroid://search?q=%s', group: 'Keiro', privacy: 'zdr' },
   { id: 'keiro-search', name: 'Keiro Search', keyword: 'ks', url: 'keiroid://search?m=search&q=%s', group: 'Keiro', privacy: 'zdr', needsKey: true },
   { id: 'keiro-lite', name: 'Keiro Lite', keyword: 'kl', url: 'keiroid://search?m=lite&q=%s', group: 'Keiro', privacy: 'zdr', needsKey: true },
-  { id: 'keiro-deep', name: 'Keiro Deep', keyword: 'kd', url: 'keiroid://search?deep=1&q=%s', group: 'Keiro', privacy: 'zdr', needsKey: true },
   { id: 'google', name: 'Google', keyword: 'g', url: 'https://www.google.com/search?q=%s', group: 'Web' },
   { id: 'bing', name: 'Bing', keyword: 'b', url: 'https://www.bing.com/search?q=%s', group: 'Web' },
   { id: 'duckduckgo', name: 'DuckDuckGo', keyword: 'd', url: 'https://duckduckgo.com/?q=%s', group: 'Web' },
@@ -82,7 +81,7 @@ export const ENGINES = [
 export const KEIRO_IDS = ENGINES.filter((e) => e.group === 'Keiro').map((e) => e.id);
 
 /** Engines renamed since they were saved. */
-export const RENAMED_ENGINES = /** @type {Record<string, string>} */ ({ 'keiro-fast': 'keiro-search' });
+export const RENAMED_ENGINES = /** @type {Record<string, string>} */ ({ 'keiro-fast': 'keiro-search', 'keiro-deep': 'keiro-search' });
 
 /** The engines most people know, for their own section in Settings. */
 export const POPULAR_IDS = ['google', 'bing', 'duckduckgo', 'brave', 'yahoo', 'ecosia', 'yandex', 'baidu'];

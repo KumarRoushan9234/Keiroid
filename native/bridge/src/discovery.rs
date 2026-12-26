@@ -21,7 +21,7 @@ fn home() -> PathBuf {
     PathBuf::from(env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default())
 }
 
-fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     if let Some(dir) = env::var_os("KEIRO_DATA_DIR").filter(|d| !d.is_empty()) {
         return dir.into();
     }

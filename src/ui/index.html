@@ -9,6 +9,7 @@
   <body>
     <header>
       <div id="strip" class="drag">
+        <div id="space" hidden></div>
         <div id="tabs" role="tablist" aria-label="Tabs"></div>
         <button id="new-tab" class="icon" title="New tab (Ctrl+T)"></button>
       </div>
@@ -17,6 +18,8 @@
         <button id="forward" class="icon" title="Forward (Alt+Right)"></button>
         <button id="reload" class="icon" title="Reload (Ctrl+R)"></button>
         <form id="address-form"><span id="engine-chip" hidden></span><input id="address" spellcheck="false" autocomplete="off" placeholder="Search or enter address" /><button id="reader-btn" type="button" class="icon" title="Reader mode (Alt+R)" hidden></button><button id="key" type="button" class="icon" title="Fill password" hidden></button><button id="star" type="button" class="icon" title="Bookmark (Ctrl+D)" hidden></button><div id="suggest" hidden></div></form>
+        <button id="peek-keep" class="icon" title="Open as tab" hidden></button>
+        <button id="peek-close" class="icon" title="Close preview (Esc)" hidden></button>
         <button id="update-btn" class="pill update" title="Restart to update" hidden>Update</button>
         <div id="uses" role="group" aria-label="Camera, microphone, location and notifications"></div>
         <div id="status" role="group" aria-label="Status">

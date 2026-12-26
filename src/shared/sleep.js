@@ -28,6 +28,26 @@ export function idleEnough(t, idleMs, now) {
     && now - t.lastUsed >= idleMs && /^https?:/.test(t.url);
 }
 
+/** Over the memory limit, a tab may sleep after this long unused. */
+export const OVER_IDLE_MS = 30_000;
+
+/**
+ * Over the user's memory limit: the page processes to let go, longest unused first, until the rest fits.
+ * @param {{ pid: number, memory: number, lastUsed: number }[]} pages  Page processes whose tabs may all sleep; lastUsed: of the tab used last.
+ * @param {number} over  MB above the limit.
+ * @returns {Set<number>}
+ */
+export function letGo(pages, over) {
+  /** @type {Set<number>} */
+  const go = new Set();
+  for (const p of [...pages].sort((a, b) => a.lastUsed - b.lastUsed)) {
+    if (over <= 0) break;
+    go.add(p.pid);
+    over -= p.memory;
+  }
+  return go;
+}
+
 /**
  * Tabs that can sleep, together, one group per process to stop. A process also draws frames inside other tabs and popup
  * windows, so it stays unless every tab with anything in it is wanted.

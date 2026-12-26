@@ -69,7 +69,7 @@ jobs:
       - name: Every local link and image exists
         run: |
           fail=0
-          for page in out/site/index.html out/site/docs.html out/site/changelog.html; do
+          for page in out/site/index.html out/site/docs.html out/site/arc.html out/site/changelog.html; do
             while read -r ref; do
               [ -e "out/site/$ref" ] || [ -e "out/site/${ref%%\?*}" ] || { echo "::error::$page points at missing $ref"; fail=1; }
             done < <(grep -oE '(src|href)="[^"#:]+"' "$page" | sed -E 's/^(src|href)="//; s/"$//')

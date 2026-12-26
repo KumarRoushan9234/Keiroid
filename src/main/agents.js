@@ -22,27 +22,43 @@ import { viewportFor } from '../shared/screenshot.js';
 import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { documentReady, runInPage } from './in-page.js';
-import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.js';
-import { clearSignIn, copySignIn, googleSignedIn } from './signins.js';
+import { GUARD_WORLD, hasSecrets, markScripted, secretValues, showsKeys, wasScripted } from './secrets.js';
+import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.js';
 import { AccountError } from './accounts.js';
-import { extraGoogleAccess, googlePrivate, isPayment, isSensitiveSite } from '../shared/hands-off.js';
-import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
+import { ScriptWatch } from './script-watch.js';
+import { withoutKeys } from '../shared/api-keys.js';
+import { KEY_PEEK_BYTES, isSecretFile } from '../shared/secret-files.js';
+import { CheckPace, checkWorking } from '../shared/checks.js';
+import { MAX_STEPS, isStep, playwright, refArgs, sayStep } from '../shared/flows.js';
+import { cleanCode, codeMail, confirmMail } from '../shared/codes.js';
+import { cleanDetails, extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite } from '../shared/hands-off.js';
+import { isGoogleAccounts, isHumanCheckHost, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
-import { cleanLog, duration, matches, sessions } from '../shared/timeline.js';
+import { answerTokens, cleanLog, duration, matches, sessions, tokenText } from '../shared/timeline.js';
 import { AGENT_SETTINGS } from '../shared/settings.js';
-import { safeName, uniquePath } from '../shared/downloads.js';
+import { RISKY, safeName, uniquePath } from '../shared/downloads.js';
 import { BACKGROUNDS } from '../shared/backgrounds.js';
 import { allEngines, usableEngines } from '../shared/engines.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
+/** The name commands from a terminal connect with (native/bridge/src/terminal.rs, bin/terminal.js). */
+const TERMINAL = 'Terminal';
+/** A site, with people who share a host told apart. @param {string} url */
+const ownSite = (url) => wholeSite(url, true);
+/** Most questions about missing details for one form. */
+const DETAILS_ASKED = 4;
+const TERMINAL_IDLE_MS = 15 * 60_000;
 /** Most agent tabs left awake at once: older unused ones sleep, so a long task can't pile up renderers. */
 const AGENT_TAB_CAP = 6;
 /** Most wall time one `act` call may take, so a long batch can't run forever. */
 const ACT_DEADLINE_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const LOAD_GRACE_MS = 3000;
-const HANDOFF_TIMEOUT_MS = 180_000;
+const HANDOFF_TIMEOUT_MS = Number(process.env.KEIRO_HANDOFF_MS) || 180_000;
+/** What an agent hears when the user is away. */
+const LATER = 'The user hasn’t come to it yet. It stays open for them: leave this tab alone, go on with anything else, and tell them what is waiting. You will be told with a later call once it is done, also in a new session.';
+const ANSWERED_MAX = 50;
 /** A dialog open this long into a tool's work ends the call: the page is frozen until someone answers it. */
 const DIALOG_GRACE_MS = 300;
 /** These don't end when a dialog opens: they answer it, wait for the person, or run other tools that report it. */
@@ -52,7 +68,10 @@ const HANDOFF_EXTEND_MS = 180_000;
 const HANDOFF_MAX_MS = 15 * 60_000;
 const HANDOFF_NOTE_CHARS = 500;
 // Many Cloudflare checks pass by themselves within a few seconds; only hand over the ones that don't.
-const CHECK_SETTLE_MS = 6000;
+const CHECK_LOOK_MS = 500;
+/** A page that doesn't say in this long which control a ref is, is left out of flows. */
+const SPOT_MS = 1000;
+const PICTURE_MS = 4000;
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LOG_LIMIT = 1000;
 /** Screenshots after page actions, kept in memory only (never written to disk). */
@@ -74,8 +93,25 @@ class Refused extends Error {}
 const GOOGLE_SIGN_IN = 'accounts.google.com';
 /** Passwords filled for agents, kept out of everything they read after that. */
 const FILLED_KEPT = 50;
+/** How long to look for a code in the mail before asking the user for it, and how often. */
+const MAIL_WAIT_MS = 40_000;
+const MAIL_EVERY_MS = 3000;
 
 const AsyncFunction = /** @type {FunctionConstructor} */ (Object.getPrototypeOf(async () => {}).constructor);
+/** The first part of a file, as text; '' for one that can't be read, which can't be uploaded either. @param {string} file */
+function startOf(file) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const bytes = Buffer.alloc(KEY_PEEK_BYTES);
+    return bytes.toString('latin1', 0, fs.readSync(fd, bytes, 0, KEY_PEEK_BYTES, 0));
+  } catch {
+    return '';
+  } finally {
+    if (fd >= 0) fs.closeSync(fd);
+  }
+}
+
 /** Whether a script is one expression, so run_js can return it. Only parsed here, never run. @param {string} code */
 function asExpression(code) {
   try {
@@ -98,14 +134,16 @@ function asExpression(code) {
  * @property {() => import('../shared/stats.js').Stats} stats
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
- * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always') => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too); without, only they can do it, so the window comes up on this tab.
+ * @property {() => { name: string, url: string, state: string, file: string, agent?: string }[]} downloads
+ * @property {(site: string) => boolean} [knows]  Whether the user has been to a site.
+ * @property {(id: string) => Promise<string>} [always]  Allow that request, and its site from now on.
+ * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always' | 'code', asks?: string) => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too, 'code' a box to type a code in); without, only they can do it, so the window comes up on this tab.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
 /** Settings agents may never change: their own permissions and ports. */
 /** Tools most tasks never need. Agents start without them (each listed tool costs tokens on every call) and ask with `more`. */
-const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save'];
+const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save', 'flow'];
 
 /** Agents may only load web pages and Keiroid pages: never file:// or cloud metadata endpoints. @param {string} input */
 function agentUrl(input) {
@@ -173,6 +211,12 @@ export class Agents extends EventEmitter {
     this.paused = false;
     /** Handoffs an agent started without waiting, by short id: wait with handoff=id collects the answer. Only its own connection may collect it. @type {Map<string, { asked: Promise<{ done: boolean, note: string }>, connId: string }>} */
     this.handoffs = new Map();
+    /** Handoffs the user finished after their agent stopped waiting. @type {{ agent: string, connId: string, tabId: number, action: string, done: boolean, note: string }[]} */
+    this.answered = [];
+    /** Set by main once flows exist. @type {import('./flows.js').Flows | null} */
+    this.flows = null;
+    /** The human checks sites have shown lately. */
+    this.pace = new CheckPace();
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
     this.tabNames = new Map();
     /** What the agent last read of each tab, to say what changed after an action. @type {Map<number, ReturnType<typeof snapshotOf>>} */
@@ -183,10 +227,20 @@ export class Agents extends EventEmitter {
     this.sessions = new Map();
     /** The tabs each agent connection used, so they can be closed once it disconnects. @type {WeakMap<McpServer, Set<number>>} */
     this.used = new WeakMap();
+    /** What to tell the agent about files its tabs downloaded, per tab. @type {Map<number, string[]>} */
+    this.fileNotes = new Map();
+    /** Per connection: the sites it was on, and the last of the user's own pages it saw. @type {Map<string, { sites: Set<string>, own: { site: string, tab: number, sensitive: boolean } | null }>} */
+    this.been = new Map();
+    this.scripts = new ScriptWatch({
+      tabs, siteOf: ownSite, known: (site, url) => this.visited(site, url.replace(/^ws/, 'http')), on: () => store.settings.askNewSites,
+      ask: (tab, agent, action, site) => this.ask(tab, agent, action, { site }),
+    });
     /** Each connection's own id. @type {WeakMap<McpServer, string>} */
     this.connections = new WeakMap();
     /** Each connection's tools, to switch `account` with the hands-off setting. @type {WeakMap<McpServer, Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>>} */
     this.tools = new WeakMap();
+    /** Each connection's tools as plain functions, for flows. @type {WeakMap<McpServer, Map<string, (args: any) => Promise<any>>>} */
+    this.handlers = new WeakMap();
     /** @type {Set<string>} */
     this.filled = new Set();
     /** The MCP connection whose tool call is running: agent tabs belong to their connection, and names are per connection. */
@@ -200,11 +254,13 @@ export class Agents extends EventEmitter {
     /** @type {NodeJS.Timeout | undefined} */
     this.saveTimer = undefined;
     /**
-     * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent).
-     * once: asked every time, so there is no Always. until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
-     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent). code: they type a sign-in code.
+     * once: asked every time, so there is no Always. until: when a handoff stops being waited for (parked: it still stands, see park()); auto: Keiroid notices by itself when it's done (a human check).
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff' | 'code', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, asks?: string, auto?: boolean, parked?: boolean, extend?: () => void, stop?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
      */
     this.pending = new Map();
+    /** Mails whose code was used, or turned down. @type {Set<string>} */
+    this.usedMails = new Set();
   }
 
   /**
@@ -224,6 +280,7 @@ export class Agents extends EventEmitter {
     // The page may have moved on while the user decided, and nothing an agent's script left there may see what is filled in.
     if (siteOf(t.wc.getURL()) !== site) throw new Refused('The page went to another site while waiting. Call read again.');
     await this.cleanForUser(t);
+    if (what === 'signup' || what === 'fill') await this.askDetails(t, agent);
     try {
       const { said, secret } = await (what === 'login' ? this.accounts.login(t.wc, agent, username) : what === 'signup' ? this.accounts.signup(t.wc, agent) : this.accounts.form(t.wc));
       if (secret) this.filled.add(secret);
@@ -234,8 +291,109 @@ export class Agents extends EventEmitter {
     }
   }
 
+  /**
+   * A form needs something the user never gave: they type it once, and Keiroid keeps it with their details for every form
+   * after. "Can't" leaves the field empty, and it isn't asked again until Keiroid restarts.
+   * @param {import('./tabs.js').Tab} t @param {string} agent
+   */
+  async askDetails(t, agent) {
+    const { origin } = new URL(t.wc.getURL());
+    for (const [key, label] of (await this.accounts.needed(t.wc)).filter(([k]) => !this.withheld.has(k)).slice(0, DETAILS_ASKED)) {
+      const { done, note } = await this.askUser(t, agent, `give your ${label.toLowerCase()} for ${siteOf(origin)}`, 'code', undefined, label);
+      const { [key]: value } = cleanDetails({ [key]: note });
+      if (done && value) this.store.setDetails({ ...this.store.details(), [key]: value });
+      else this.withheld.add(key);
+    }
+    if (t.wc.isDestroyed() || new URL(t.wc.getURL()).origin !== origin) throw new Refused('The page went to another site while waiting. Call read again.');
+  }
+
+  /** Details the user would not give. @type {Set<string>} */
+  withheld = new Set();
+
+  /**
+   * Fill in the code a site sent: from the user's Gmail when they allow that, otherwise they type it on the notification or
+   * in the bar. The agent only hears that it is in. @param {import('./tabs.js').Tab} t @param {string} agent @param {'email' | 'phone' | 'app'} from
+   */
+  async signInCode(t, agent, from) {
+    const url = t.wc.getURL();
+    if (!/^https:/.test(url) || isLocalDev(url)) throw new Refused('account works on https sites only: anyone on the way could read what is filled in here.');
+    const site = siteOf(url);
+    await this.approve(t, agent, `fill in the code from ${site}`);
+    await this.cleanForUser(t);
+    try {
+      const { length } = await this.accounts.codeSpot(t.wc);
+      let code = from === 'email' && this.store.settings.mailCodes && !isSensitiveSite(site) ? await this.mailedCode(t, agent, site, length) : '';
+      while (!code) {
+        const { done, note } = await this.askUser(t, agent, `type the code ${site} sent${{ email: ' by email', phone: ' to your phone', app: '. It is in your authenticator app' }[from]}`, 'code');
+        if (!done) throw new Refused('The user did not give the code (they cancelled, or time ran out). Ask them in your reply how to go on.');
+        code = cleanCode(note);
+        if (length && code.length !== length) code = '';
+      }
+      const { origin } = new URL(url);
+      if (new URL(t.wc.getURL()).origin !== origin) throw new Refused('The page went to another site while waiting. Call read again.');
+      await this.accounts.putCode(t.wc, origin, code);
+      return 'The code is filled in; you never see it. If the page does not go on by itself, click its button. If the site says the code is wrong, make it send a new one and call this again.';
+    } catch (error) {
+      throw error instanceof AccountError ? new Refused(error.message) : error;
+    }
+  }
+
+  /**
+   * The code this site just mailed the user, or ''. Only a mail the site itself sent is used without a question.
+   * @param {import('./tabs.js').Tab} t @param {string} agent @param {string} site @param {number} length
+   */
+  async mailedCode(t, agent, site, length) {
+    if (!(await googleSignedIn())) return '';
+    for (const until = Date.now() + MAIL_WAIT_MS; Date.now() < until && !this.paused && !t.wc.isDestroyed(); await sleep(MAIL_EVERY_MS)) {
+      const mails = await unreadMail();
+      if (!mails) return '';
+      const found = codeMail(mails, site, { now: Date.now(), length, used: (id) => this.usedMails.has(id) });
+      if (!found) continue;
+      this.usedMails.add(found.mail.id);
+      if (found.sure || await this.ask(t, agent, `use the code that ${found.mail.email} mailed you, on ${site}`, { once: true })) return found.code;
+      return '';
+    }
+    return '';
+  }
+
+  /**
+   * The link a site mails to confirm an address: the user clicks it. With their yes to reading Gmail the mail is opened for
+   * them; the agent never sees it. @param {import('./tabs.js').Tab} t @param {string} agent
+   */
+  async confirmAddress(t, agent) {
+    const url = t.wc.getURL();
+    if (!/^https:/.test(url)) throw new Refused('account works on https sites only.');
+    const site = siteOf(url);
+    const mail = this.store.settings.mailCodes && !isSensitiveSite(site) && await googleSignedIn() ? await this.siteMail(site) : null;
+    const from = mail?.link ? this.tabs.create(mail.link, { activate: false }) : t;
+    if (from !== t) from.sealed = true;
+    const answer = await this.handoff(from, agent, from === t ? `open the mail from ${site} and click its link` : `click the link in this mail from ${site}`);
+    if (from !== t && answer.done && this.tabs.get(from.id)) this.tabs.close(from.id);
+    if (answer.later) return LATER;
+    if (!answer.done) return 'The user did not confirm the address. Ask them in your reply how to go on.';
+    t.wc.reload();
+    await settled(t.wc);
+    return `The user clicked the link in the mail. This tab was loaded again: ${t.wc.getTitle()} ${t.wc.getURL()}`;
+  }
+
+  /** The mail where the site asks to confirm the address, once it is there. @param {string} site */
+  async siteMail(site) {
+    for (const until = Date.now() + MAIL_WAIT_MS; Date.now() < until && !this.paused; await sleep(MAIL_EVERY_MS)) {
+      const mails = await unreadMail();
+      if (!mails) return null;
+      const found = confirmMail(mails, site, Date.now());
+      if (found) return found;
+    }
+    return null;
+  }
+
   /** Lends the agent profile the user's Google sign-in, for "Continue with Google" only (see googleClosed). @param {import('./tabs.js').Tab} t @param {string} agent */
   async googleSignIn(t, agent) {
+    const ready = 'Google is signed in here. Click the site’s Google button, pick the account in the tab that opens, and continue. Then come back to this tab.';
+    if (this.store.settings.googleForAgents === 'own' && t.owner === 'agent') {
+      if (await googleSignedIn('persist:agent')) return ready;
+      throw new Refused('Agents have a Google account of their own here, and it is not signed in. Ask the user to sign in to it under Settings, Agents.');
+    }
     if (!(await googleSignedIn())) throw new Refused('The user is not signed in to Google in Keiroid. Ask them to sign in under Settings, Accounts.');
     if (t.owner === 'agent') {
       this.lend(GOOGLE_SIGN_IN);
@@ -248,13 +406,14 @@ export class Agents extends EventEmitter {
         await settled(t.wc);
       }
     }
-    return 'The user’s Google sign-in is ready here. Click the site’s Google button, pick their account in the tab that opens, and continue. Then come back to this tab.';
+    return ready;
   }
 
   /** An agent disconnected: its tabs start their short wait before closing. @param {McpServer} mcp */
   finished(mcp) {
     // Nobody is left to collect the handoffs it started in the background.
     for (const [short, { connId }] of this.handoffs) if (connId === this.connections.get(mcp)) this.handoffs.delete(short);
+    this.been.delete(this.connections.get(mcp) ?? '');
     for (const id of this.used.get(mcp) ?? []) {
       const tab = this.tabs.get(id);
       if (tab?.owner === 'agent') tab.agentDone = Date.now();
@@ -364,11 +523,18 @@ export class Agents extends EventEmitter {
         await mcp.connect(transport);
         entry = { transport, mcp };
       }
+      this.keepTerminal(entry);
       await entry.transport.handleRequest(req, res, body);
     } catch (error) {
       console.error('Agent request failed:', error);
       if (!res.headersSent) res.writeHead(400).end();
     }
+  }
+
+  /** Commands from a terminal share a session that nobody closes: it ends some minutes after the last one. @param {{ transport: StreamableHTTPServerTransport, mcp: McpServer, end?: NodeJS.Timeout }} entry */
+  keepTerminal(entry) {
+    clearTimeout(entry.end);
+    if (entry.mcp.server.getClientVersion()?.name === TERMINAL) entry.end = setTimeout(() => void entry.transport.close(), TERMINAL_IDLE_MS);
   }
 
   /** @param {http.IncomingMessage} req */
@@ -404,15 +570,17 @@ export class Agents extends EventEmitter {
 
   /** @param {import('./tabs.js').Tab} tab */
   reachable(tab) {
+    if (tab.sealed) return false;
     const conn = this.conn.getStore();
     // Agent tabs belong to the MCP connection that opened them: another connected agent can't list or use them.
     if (tab.owner === 'agent') return !conn || tab.agentId === conn;
     if (tab.shared) return true;
-    return this.full && tab.owner === 'user' && !tab.private && !tab.internal;
+    return this.full && tab.owner === 'user' && !tab.private && !tab.internal && this.tabs.spaces().find((s) => s.id === tab.space)?.agents !== false;
   }
 
   /** Drop what an agent tab left behind when it closes. @param {number} id */
   forgetTab(id) {
+    for (const [key, request] of this.pending) if (request.tabId === id) this.answer(key, false);
     this.seen.delete(id);
     for (const [key, tabId] of this.tabNames) if (tabId === id) this.tabNames.delete(key);
   }
@@ -440,19 +608,20 @@ export class Agents extends EventEmitter {
 
   /**
    * A file an agent may upload: an absolute path to an existing file, outside Keiroid's own data (profiles, passwords,
-   * keys). Returns the resolved path. @param {string} file
+   * keys) and without keys or passwords in it. Returns the resolved path. @param {string} file
    */
   uploadable(file) {
     if (!path.isAbsolute(file)) throw new Refused(`Give an absolute path: ${file}`);
     let real = '';
     try {
-      real = fs.realpathSync(file);
+      real = fs.realpathSync.native(file); // the long name, too: ENV~1 is .env
     } catch {
       throw new Refused(`No file at ${file}`);
     }
     if (!fs.statSync(real).isFile()) throw new Refused(`${file} is not a file.`);
     const inside = (/** @type {string} */ dir) => { const rel = path.relative(dir, real); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
-    if (this.privateDirs.some(inside)) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
+    if (this.privateDirs.some((dir) => inside(dir) || (fs.existsSync(dir) && inside(fs.realpathSync.native(dir))))) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
+    if (isSecretFile(real, startOf(real)) || isSecretFile(file)) throw new Refused(`${path.basename(file)} holds keys or passwords, so agents can't upload it, and the user isn't asked. If it is needed, tell them to add it themselves.`);
     return real;
   }
 
@@ -511,6 +680,7 @@ export class Agents extends EventEmitter {
     tab.lastUsed = Date.now();
     if (tab.owner === 'agent') this.tabs.raise(tab);
     if (tab.sleeping) await this.tabs.wake(tab);
+    await this.tabs.thaw(tab);
     // A page whose process died gets loaded again, so the next action works instead of failing on a dead page.
     if (tab.wc.isCrashed()) {
       tab.wc.reload();
@@ -535,7 +705,7 @@ export class Agents extends EventEmitter {
 
   /**
    * Ask the user before acting on a tab they shared. Agent tabs need no approval. `always` asks whatever the tab, site
-   * rule or control level (sending the user's files to a site); so does `says`, the words on the control, when they mean paying.
+   * rule or control level (sending the user's files to a site); so does `says`, the words on the control, when they mean paying. Words that send or delete ask until the user says Always for the site.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {{ always?: boolean, says?: string[] }} [opts]
    */
   async approve(tab, agent, action, opts = {}) {
@@ -546,18 +716,25 @@ export class Agents extends EventEmitter {
     await this.approveGoogle(tab, agent);
     const pay = this.paying(url, opts.says);
     const once = Boolean(opts.always || pay);
-    const forced = once || rule === 'ask';
+    const final = pay || rule === 'allow' ? '' : this.final(url, opts.says);
+    const forced = once || final || rule === 'ask';
     if (!forced) {
       // Liberal agents (the default) are never asked about anything else; "Allow" sites and full control never ask either.
       if (this.store.settings.agentLiberal || rule === 'allow' || tab.owner === 'agent' || this.full || !this.store.settings.askBeforeActing) return;
     }
     // The words that mean paying, even when the control is named something else.
-    if (!(await this.ask(tab, agent, pay && !action.includes(pay) ? `${action} ("${pay}")` : action, { once }))) throw new Refused('The user said no to this action.');
+    const words = pay || final;
+    if (!(await this.ask(tab, agent, words && !action.includes(words) ? `${action} ("${words}")` : action, { once }))) throw new Refused('The user said no to this action.');
   }
 
   /** The words that mean paying, or '' (test shops on localhost take no money). @param {string} url @param {string[]} [says] */
   paying(url, says = []) {
     return isLocalDev(url) ? '' : says.find(isPayment) ?? '';
+  }
+
+  /** The words that mean sending or deleting, or ''. @param {string} url @param {string[]} [says] */
+  final(url, says = []) {
+    return isLocalDev(url) || !this.store.settings.askFinal ? '' : says.find(isFinal) ?? '';
   }
 
   /**
@@ -571,21 +748,132 @@ export class Agents extends EventEmitter {
     const started = Date.now();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.answer(id, false), APPROVAL_TIMEOUT_MS);
+      const question = `${sentence(action)}${site && !action.includes(site) ? ` on ${site}` : ''}.`;
+      const always = Boolean(site && !once);
+      const stopChat = once ? undefined : this.askInChat(id, question, always);
       this.pending.set(id, {
         id, tabId: tab.id, agent, action, kind: 'approve', site, signin, once, started, until: started + APPROVAL_TIMEOUT_MS,
         resolve: (/** @type {boolean} */ ok) => {
           clearTimeout(timer);
+          stopChat?.();
           resolve(ok);
         },
       });
-      this.control?.attention(tab.id, `${sentence(action)}${site && !action.includes(site) ? ` on ${site}` : ''}.`, id, `${agent} is asking`, site && !once ? 'always' : 'once');
+      this.control?.attention(tab.id, question, id, `${agent} is asking`, always ? 'always' : 'once');
       this.changed();
     });
   }
 
-  /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer. */
-  get handsOff() {
-    return !this.restricted.getStore() && this.store.settings.handsOff;
+  /**
+   * The same question in the chat of the agent's app, when the user switched that on and the app can show it. The first
+   * answer counts. Off by default: an app could answer by itself. @param {string} id @param {string} message @param {boolean} always
+   * @returns {(() => void) | undefined} takes the question back
+   */
+  askInChat(id, message, always) {
+    const conn = this.conn.getStore();
+    if (!conn || !this.store.settings.chatAnswers) return undefined;
+    const mcp = [...this.sessions.values()].find((s) => this.connections.get(s.mcp) === conn)?.mcp;
+    if (!mcp?.server.getClientCapabilities()?.elicitation) return undefined;
+    const stop = new AbortController();
+    const choices = always ? ['Yes', 'No', 'Always'] : ['Yes', 'No'];
+    mcp.server.elicitInput({
+      message: `Keiroid: ${message}`,
+      requestedSchema: { type: 'object', properties: { answer: { type: 'string', title: 'Allow it?', enum: choices } }, required: ['answer'] },
+    }, { signal: stop.signal, timeout: APPROVAL_TIMEOUT_MS }).then((reply) => {
+      // Closed without an answer: the question in Keiroid is still open.
+      if (reply.action === 'cancel' || !this.pending.has(id)) return;
+      const answer = reply.action === 'accept' ? reply.content?.answer : 'No';
+      if (answer === 'Always' && always) void this.control?.always?.(id);
+      else this.answer(id, answer === 'Yes');
+    }).catch(() => {}); // taken back, or the app can't show it after all: the question in Keiroid is still open
+    return () => stop.abort();
+  }
+
+  /**
+   * A file starts to download in an agent's tab: it waits until the user allows the site.
+   * @param {Electron.WebContents} wc @param {import('../shared/downloads.js').DownloadEntry} entry
+   */
+  async allowDownload(wc, entry) {
+    const tab = [...this.tabs.all.values()].find((t) => t.wc === wc);
+    if (tab?.owner !== 'agent') return false;
+    entry.agent = tab.agent || 'Agent';
+    const tell = (/** @type {string} */ note) => this.fileNotes.set(tab.id, [...(this.fileNotes.get(tab.id) ?? []), `\nThe file ${entry.name} ${note}`]);
+    if (!this.store.settings.agentDownloads) return tell('was not downloaded: the user has downloads by agents switched off.'), false;
+    if (RISKY.test(entry.name)) return tell('was not downloaded: agents never download programs.'), false;
+    const site = siteOf(tab.wc.getURL()) || siteOf(entry.url.replace(/^blob:/, ''));
+    const rule = siteRuleFor(this.store.settings.siteRules, `https://${site}`);
+    if (rule === 'block') return tell('was not downloaded: the user blocked agents on this site.'), false;
+    if (rule === 'allow') return tell('is downloading. The downloads tool says when it is there (call more for it first).'), true;
+    tell('waits for the user to allow the download. The downloads tool says when it is there (call more for it first).');
+    const size = entry.total ? ` (${entry.total < 1e6 ? `${Math.ceil(entry.total / 1000)} KB` : `${Math.round(entry.total / 1e6)} MB`})` : '';
+    return this.ask(tab, entry.agent, `download ${entry.name}${size}`, { site: site || undefined });
+  }
+
+  /** Remember where an agent has been, and the last of the user's own pages it saw. @param {string} connId @param {number | undefined} tabId */
+  beenTo(connId, tabId) {
+    const tab = tabId === undefined ? undefined : this.tabs.get(tabId);
+    const url = tab && !tab.internal && !tab.wc.isDestroyed() ? tab.wc.getURL() : '';
+    const site = ownSite(url);
+    if (!tab || !site) return;
+    const been = this.been.get(connId) ?? { sites: new Set(), own: null };
+    been.sites.add(site);
+    const lent = [...this.store.settings.signInLent, ...this.store.settings.signInSites].some((s) => ownSite(`https://${s}`) === site);
+    const own = tab.owner !== 'agent' || lent;
+    // Signing in with Google passes through its account pages: nothing of the user's is read there.
+    if (own && !isLocalDev(url) && !isGoogleAccounts(url)) been.own = { site, tab: tab.id, sensitive: Boolean(been.own?.sensitive) || this.offLimits(url) };
+    this.been.set(connId, been);
+  }
+
+  /** Sites hands-off leaves out: banks, mail and the like, and the ones the user set to Ask. Allow takes a site off the list. @param {string} url */
+  offLimits(url) {
+    const rule = this.siteRule(url);
+    return rule === 'ask' || (rule !== 'allow' && isSensitiveSite(siteOf(url)));
+  }
+
+  /** Whether the user has been to a site, or lets agents go there. @param {string} site @param {string} url */
+  visited(site, url) {
+    return this.siteRule(url) === 'allow' || site === ownSite(this.allowedUrl('two words')) || Boolean(this.control?.knows?.(site));
+  }
+
+  /** Before an agent's script runs in a tab: from here on the page can't take what the agent read to a new site by itself. @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} connId */
+  watchScript(tab, agent, connId) {
+    this.beenTo(connId, tab.id);
+    const been = this.been.get(connId) ?? { sites: new Set(), own: null };
+    this.been.set(connId, been);
+    this.scripts.start(tab, { been, agent, handsOff: this.handsOff(agent) });
+  }
+
+  /** Whether a page's request may go out (shields ask for every one). @param {Electron.OnBeforeRequestListenerDetails} details @returns {boolean | Promise<boolean>} */
+  allowsRequest(details) {
+    if (!this.store.settings.agentPictures && ['image', 'media', 'font'].includes(details.resourceType) && !isHumanCheckHost(details.url)) {
+      const tab = details.webContentsId === undefined ? undefined : this.tabs.get(details.webContentsId);
+      // A person looking at the tab sees all of it.
+      if (tab?.owner === 'agent' && tab.id !== this.tabs.activeId && !this.withUser(tab.id)) return false;
+    }
+    return this.scripts.allows(details);
+  }
+
+  /**
+   * An address can carry what an agent has read. Once it has seen one of the user's own pages, going to a site neither of
+   * them has been to needs a yes. @param {string} url @param {string} agent @param {string} connId
+   */
+  async takeAlong(url, agent, connId) {
+    const been = this.been.get(connId);
+    const site = ownSite(url);
+    if (!been?.own || !site || !this.store.settings.askNewSites || isLocalDev(url) || been.sites.has(site)) return;
+    // Hands-off already covers new sites, except with what a bank or mailbox showed.
+    if (this.handsOff(agent) && !been.own.sensitive) return;
+    if (this.visited(site, url)) return;
+    const tab = this.tabs.get(been.own.tab) ?? this.tabs.active;
+    if (!tab || !(await this.ask(tab, agent, `go from your ${been.own.site} page to ${site}, a site you have never visited`, { site }))) {
+      throw new Refused(`The user said no to opening ${site} after reading their ${been.own.site} page.`);
+    }
+    been.sites.add(site);
+  }
+
+  /** Hands-off: the user allowed sign-ins, sign-ups and forms on any site, once for all. Never for a model on this computer, nor an agent they left out. @param {string} agent */
+  handsOff(agent) {
+    return !this.restricted.getStore() && this.store.settings.handsOff && !this.store.settings.handsOffNot.includes(agent);
   }
 
   /**
@@ -596,7 +884,7 @@ export class Agents extends EventEmitter {
   async permitSignIn(tab, agent, site, action) {
     if (signInShared(this.store.settings.signInSites, site)) return;
     const rule = siteRuleFor(this.store.settings.siteRules, `https://${site}`);
-    if (this.handsOff && rule !== 'ask' && (rule === 'allow' || !isSensitiveSite(site))) return;
+    if (this.handsOff(agent) && rule !== 'ask' && (rule === 'allow' || !isSensitiveSite(site))) return;
     if (!(await this.ask(tab, agent, action, { signin: true, site }))) throw new Refused('The user said no to using their sign-in.');
   }
 
@@ -632,6 +920,12 @@ export class Agents extends EventEmitter {
     if (!this.store.settings.signInLent.includes(site)) this.store.update({ signInLent: [...this.store.settings.signInLent, site] });
   }
 
+  /** Agents change Google accounts: the one in their profile goes. */
+  async dropGoogle() {
+    for (const host of ['google.com', 'youtube.com']) await clearSignIn(`https://${host}`);
+    this.store.update({ signInLent: this.store.settings.signInLent.filter((s) => s !== GOOGLE_SIGN_IN) });
+  }
+
   /** The hands-off setting changed: show or hide the tool, and when it went off sign agents out everywhere it signed them in. */
   async handsOffChanged() {
     const on = this.store.settings.handsOff;
@@ -653,7 +947,7 @@ export class Agents extends EventEmitter {
     await this.permitSignIn(tab, agent, site, `use your signed-in ${site} session`);
     // Remembered for good: the copied cookies stay in the agent profile too.
     this.lend(site);
-    if (this.handsOff) this.accounts.note(`https://${site}`, '', agent, false);
+    if (this.handsOff(agent)) this.accounts.note(`https://${site}`, '', agent, false);
     return copySignIn(site);
   }
 
@@ -682,6 +976,7 @@ export class Agents extends EventEmitter {
     const family = this.family(tab);
     for (const t of family) {
       if (await hasSecrets(t.wc)) throw new Refused('This page has, or had, a password, card or code field, so scripts are off here. Use read, click, type and screenshot; for the field itself, call handoff.');
+      if (await showsKeys(t.wc)) throw new Refused('This page shows an API key, so scripts are off here. Use read, click, type and screenshot; the key itself stays hidden.');
     }
     for (const t of family) await this.scripted(t);
   }
@@ -704,9 +999,42 @@ export class Agents extends EventEmitter {
     }
   }
 
+  /** The names of the user's keys for this page. @param {import('./tabs.js').Tab} t */
+  keysHere(t) {
+    const names = this.accounts.vault.keysFor(t.wc.getURL());
+    return names.length ? `The user's keys for this site: ${names.join(', ')}. For one of those, call type with key instead of text. ` : '';
+  }
+
+  /**
+   * Type one of the user's API keys, by name. It only goes into the sites they saved it for, and no answer ever shows it.
+   * @param {import('./tabs.js').Tab} t @param {string} agent @param {string} ref @param {string} name @param {{ target?: string }} ctx
+   */
+  async typeKey(t, agent, ref, name, ctx) {
+    const url = t.wc.getURL();
+    if (this.restricted.getStore()) throw new Refused('Keys are not for models on this computer.');
+    if (!/^https:/.test(url) && !isLocalDev(url)) throw new Refused('Keys go into https pages only: anyone on the way could read them.');
+    if (!this.accounts.vault.keysFor(url).some((k) => k.toLowerCase() === name.toLowerCase())) throw new Refused(`No key "${name}" for ${siteOf(url)}. ${this.keysHere(t)}The user saves keys in Settings, Passwords.`);
+    if (t.scripted || await wasScripted(t.wc)) throw new Refused('A script of yours ran on this page and could see the key. Reload the page, then try again without scripts.');
+    const target = await pageCall(t.wc, 'target', ref);
+    if (!target) throw new Refused(`No control ${ref} on this page. Call read again.`);
+    ctx.target = target.label;
+    const action = `type your key "${name}" into "${target.label}"`;
+    await this.approve(t, agent, action);
+    // A plain field may be a comment or a message that others read.
+    if (!target.protected && !(await this.ask(t, agent, action, { once: true }))) throw new Refused('The user said no.');
+    const { origin } = new URL(url);
+    const field = await pageCall(t.wc, 'focus', ref, true).catch(() => null);
+    if (!field || !t.wc.getURL().startsWith(`${origin}/`)) throw new Refused('The page changed while waiting. Call read again.');
+    const value = this.accounts.vault.useKey(name, url);
+    this.filled.add(value);
+    await cdp.insertText(t.wc, value);
+    await ready(t.wc);
+    return text(`The key "${name}" is in "${field.label}"; you never see it.`);
+  }
+
   /** Who fills a protected field in. */
   whoFills() {
-    return this.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a card or a code, call handoff.' : 'Ask the user to fill it in.';
+    return !this.restricted.getStore() && this.store.settings.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a sign-in code, use do=code. For a card, call handoff.' : 'Ask the user to fill it in.';
   }
 
   /** Take what is in a page's secret fields out of a tool's answer. @param {number | undefined} tabId @param {any} result */
@@ -715,6 +1043,8 @@ export class Agents extends EventEmitter {
     const texts = Array.isArray(result?.content) ? result.content.filter((/** @type {any} */ c) => c.type === 'text') : [];
     // A site can show a new password again on a later page ("Your password is ...").
     if (this.filled.size) for (const part of texts) part.text = withoutSecrets(part.text, [...this.filled]);
+    // A developer working on their own page sees everything; anywhere else a key shown as text stays with the user.
+    if (!tab || tab.wc.isDestroyed() || !isLocalDev(tab.wc.getURL())) for (const part of texts) part.text = withoutKeys(part.text);
     // While a dialog is open the page can't answer, and no tool can read it either.
     if (!tab || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || !tab.wc.getURL() || isLocalDev(tab.wc.getURL()) || cdp.openDialog(tab.wc)) return;
     if (!texts.length) return;
@@ -728,6 +1058,8 @@ export class Agents extends EventEmitter {
    */
   announcePopups(tabId, result) {
     if (tabId === undefined || !Array.isArray(result?.content)) return;
+    for (const note of this.fileNotes.get(tabId) ?? []) result.content.push({ type: 'text', text: note });
+    this.fileNotes.delete(tabId);
     for (const popup of this.tabs.all.values()) {
       if (popup.opener !== tabId || popup.announced) continue;
       popup.announced = true;
@@ -737,31 +1069,80 @@ export class Agents extends EventEmitter {
 
   /**
    * Hand a tab to the user for something only a person should do. Resolves when they click Done (or `cleared`
-   * reports the job done by itself), with their note for the agent; `done` is false if they cancel, agents are
-   * stopped, or time runs out. They can ask for more time, up to HANDOFF_MAX_MS.
+   * reports the job done by itself), with their note for the agent; `done` is false if they cancel or agents are stopped.
+   * They can ask for more time, up to HANDOFF_MAX_MS. When time runs out the agent goes on without the answer (`later`),
+   * and the request stays open: see tellLater.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {() => Promise<boolean>} [cleared]
-   * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
+   * @returns {Promise<{ done: boolean, note: string, later?: boolean }> & { id: string }}
    */
   handoff(tab, agent, action, cleared) {
+    return this.askUser(tab, agent, action, 'handoff', cleared);
+  }
+
+  /**
+   * Out of time: the agent stops waiting, the user doesn't have to hurry. The tab stays theirs until they answer, and the
+   * agent hears about it with its next call, also after it connected again.
+   * @param {string} id @param {(answer: { done: boolean, note: string, later?: boolean }) => void} release
+   */
+  park(id, release) {
+    const request = this.pending.get(id);
+    if (!request) return;
+    const connId = this.conn.getStore() ?? this.tabs.get(request.tabId)?.agentId ?? '';
+    Object.assign(request, { parked: true, until: 0, resolve: (/** @type {boolean} */ done, note = '') => {
+      request.stop?.();
+      this.answered.push({ agent: request.agent, connId, tabId: request.tabId, action: request.action, done, note });
+      if (this.answered.length > ANSWERED_MAX) this.answered.shift();
+    } });
+    release({ done: false, note: '', later: true });
+    this.changed();
+  }
+
+  /**
+   * Answers that came after their agent stopped waiting: said with the next result of the agent that asked, or of a new
+   * connection of the same app once that one is gone, which then gets the tab. @param {string} agent @param {string} connId @param {any} result
+   */
+  tellLater(agent, connId, result) {
+    if (!this.answered.length || !Array.isArray(result?.content)) return;
+    const alive = new Set([...this.sessions.values()].map(({ mcp }) => this.connections.get(mcp)));
+    const mine = this.answered.filter((a) => a.connId === connId || (a.agent === agent && !alive.has(a.connId)));
+    if (!mine.length) return;
+    this.answered = this.answered.filter((a) => !mine.includes(a));
+    for (const { tabId, action, done, note } of mine) {
+      const tab = this.tabs.get(tabId);
+      if (tab?.owner === 'agent') Object.assign(tab, { agentId: connId, agentDone: 0, lastUsed: Date.now() });
+      result.content.push({ type: 'text', text: `\nThe user ${done ? 'has done' : 'can’t do'} what you asked earlier: ${action}.${note ? ` Their note: ${note}` : ''}${tab?.owner === 'agent' ? ` It is in tab ${tabId}, which is yours again.` : ''}` });
+    }
+  }
+
+  /**
+   * Wait for the user to do something: in the tab (a handoff, which leaves the tab to them), or type a code, which comes back as the note.
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {'handoff' | 'code'} kind @param {() => Promise<boolean>} [cleared] @param {string} [asks]  What to type, when it isn't a code.
+   * @returns {Promise<{ done: boolean, note: string, later?: boolean }> & { id: string }}
+   */
+  askUser(tab, agent, action, kind, cleared, asks) {
     const id = crypto.randomUUID();
     const started = Date.now();
     const answered = new Promise((resolve) => {
       /** @type {NodeJS.Timeout | undefined} */
       let poll;
-      let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
+      const late = () => (kind === 'handoff' ? this.park(id, resolve) : this.answer(id, false));
+      let timer = setTimeout(late, HANDOFF_TIMEOUT_MS);
       const request = {
-        id, tabId: tab.id, agent, action, kind: /** @type {const} */ ('handoff'), site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
+        id, tabId: tab.id, agent, action, kind, site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared), asks,
         extend: () => {
           request.until = Math.min(request.until + HANDOFF_EXTEND_MS, started + HANDOFF_MAX_MS);
           clearTimeout(timer);
-          timer = setTimeout(() => this.answer(id, false), request.until - Date.now());
+          timer = setTimeout(late, request.until - Date.now());
         },
-        resolve: (/** @type {boolean} */ ok, note = '') => { clearTimeout(timer); clearInterval(poll); resolve({ done: ok, note }); },
+        stop: () => { clearTimeout(timer); clearInterval(poll); },
+        resolve: (/** @type {boolean} */ ok, note = '') => { request.stop(); resolve({ done: ok, note }); },
       };
       this.pending.set(id, request);
       if (cleared) poll = setInterval(() => void cleared().then((done) => done && this.answer(id, true), () => {}), 1000);
-      if (this.control) this.control.attention(tab.id, sentence(action), id, `${agent} needs you`);
+      if (this.control) this.control.attention(tab.id, sentence(action), id, `${agent} needs you`, kind === 'code' ? 'code' : undefined, asks);
       else this.tabs.activate(tab.id);
+      // The person gets the pictures the agent did without.
+      if (kind === 'handoff' && !this.store.settings.agentPictures) void runInPage(tab.wc, GUARD_WORLD, 'for (const i of document.images) if (!i.naturalWidth) i.src = i.src').catch(() => {});
       this.changed();
     });
     // The tab stays awake while you are at it, however long that takes.
@@ -770,17 +1151,18 @@ export class Agents extends EventEmitter {
     return Object.assign(answered, { id });
   }
 
-  /** What an agent is told when a handoff ends. @param {import('./tabs.js').Tab} t @param {{ done: boolean, note: string }} answer */
-  async handoffResult(t, { done, note }) {
+  /** What an agent is told when a handoff ends. @param {import('./tabs.js').Tab} t @param {{ done: boolean, note: string, later?: boolean }} answer */
+  async handoffResult(t, { done, note, later }) {
+    if (later) return LATER;
     await settled(t.wc);
     const said = note ? `\nThe user's note: ${note}` : '';
-    return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`;
+    return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled).${said}`;
   }
 
-  /** "More time" on a handoff. @param {string} id */
+  /** "More time" on a handoff or a code. @param {string} id */
   extend(id) {
     const request = this.pending.get(id);
-    if (request?.kind !== 'handoff' || !request.extend) return;
+    if (!request?.extend) return;
     request.extend();
     this.changed();
   }
@@ -793,6 +1175,12 @@ export class Agents extends EventEmitter {
     await t.wc.loadURL('about:blank').catch(() => {});
     if (closed) throw new Refused(`The user's Google sign-in was lent to sign in to other sites, not to open ${siteOf(url)}.`);
     throw new Refused(`The page went to ${siteOf(url)}, where the user blocked agents.`);
+  }
+
+  /** Before another page of a site that keeps showing human checks: wait, so agents don't hurry it. @param {string} url */
+  async slowDown(url) {
+    const ms = this.pace.wait(siteOf(url), Date.now());
+    if (ms) await sleep(ms);
   }
 
   /** The page as the human-check detector sees it. @param {import('./tabs.js').Tab} t */
@@ -813,15 +1201,23 @@ export class Agents extends EventEmitter {
     if (open) return `\nThe page opened ${dialogText(open)} Answer it with the dialog tool.`;
     let check = await this.pageCheck(t);
     if (check && !check.blocking) return `\nThis page has a ${check.provider} human check. Don't touch it: fill in everything else, then call handoff and leave the tab alone until the user is done.`;
-    const until = Date.now() + CHECK_SETTLE_MS;
-    while (check?.blocking && Date.now() < until) {
-      await sleep(500);
-      check = await this.pageCheck(t);
+    // Many pass by themselves: nothing touches the page as long as it is still working.
+    const look = () => (t.wc.isDestroyed() ? '' : JSON.stringify([t.wc.getTitle(), t.wc.getURL(), t.wc.isLoading(), t.wc.mainFrame.framesInSubtree.length]));
+    const seen = { started: Date.now(), moved: Date.now() };
+    for (let last = look(); check?.blocking && checkWorking(seen, Date.now()); check = await this.pageCheck(t)) {
+      await sleep(CHECK_LOOK_MS);
+      const now = look();
+      if (now !== last) seen.moved = Date.now();
+      last = now;
     }
     if (!check?.blocking) return '';
     const provider = check.provider;
+    const site = siteOf(t.wc.getURL());
+    if (this.pace.giveUp(site, Date.now())) return `\n${site} keeps showing a ${provider} human check, also after the user passed it. Don't try this site again now: use another source, or tell the user.`;
+    this.pace.add(site, Date.now());
     await this.cleanForUser(t);
-    const { done } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
+    const { done, later } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
+    if (later) return `\nA ${provider} human check came up. ${LATER}`;
     await settled(t.wc);
     return done ? `\nA ${provider} human check came up; the user completed it.` : `\nA ${provider} human check is still waiting for the user. Call read later.`;
   }
@@ -891,6 +1287,77 @@ export class Agents extends EventEmitter {
     this.changed();
   }
 
+  // ---------- flows ----------
+
+  /** What a flow works with: every tool as a function, under the flow's name, with the same checks and questions as for an agent. @param {string} name @param {{ restricted: boolean }} opts */
+  hands(name, { restricted }) {
+    const mcp = this.buildServer({ name, restricted });
+    const conn = /** @type {string} */ (this.connections.get(mcp));
+    return {
+      conn,
+      /** @param {string} tool @param {Record<string, unknown>} args */
+      call: async (tool, args) => {
+        const r = await /** @type {(args: any) => Promise<any>} */ (this.handlers.get(mcp)?.get(tool))(args);
+        return { error: Boolean(r.isError), text: r.content.map((/** @type {{ text?: string }} */ c) => c.text ?? '').join('\n') };
+      },
+      /** The ref of a control, or '' while it isn't there. @param {number} tab @param {import('../shared/flows.js').Spot} spot @returns {Promise<string>} */
+      // A page that is just going away never answers: ask the next one.
+      find: (tab, spot) => Promise.race([this.conn.run(conn, async () => pageCall((await this.usableTab(tab)).wc, 'seek', spot)), sleep(SPOT_MS).then(() => '')]),
+      done: () => this.finished(mcp),
+    };
+  }
+
+  /** An agent tab changes hands, between a flow and the agent that runs or fixes it. @param {number} id @param {string} conn */
+  give(id, conn) {
+    const tab = this.tabs.get(id);
+    if (tab?.owner !== 'agent') return;
+    tab.agentId = conn;
+    tab.agentDone = 0;
+    tab.lastUsed = Date.now();
+  }
+
+  /** How to find the controls of a call again, for a flow. Asked before the click, which may take the page away. @param {string} tool @param {Record<string, unknown>} args @returns {Promise<Record<string, import('../shared/flows.js').Spot>>} */
+  async spots(tool, args) {
+    const tab = typeof args.tab === 'number' ? this.tabs.get(args.tab) : undefined;
+    if (!isStep(tool) || !tab || !this.reachable(tab) || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || this.withUser(tab.id) || cdp.openDialog(tab.wc)) return {};
+    /** @type {Record<string, import('../shared/flows.js').Spot>} */
+    const spots = {};
+    for (const key of refArgs(args)) {
+      const spot = await Promise.race([pageCall(tab.wc, 'spotOf', args[key]).catch(() => null), sleep(SPOT_MS)]);
+      if (spot) spots[key] = { ...spot, name: withoutKeys(spot.name), ...(spot.row ? { row: withoutKeys(spot.row) } : {}) };
+    }
+    return spots;
+  }
+
+  /** Tells whoever keeps flows what an agent just did. What is typed goes on without keys and filled-in secrets. @param {{ conn: string, agent: string, tool: string, tab?: number, args: Record<string, unknown>, spots: Record<string, import('../shared/flows.js').Spot> }} what */
+  did(what) {
+    const tab = what.tab === undefined ? undefined : this.tabs.get(what.tab);
+    if (!tab || tab.wc.isDestroyed() || refArgs(what.args).some((k) => !what.spots[k])) return;
+    const clean = (/** @type {unknown} */ v) => (typeof v === 'string' ? withoutKeys(withoutSecrets(v, [...this.filled])) : v);
+    this.emit('did', { ...what, args: Object.fromEntries(Object.entries(what.args).map(([k, v]) => [k, clean(v)])), url: withoutKeys(tab.wc.getURL()), mine: tab.owner === 'user' });
+  }
+
+  /** A small picture of a tab as a data URL, or '' for pages nobody should keep one of. @param {number} tabId */
+  picture(tabId) {
+    // A page that is just going away never answers, and one another tab covers may not draw.
+    return Promise.race([this.keepsake(tabId), sleep(PICTURE_MS).then(() => '')]);
+  }
+
+  /** @param {number} tabId */
+  async keepsake(tabId) {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.private || tab.internal || tab.sleeping || tab.wc.isDestroyed() || this.withUser(tabId) || cdp.openDialog(tab.wc) || (!isLocalDev(tab.wc.getURL()) && await hasSecrets(tab.wc))) return '';
+    if (tab.owner === 'agent') this.tabs.raise(tab);
+    return this.shoot(tab);
+  }
+
+  /** Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size. @param {import('./tabs.js').Tab} tab */
+  async shoot(tab) {
+    const restoreWindow = this.tabs.beginCapture(tab);
+    const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
+    return image?.data ? `data:image/jpeg;base64,${image.data}` : '';
+  }
+
   /**
    * Keep a small screenshot of the tab after an action, for the timeline.
    * @param {LogEntry} entry @param {number} tabId
@@ -898,11 +1365,9 @@ export class Agents extends EventEmitter {
   async snap(entry, tabId) {
     const tab = this.tabs.get(tabId);
     if (!tab || tab.private || tab.internal || tab.wc.isDestroyed() || this.withUser(tabId)) return;
-    // Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size.
-    const restoreWindow = this.tabs.beginCapture();
-    const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
-    if (!image?.data) return;
-    this.shots.set(entry.id, `data:image/jpeg;base64,${image.data}`);
+    const image = await this.shoot(tab);
+    if (!image) return;
+    this.shots.set(entry.id, image);
     entry.shot = true;
     for (const id of this.shots.keys()) {
       if (this.shots.size <= SHOT_LIMIT) break;
@@ -915,7 +1380,7 @@ export class Agents extends EventEmitter {
 
   // ---------- tools ----------
 
-  /** @param {{ restricted?: boolean }} [opts] */
+  /** @param {{ restricted?: boolean, name?: string }} [opts]  name: what the user sees it as, when no app is behind it (a flow). */
   buildServer(opts = {}) {
     const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: `${INSTRUCTIONS}${this.store.settings.handsOff && !opts.restricted ? HANDS_OFF_NOTE : ''}`, capabilities: { logging: {} } });
     // The handlers of the single-step tools, so `act` runs each step through exactly the same checks as calling it alone.
@@ -924,6 +1389,7 @@ export class Agents extends EventEmitter {
     /** @type {Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>} */
     const registered = new Map();
     this.tools.set(mcp, registered);
+    this.handlers.set(mcp, handlers);
     const register = mcp.registerTool.bind(mcp);
     /** @type {any} */ (mcp).registerTool = (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ handler) => {
       handlers.set(name, handler);
@@ -931,7 +1397,7 @@ export class Agents extends EventEmitter {
       registered.set(name, tool);
       return tool;
     };
-    const who = () => agentName(mcp.server.getClientVersion()?.name);
+    const who = () => opts.name ?? agentName(mcp.server.getClientVersion()?.name);
     // One MCP connection: its tabs, names and background handoffs stay its own.
     const connId = crypto.randomUUID();
     this.connections.set(mcp, connId);
@@ -979,7 +1445,7 @@ export class Agents extends EventEmitter {
         const url = t && !t.wc.isDestroyed() && !t.private && !t.internal ? this.urlOf(t) : '';
         const site = siteOf(url);
         return {
-          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: withoutSecrets(url, [...this.filled]).slice(0, 2000), title: withoutSecrets(t.wc.getTitle(), [...this.filled]).slice(0, 200) } : {}),
+          ...(ctx.tab === undefined ? {} : { tab: ctx.tab }), ...(site && t ? { site, url: withoutKeys(withoutSecrets(url, [...this.filled])).slice(0, 2000), title: withoutKeys(withoutSecrets(t.wc.getTitle(), [...this.filled])).slice(0, 200) } : {}),
           ...(ctx.target ? { target: ctx.target.slice(0, 120) } : {}), ...(ctx.note ? { note: ctx.note.slice(0, 300) } : {}),
         };
       };
@@ -992,11 +1458,16 @@ export class Agents extends EventEmitter {
         this.used.set(mcp, set);
       };
       try {
+        const spots = opts.name ? {} : await this.conn.run(connId, () => this.spots(tool, args));
         const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => Promise.race([run(args, agent, ctx), frozen])));
         used();
+        if (!opts.name && !result.isError) this.did({ conn: connId, agent, tool, tab: ctx.tab, args, spots });
         await this.hideSecrets(ctx.tab, result);
-        this.announcePopups(tabId, result);
-        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
+        this.announcePopups(ctx.tab, result);
+        this.tellLater(agent, connId, result);
+        // A flow only does what the user saved.
+        if (!opts.name) this.beenTo(connId, ctx.tab);
+        const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, tokens: answerTokens(result), ...where(), ...this.control?.load?.() });
         if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
         return result;
       } catch (error) {
@@ -1005,7 +1476,7 @@ export class Agents extends EventEmitter {
         ctx.note = (error instanceof Error ? error.message : String(error)).split('\n')[0];
         this.record({ agent, tool, detail, result: refused ? 'denied' : 'error', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
         if (!refused) console.error(`Agent tool ${tool} failed:`, error);
-        return fail(error instanceof Error ? error.message : String(error));
+        return fail(withoutKeys(error instanceof Error ? error.message : String(error)));
       } finally {
         for (const t of held) t.busy--;
         for (const stop of stops) stop();
@@ -1027,14 +1498,14 @@ export class Agents extends EventEmitter {
     const ref = z.string().regex(/^e\d+$/).describe('Control ref from read, like e12');
 
     mcp.registerTool('search', {
-      description: 'Search the web with KeiroLabs. deep=true reads the top pages in full and ranks them by how well they answer (15-50 s).',
-      inputSchema: { query: z.string().min(1).max(500), deep: z.boolean().optional() },
+      description: 'Search the web with KeiroLabs.',
+      inputSchema: { query: z.string().min(1).max(500) },
       annotations: { readOnlyHint: true, openWorldHint: true },
-    }, guarded('search', (a) => a.query, async ({ query, deep }) => {
+    }, guarded('search', (a) => a.query, async ({ query }) => {
       const key = this.store.secret('keiroKey');
-      // No key: Keiro Free (keyless Lite, a few a day). Deep always needs a key.
+      // No key: Keiro Free (keyless Lite, a few a day).
       const zdr = this.store.settings.keiroZdr;
-      const results = deep ? await keiro.deep(key, query, zdr) : key ? await (this.store.settings.keiroSearch === 'lite' ? keiro.lite : keiro.search)(key, query, zdr) : await keiro.lite('', query);
+      const results = key ? await (this.store.settings.keiroSearch === 'lite' ? keiro.lite : keiro.search)(key, query, zdr) : await keiro.lite('', query);
       return text(results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet.slice(0, 500)}`).join('\n') || 'No results.');
     }));
 
@@ -1042,8 +1513,9 @@ export class Agents extends EventEmitter {
       description: 'Get a page as clean markdown through KeiroLabs, without opening a tab.',
       inputSchema: { url: z.string().url() },
       annotations: { readOnlyHint: true, openWorldHint: true },
-    }, guarded('extract', (a) => a.url, async ({ url }) => {
+    }, guarded('extract', (a) => a.url, async ({ url }, agent) => {
       this.checkSite(url);
+      await this.takeAlong(url, agent, connId);
       if (isPrivateHost(new URL(url).hostname)) throw new Refused('That page is on this computer or its own network. Open it in a tab instead.');
       const page = await keiro.extract(this.store.secret('keiroKey'), url, this.store.settings.keiroZdr);
       return text(formatRead({ title: page.title, url: page.url, markdown: page.content ?? '', elements: [], warnings: [], hiddenCount: 0 }));
@@ -1054,7 +1526,7 @@ export class Agents extends EventEmitter {
       inputSchema: { url: z.string().url(), max_chars: z.number().int().min(1000).max(200_000).optional() },
       annotations: { readOnlyHint: true, openWorldHint: true },
     }, guarded('crawl', (a) => a.url, async ({ url, max_chars }, agent) => {
-      this.allowedUrl(url);
+      await this.takeAlong(this.allowedUrl(url), agent, connId);
       let privateTarget = false;
       const fetched = await crawl(url).catch((error) => { privateTarget = error instanceof PrivateAddressError; return null; });
       if (fetched) {
@@ -1112,6 +1584,8 @@ ${formatRead(page, max_chars)}`);
       },
     }, guarded('open', (a) => a.url, async ({ url, max_chars, name, signed_in }, agent, ctx) => {
       const target = this.allowedUrl(url);
+      await this.takeAlong(target, agent, connId);
+      await this.slowDown(target);
       this.tabs.capAgentTabs(AGENT_TAB_CAP);
       const opened = this.tabs.create(signed_in ? 'about:blank' : target, { owner: 'agent', agent, agentId: connId, activate: false });
       ctx.hold(opened);
@@ -1173,7 +1647,7 @@ ${formatRead(page, max_chars)}`);
       // The page can move while the user decides: find the control again, and refuse to click through an overlay.
       const fresh = await pageCall(t.wc, 'target', r).catch(() => null);
       if (!fresh) throw new Refused(`Control ${r} went off the page while waiting. Call read again.`);
-      if (this.paying(t.wc.getURL(), fresh.says) && fresh.says.join() !== target.says.join()) throw new Refused(`"${fresh.label}" changed while waiting. Call read again.`);
+      if ((this.paying(t.wc.getURL(), fresh.says) || this.final(t.wc.getURL(), fresh.says)) && fresh.says.join() !== target.says.join()) throw new Refused(`"${fresh.label}" changed while waiting. Call read again.`);
       if (fresh.covered) throw new Refused(`Something is covering "${fresh.label}" (an overlay or popup), so the click could land on the wrong element. Close it or call read again.`);
       await cdp.click(t.wc, fresh.x, fresh.y);
       await ready(t.wc);
@@ -1182,15 +1656,17 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('type', {
-      description: 'Replace the text in a field. submit=true presses Enter after.',
-      inputSchema: { tab, ref, text: z.string().max(20_000), submit: z.boolean().optional() },
-    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, submit }, agent, ctx) => {
+      description: 'Replace the text in a field. submit=true presses Enter after. key: instead of text, the name of an API key the user saved for this site; it goes in without you seeing it.',
+      inputSchema: { tab, ref, text: z.string().max(20_000).optional(), key: z.string().min(1).max(60).optional(), submit: z.boolean().optional() },
+    }, guarded('type', (a) => a.ref, async ({ tab: id, ref: r, text: value, key, submit }, agent, ctx) => {
       const t = await this.usableTab(id);
+      if (key) return this.typeKey(t, agent, r, key, ctx);
+      if (value === undefined) throw new Refused('Give the text to type.');
       const focus = await pageCall(t.wc, 'focus', r);
       if (!focus) throw new Refused(`No control ${r} on this page. Call read again.`);
       ctx.target = focus.label;
       this.notACheck(focus.label);
-      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). ${this.whoFills()}`);
+      if (focus.protected) throw new Refused(`"${focus.label}" is a protected field (password, card or code). ${this.keysHere(t)}${this.whoFills()}`);
       await this.approve(t, agent, `type into "${focus.label}"`, { says: submit ? await pageCall(t.wc, 'pressSays') : [] });
       // Re-focus after approval: the page may have scrolled or moved focus while the user decided.
       const again = await pageCall(t.wc, 'focus', r).catch(() => null);
@@ -1233,12 +1709,12 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('account', {
-      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button.',
-      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google']), username: z.string().max(200).optional().describe('login: which saved login, when there are several') },
-    }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username }, agent, ctx) => {
+      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button. code: fill in the one-time code the site just sent the user. confirm: the site mailed a link to confirm the address.',
+      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google', 'code', 'confirm']), username: z.string().max(200).optional().describe('login: which saved login, when there are several'), from: z.enum(['email', 'phone', 'app']).optional().describe('code: where the site sent it (default email); app is an authenticator app') },
+    }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username, from }, agent, ctx) => {
       const t = await this.usableTab(id);
-      if (!this.handsOff) throw new Refused('The user has hands-off turned off. Call handoff for sign-ins.');
-      const said = await this.account(t, agent, what, username);
+      if (!this.handsOff(agent)) throw new Refused('The user has hands-off turned off for you. Call handoff for sign-ins.');
+      const said = what === 'code' ? await this.signInCode(t, agent, from ?? 'email') : what === 'confirm' ? await this.confirmAddress(t, agent) : await this.account(t, agent, what, username);
       ctx.target = siteOf(t.wc.getURL());
       return text(said);
     }));
@@ -1316,7 +1792,7 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('upload', {
-      description: 'Choose files for a file input, by absolute path on this computer. The user is always asked first, with the file names.',
+      description: 'Choose files for a file input, by absolute path on this computer. The user is always asked first, with the file names. Files with keys or passwords are refused.',
       inputSchema: { tab, ref, files: z.array(z.string().min(1).max(1000)).min(1).max(10) },
     }, guarded('upload', (a) => `${a.ref} ${a.files.map((f) => path.basename(f)).join(', ')}`, async ({ tab: id, ref: r, files }, agent) => {
       const t = await this.usableTab(id);
@@ -1326,6 +1802,8 @@ ${formatRead(page, max_chars)}`);
       if (!input.ok) throw new Refused(`"${input.label}" is not a file input.`);
       if (paths.length > 1 && !input.multiple) throw new Refused(`"${input.label}" takes one file.`);
       await this.approve(t, agent, `upload ${paths.join(', ')} to ${siteOf(t.wc.getURL()) || 'this page'}`, { always: true });
+      // The user may have taken a while: still the files they said yes to.
+      if (files.some((f, i) => this.uploadable(f) !== paths[i])) throw new Refused('A file changed while the user decided. Call upload again.');
       await cdp.setFiles(t.wc, r, paths);
       await ready(t.wc);
       return text(`Chose ${paths.length === 1 ? path.basename(paths[0]) : `${paths.length} files`} for "${input.label}".`);
@@ -1395,7 +1873,7 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('handoff', {
-      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note.',
+      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note. If they are away, it stays open and you are told once it is done.',
       inputSchema: {
         tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"'),
         background: z.boolean().optional().describe('Return at once with an id, so you can keep working; collect the answer with wait handoff=id'),
@@ -1424,7 +1902,9 @@ ${formatRead(page, max_chars)}`);
     }, guarded('navigate', (a) => a.to, async ({ tab: id, to, hard }, agent) => {
       const t = await this.usableTab(id);
       const target = ['back', 'forward', 'reload'].includes(to) ? '' : this.allowedUrl(to);
+      if (target) await this.takeAlong(target, agent, connId);
       await this.approve(t, agent, `go to ${to}`);
+      await this.slowDown(target || t.wc.getURL());
       const history = t.wc.navigationHistory;
       if (target && hard) {
         await cdp.send(t.wc, 'Network.enable').catch(() => {});
@@ -1472,7 +1952,7 @@ ${formatRead(page, max_chars)}`);
         return fail(device && t.devtools ? 'This tab is using a DevTools screen mode; close it or the screenshot will keep that screen.' : 'Give a viewport width and height between 200 and 4096.');
       }
       // A hidden window draws no frames: show it transparent for this capture, then hide it again.
-      const restoreWindow = this.tabs.beginCapture();
+      const restoreWindow = this.tabs.beginCapture(t);
       let shot;
       try {
         shot = await cdp.screenshotAt(t.wc, { viewport: wanted, full: Boolean(full), scale: scale ?? 1 });
@@ -1530,11 +2010,12 @@ ${formatRead(page, max_chars)}`);
       await this.approve(t, agent, 'run a script');
       const url = t.wc.getURL();
       if (!isLocalDev(url)) await this.allowScript(t);
+      this.watchScript(t, agent, connId);
       const origin = new URL(url).origin;
       const body = asExpression(code) ? `return (${code}\n)` : code;
       // The page may have moved on since it was checked.
       const wrapped = `(async () => { if (location.origin !== ${JSON.stringify(origin)}) throw new Error('The page changed. Try again.'); const __r = await (async () => { ${body}\n })(); try { return JSON.stringify(__r) } catch { return String(__r) } })()`;
-      const result = await Promise.race([runInPage(t.wc, 0, wrapped, true), new Promise((_, reject) => setTimeout(() => reject(new Error('Script took over 10 s')), 10_000))]);
+      const result = await Promise.race([runInPage(t.wc, 0, wrapped, true), new Promise((_, reject) => setTimeout(() => reject(new Error(this.scripts.waits(t.id) ? 'The script waits for the user to allow a site they have never visited. Ask them, then run it again.' : 'Script took over 10 s')), 10_000))]);
       return text(String(result ?? 'undefined').slice(0, 50_000));
     }));
 
@@ -1567,6 +2048,7 @@ ${formatRead(page, max_chars)}`);
       const userTab = t.owner !== 'agent';
       await this.approve(t, agent, action === 'open' ? 'show DevTools' : action === 'screen' ? 'change the screen mode' : `use DevTools (${action}${method ? ` ${method}` : ''})`);
       const wc = t.wc;
+      if (action === 'cdp') this.watchScript(t, agent, connId);
       const send = (/** @type {string} */ m, /** @type {Record<string, unknown>} */ p = {}) => cdp.send(wc, m, p);
       const cap = (/** @type {unknown} */ v) => {
         const out = typeof v === 'string' ? v : JSON.stringify(v, null, 1) ?? 'undefined';
@@ -1586,7 +2068,7 @@ ${formatRead(page, max_chars)}`);
       if (action === 'cdp') {
         if (!method) throw new Refused('cdp needs a method, like DOM.getDocument.');
         const local = isLocalDev(wc.getURL());
-        const secrets = !local && await hasSecrets(wc);
+        const secrets = !local && (await hasSecrets(wc) || await showsKeys(wc));
         const why = cdpRefusal(method, params ?? {}, { userTab, local, secrets });
         if (why) throw new Refused(why);
         // Raw navigation goes through the same site and metadata rules as navigate.
@@ -1717,6 +2199,38 @@ ${formatRead(page, max_chars)}`);
       return text(`Shields ${now.off ? 'off' : 'on'} for ${now.host || 'this page'}. ${now.blocked} blocked on this page.`);
     }));
 
+    const { flows } = this;
+    if (flows && !opts.name) {
+      mcp.registerTool('flow', {
+        description: 'Flows repeat steps without an AI, so a job done once costs nothing the next time. steps: what you did so far, numbered. save: keep it under a name (keep=[1,3,4] leaves the detours out). list. run: do one again and get what it read at the end. When a step fails, its tab is yours: do that step yourself, then call fix, which puts your way in its place and goes on. playwright: one as a Playwright test.',
+        inputSchema: { do: z.enum(['steps', 'save', 'list', 'run', 'fix', 'playwright']), name: z.string().min(1).max(60).optional(), keep: z.array(z.number().int().min(1).max(MAX_STEPS)).max(MAX_STEPS).optional() },
+      }, guarded('flow', (a) => `${a.do} ${a.name ?? ''}`.trim(), async ({ do: what, name, keep }, agent) => {
+        if (what === 'steps') return text(flows.recent().find((r) => r.conn === connId)?.steps.map((s, i) => `${i + 1}. ${s}`).join('\n') || 'Nothing yet.');
+        if (what === 'list') return text(flows.list().map((f) => `${f.name}: ${f.steps.length} steps`).join('\n') || 'No flows yet.');
+        const result = (/** @type {import('./flows.js').Run} */ run) => {
+          if (run.result === 'ok') return text(`Done: ${run.of} steps in ${Math.round(run.ms / 1000)} s.${run.output ? `\n\n${run.output}` : ''}`);
+          const at = flows.broken.get(connId);
+          const step = flows.get(run.flow).steps[run.done];
+          return fail(`Stopped at step ${run.done + 1} of ${run.of} (${sayStep(step)}): ${run.note}${at ? `\nTo fix it, do that step yourself in tab ${at.tabs.get(step.tab) ?? [...at.tabs.values()].at(-1)}, then call flow do=fix.` : ''}`);
+        };
+        try {
+          if (what === 'fix') return result(await flows.fix(connId, { by: agent, restricted: Boolean(opts.restricted) }));
+          if (!name) throw new Refused('Give the name of the flow.');
+          if (what === 'save') {
+            const flow = flows.save({ conn: connId, name, keep });
+            return text(`Saved "${flow.name}": ${flow.steps.length} steps.`);
+          }
+          const flow = flows.get(name);
+          if (what === 'playwright') return text(playwright(flow.name, flow.steps));
+          // Signing in through a flow needs the same yes as signing in.
+          if (flow.steps.some((s) => s.do === 'account') && !this.handsOff(agent)) throw new Refused('This flow signs in, and the user has hands-off turned off for you.');
+          return result(await flows.run(flow.id, { by: agent, restricted: Boolean(opts.restricted), conn: connId }));
+        } catch (error) {
+          throw error instanceof Refused ? error : new Refused(error instanceof Error ? error.message : String(error));
+        }
+      }));
+    }
+
     this.browserTools(mcp, guarded, tab);
     if (!this.store.settings.handsOff || opts.restricted) registered.get('account')?.disable();
     if (this.store.settings.agentTools === 'core') this.hideAdvanced(mcp, registered);
@@ -1768,7 +2282,7 @@ ${formatRead(page, max_chars)}`);
       inputSchema: { set: z.record(z.string(), z.unknown()).optional() },
     }, guarded('settings', (/** @type {any} */ a) => (a.set ? Object.keys(a.set).join(', ') : 'get'), async (/** @type {any} */ { set }) => {
       if (!set) {
-        const { sitePermissions: _sites, ...settings } = this.store.settings; // which sites you use is yours
+        const { sitePermissions: _sites, linkRules: _rules, boosts: _boosts, ...settings } = this.store.settings; // which sites you use is yours
         return json(settings);
       }
       needFull();
@@ -1863,7 +2377,7 @@ ${formatRead(page, max_chars)}`);
       return text([
         `Computer: ${pc.memoryMB} of ${pc.totalMB} MB memory in use, ${pc.cpu}% CPU (${pc.cores} cores)`,
         `Keiroid: ${s.memory} MB, ${s.cpu}% of one core`,
-        ...(mine?.peakMB ? [`Your session since ${new Date(mine.start).toISOString()}: at most ${mine.peakMB} MB, ${mine.peakCpu}% of one core`] : []),
+        ...(mine?.peakMB ? [`Your session since ${new Date(mine.start).toISOString()}: at most ${mine.peakMB} MB, ${mine.peakCpu}% of one core${mine.tokens ? `; answers added about ${tokenText(mine.tokens)}` : ''}`] : []),
         ...s.processes.map(line),
       ].join('\n'));
     }));
@@ -1889,12 +2403,10 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('downloads', {
-      description: 'List the user\'s downloads (full control only). Agents can\'t download files themselves.',
+      description: 'Files you downloaded: click a link to one, the user allows it, and it is saved. With full control, the user\'s downloads too.',
       annotations: { readOnlyHint: true },
-    }, guarded('downloads', () => '', async () => {
-      needFull();
-      return text(control.downloads().map((d) => `${d.state.padEnd(11)} ${d.name}  ${d.url}`).join('\n') || 'No downloads.');
-    }));
+    }, guarded('downloads', () => '', async (/** @type {any} */ _args, /** @type {string} */ agent) => text(control.downloads().filter((d) => this.full || d.agent === agent)
+      .map((d) => `${d.state.padEnd(11)} ${d.name}  ${d.agent === agent && d.state === 'completed' ? d.file : d.url}`).join('\n') || 'No downloads.')));
   }
 
   /** @param {boolean} [withLog] The timeline is sent only while a panel shows it: it is the largest part of the state. */
@@ -1906,7 +2418,7 @@ ${formatRead(page, max_chars)}`);
       token: this.token,
       discoveryFile: this.discoveryFile,
       connected: this.connectedAgents(),
-      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, once, started, until, auto }) => ({ id, tabId, agent, action, kind, site, once, started, until, auto })),
+      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, once, started, until, auto, parked, asks }) => ({ id, tabId, agent, action, kind, site, once, started, until, auto, parked, asks })),
       log: withLog ? this.log.slice(-200) : [],
     };
   }

@@ -19,9 +19,12 @@ const BANK = `<title>Fake bank</title><h1>Fake bank</h1><form onsubmit="return f
 <button onclick="document.getElementById('echo').textContent = document.getElementById('pw').value">Echo</button><p id="echo"></p>`;
 const PLAIN = '<title>Plain</title><h1>Plain page</h1><p id="n">1</p><button onclick="document.body.insertAdjacentHTML(\'beforeend\', \'<input id=late type=password>\')">Sign in</button>';
 
+const KEY = `sk-ant-${'Ab3'.repeat(12)}`;
+const KEYS = `<title>Keys</title><h1>API keys</h1><code id="k"><span>sk-ant-</span><span>${'Ab3'.repeat(12)}</span></code><p>client_secret: 9f8e7d6c5b4a39281706f5e4d3c2b1a0</p><button onclick="this.dataset.done = 1">Delete</button><button onclick="this.dataset.done = 1">Refresh</button>`;
+
 const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(req.url?.startsWith('/plain') ? PLAIN : BANK);
+  res.end(req.url?.startsWith('/plain') ? PLAIN : req.url?.startsWith('/keys') ? KEYS : BANK);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const port = /** @type {import('node:net').AddressInfo} */ (site.address()).port;
@@ -127,6 +130,37 @@ try {
     const r = await call('pdf', { tab });
     assert.ok(!r.error, r.text);
     fs.rmSync(/Saved (.+\.pdf)/.exec(r.text)?.[1] ?? '', { force: true });
+  });
+
+  await check('an API key shown as text never reaches the agent', async () => {
+    const keys = await open(`http://dev.example:${port}/keys`);
+    const view = await app.connect((t) => t.url.includes('/keys'));
+    for (const r of [keys, await call('read', { tab: keys.tab, mode: 'full', all: true }), await call('devtools', { tab: keys.tab, action: 'inspect', selector: '#k' })]) {
+      assert.ok(!r.text.includes(KEY) && !r.text.includes('9f8e7d6c5b4a'), r.text);
+    }
+    assert.match(keys.text, /hidden key/);
+    await refused('run_js', { tab: keys.tab, code: "document.getElementById('k').textContent" });
+    await cdp('DOM.getDocument', { depth: -1 });
+    // The key has to be blank while the picture is taken, and back after it.
+    await view.evaluate("window.seen = []; new MutationObserver(() => window.seen.push(getComputedStyle(document.querySelector('#k span + span')).webkitTextFillColor)).observe(document.getElementById('k'), { attributes: true, subtree: true })");
+    assert.ok(!(await call('screenshot', { tab: keys.tab })).error);
+    assert.ok((await view.evaluate('window.seen')).some((/** @type {string} */ c) => /rgba\(0, 0, 0, 0\)|transparent/.test(c)), 'the key was in the picture');
+    assert.equal(await view.evaluate("getComputedStyle(document.querySelector('#k span + span')).webkitTextFillColor"), 'rgb(0, 0, 0)');
+
+    // Delete asks, an ordinary button doesn't.
+    const press = (/** @type {RegExp} */ label) => call('click', { tab: keys.tab, ref: refOf(keys.text, label) });
+    await press(/Refresh/);
+    assert.equal(await view.evaluate("document.querySelectorAll('button')[1].dataset.done"), '1');
+    const asked = press(/Delete/);
+    const bar = "document.querySelector('#agent-bar:not([hidden])')";
+    for (let i = 0; i < 60 && !(await app.ui.evaluate(`Boolean(${bar}?.textContent.includes('Delete'))`)); i++) await wait(100);
+    assert.match(await app.ui.evaluate(`${bar}?.textContent ?? ''`), /Delete/);
+    assert.equal(await view.evaluate("document.querySelector('button').dataset.done ?? ''"), '');
+    await wait(800); // Buttons ignore clicks that come right after they appear.
+    await app.ui.evaluate(`[...${bar}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Deny').click()`);
+    assert.ok((await asked).error);
+    assert.equal(await view.evaluate("document.querySelector('button').dataset.done ?? ''"), '');
+    view.close();
   });
 
   await check('a script runs on a page with nothing secret', async () => {

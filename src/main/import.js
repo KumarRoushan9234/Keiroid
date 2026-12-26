@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseArcSidebar } from '../shared/arc-sidebar.js';
+import { arcSpaces, parseArcSidebar } from '../shared/arc-sidebar.js';
 
 const MAX_HISTORY_ROWS = 50_000;
 /** Chromium counts microseconds from 1601-01-01. */
@@ -134,11 +134,15 @@ export function readSource(id, where = {}) {
   const bookmarksFile = path.join(source.dir, 'Bookmarks');
   const historyFile = path.join(source.dir, 'History');
   const bookmarks = fs.existsSync(bookmarksFile) ? parseBookmarks(fs.readFileSync(bookmarksFile, 'utf8')).map((b) => ({ ...b, folder: b.folder ? `${source.name}/${b.folder}` : source.name })) : [];
+  /** @type {ReturnType<typeof arcSpaces>} */
+  let spaces = [];
   // One sidebar for all of Arc's profiles: it comes with the first.
   if (id.startsWith('arc:') && sources(where).find((s) => s.id.startsWith('arc:'))?.id === id) {
     const sidebar = path.join(source.dir, '..', '..', ARC_SIDEBAR);
-    if (fs.existsSync(sidebar)) bookmarks.push(...parseArcSidebar(fs.readFileSync(sidebar, 'utf8')).map((b) => ({ ...b, folder: `${source.name}/${b.folder}`, addedAt: Date.now() })));
+    const tabs = fs.existsSync(sidebar) ? parseArcSidebar(fs.readFileSync(sidebar, 'utf8')) : [];
+    bookmarks.push(...tabs.map((b) => ({ ...b, folder: `${source.name}/${b.folder}`, addedAt: Date.now() })));
+    spaces = arcSpaces(tabs);
   }
   const history = fs.existsSync(historyFile) ? readHistory(historyFile) : [];
-  return { name: source.name, bookmarks, history };
+  return { name: source.name, bookmarks, history, spaces };
 }

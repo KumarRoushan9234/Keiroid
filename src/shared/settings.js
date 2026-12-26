@@ -3,6 +3,8 @@ import { cleanRules } from './permissions.js';
 import { RENAMED_ENGINES, cleanCustomEngines, engineById } from './engines.js';
 import { DEFAULT_WIDGETS, MAX_HIDDEN, cleanShortcuts, cleanWidgets } from './home.js';
 import { PANEL, clampPanel } from './panel.js';
+import { cleanBoosts } from './boosts.js';
+import { ARCHIVE_HOURS, cleanLinkRules, cleanSpaces } from './spaces.js';
 import { themeId } from './themes.js';
 import { BACKGROUND_IDS, PALETTE_IDS, RENAMED_BACKGROUNDS } from './backgrounds.js';
 import { CLAUDE_MODELS, RUNNER_IDS } from './runners.js';
@@ -82,10 +84,28 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {boolean} keepRunning  Keep running in the tray when the window closes, so agents can still use the browser.
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
+ * @property {boolean} agentDownloads  Agents may download files; each site is asked about first.
+ * @property {boolean} askNewSites  Ask before an agent, or a script it runs, goes from your own pages to a site you have never visited.
+ * @property {boolean} agentPictures  Agents' tabs load pictures, video and fonts. Off saves memory and data.
+ * @property {boolean} peekPinned  A link to another site in a pinned tab opens over it.
+ * @property {boolean} chatAnswers  Questions can also be answered in the coding app's chat.
+ * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
+ * @property {import('./spaces.js').Space[]} spaces
+ * @property {number} spaceCount  The highest number a space ever had.
+ * @property {import('./spaces.js').LinkRule[]} linkRules  Where links from other apps open.
+ * @property {import('./boosts.js').Boost[]} boosts  The user's own look for sites.
+ * @property {'tab' | 'little'} outsideLinks  Links from other apps with no rule of their own.
+ * @property {number} archiveHours  Unused tabs are put away after this long. 0 = never.
+ * @property {'' | '1password' | 'bitwarden'} passwordApp  The password app whose logins fill too, through its command line (password-app.js).
+ * @property {string[]} handsOffNot  Agents, by name, that hands-off leaves out.
+ * @property {'mine' | 'own'} googleForAgents  Whose Google account agents sign in with: the user's, lent for sign-ins only, or one the user signed in to for agents.
+ * @property {boolean} mailCodes  With hands-off: look for a sign-in code in the user's Gmail before asking them for it (codes.js).
  * @property {string[]} signInLent  Every site whose sign-in was ever copied into the agent profile: agent scripts stay off there.
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
  * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
  * @property {import('./permissions.js').Rules} sitePermissions  Camera, microphone, location and notifications, decided per site (its origin).
+ * @property {number} memoryLimit  MB: over it, tabs unused for longest sleep until Keiroid fits. 0 = no limit.
+ * @property {boolean} lightMode  Draw without the graphics card, which saves about 200 MB; video and 3D run slower (applies after restart).
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
  */
 
@@ -103,7 +123,10 @@ const OLD_ASK_WIDTHS = /** @type {Record<string, number>} */ ({ normal: 340, wid
  */
 export const AGENT_SETTINGS = new Set(['theme', 'accent', 'textSize', 'fontStyle', 'fontCustom', 'corners', 'background', 'bgEffect', 'bgPalette', 'bgCell',
   'bgSpeed', 'bgMouse', 'bgHud', 'bgColors', 'bgAngle', 'tabLayout', 'sidebarCollapsed', 'startup', 'searchEngine', 'shortcuts', 'hiddenSites', 'topSites',
-  'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize', 'widgets', 'toolbar', 'panelWidth', 'askWidth', 'askSide', 'sleepAfterMin']);
+  'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize', 'widgets', 'toolbar', 'panelWidth', 'askWidth', 'askSide', 'sleepAfterMin', 'memoryLimit']);
+
+/** Choices for memoryLimit, in MB. */
+const MEMORY_LIMITS = [0, 1024, 2048, 4096];
 
 /** @type {Settings} */
 export const DEFAULTS = Object.freeze({
@@ -174,7 +197,25 @@ export const DEFAULTS = Object.freeze({
   closeAgentTabs: true,
   systemNotifications: 'important',
   memorySaver: true,
+  memoryLimit: 0,
+  lightMode: false,
   handsOff: false,
+  mailCodes: false,
+  passwordApp: '',
+  spaces: cleanSpaces([]),
+  spaceCount: 0,
+  linkRules: [],
+  archiveHours: 0,
+  outsideLinks: 'tab',
+  boosts: [],
+  handsOffNot: [],
+  googleForAgents: 'mine',
+  askFinal: true,
+  agentDownloads: true,
+  askNewSites: true,
+  agentPictures: true,
+  peekPinned: true,
+  chatAnswers: false,
   signInSites: [],
   signInLent: [],
   siteRules: {},
@@ -182,7 +223,7 @@ export const DEFAULTS = Object.freeze({
 });
 
 /** Secrets live encrypted, apart from settings, and never go back to the UI. */
-export const SECRET_NAMES = /** @type {const} */ (['keiroKey', 'anthropicKey', 'openaiKey', 'lakeKey']);
+export const SECRET_NAMES = /** @type {const} */ (['keiroKey', 'anthropicKey', 'openaiKey', 'lakeKey', 'bitwardenSession']);
 /** @typedef {typeof SECRET_NAMES[number]} SecretName */
 
 const MAX_RULES_CHARS = 200_000;
@@ -251,9 +292,10 @@ export function cleanSettings(input, current = DEFAULTS) {
     const n = Number(input.sleepAfterMin);
     if (Number.isInteger(n) && n >= 0 && n <= 240) s.sleepAfterMin = n;
   }
+  if (MEMORY_LIMITS.includes(Number(input.memoryLimit))) s.memoryLimit = Number(input.memoryLimit);
   // Themes from before the redesign (Night, Paper…) become the mode they were closest to.
   if (typeof input.theme === 'string') s.theme = themeId(input.theme);
-  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'topSites', 'showShortcuts', 'showSearch'])) {
+  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'lightMode', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'agentDownloads', 'askNewSites', 'agentPictures', 'peekPinned', 'chatAnswers', 'topSites', 'showShortcuts', 'showSearch'])) {
     if (typeof input[key] === 'boolean') s[key] = input[key];
   }
   if (input.customEngines !== undefined) s.customEngines = cleanCustomEngines(input.customEngines);
@@ -268,6 +310,15 @@ export function cleanSettings(input, current = DEFAULTS) {
     if (colors.length >= 2) s.bgColors = colors;
   }
   if (typeof input.bgAngle === 'number' && Number.isFinite(input.bgAngle)) s.bgAngle = Math.round(Math.min(360, Math.max(0, input.bgAngle)));
+  if (Array.isArray(input.spaces)) s.spaces = cleanSpaces(input.spaces);
+  if (Number.isSafeInteger(input.spaceCount) && Number(input.spaceCount) >= 0) s.spaceCount = Number(input.spaceCount);
+  if (Array.isArray(input.linkRules) || input.spaces) s.linkRules = cleanLinkRules(input.linkRules ?? s.linkRules, s.spaces);
+  if (Array.isArray(input.boosts)) s.boosts = cleanBoosts(input.boosts);
+  if (input.outsideLinks === 'tab' || input.outsideLinks === 'little') s.outsideLinks = input.outsideLinks;
+  if (ARCHIVE_HOURS.includes(/** @type {any} */ (input.archiveHours))) s.archiveHours = /** @type {number} */ (input.archiveHours);
+  if (input.passwordApp === '' || input.passwordApp === '1password' || input.passwordApp === 'bitwarden') s.passwordApp = input.passwordApp;
+  if (Array.isArray(input.handsOffNot)) s.handsOffNot = [...new Set(input.handsOffNot.filter((a) => typeof a === 'string' && a.length > 0 && a.length <= 40))].slice(0, 100);
+  if (input.googleForAgents === 'mine' || input.googleForAgents === 'own') s.googleForAgents = input.googleForAgents;
   if (input.keiroSearch === 'search' || input.keiroSearch === 'lite') s.keiroSearch = input.keiroSearch;
   if (input.shortcuts !== undefined) s.shortcuts = cleanShortcuts(input.shortcuts);
   if (Array.isArray(input.hiddenSites)) s.hiddenSites = [...new Set(input.hiddenSites.map(cleanHost).filter(Boolean))].slice(0, MAX_HIDDEN);
