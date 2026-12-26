@@ -14,11 +14,10 @@ const DEVICE_HOST = /^(\d{1,3}(\.\d{1,3}){3}|.+\.(local|lan|internal|home\.arpa)
 /** Internal page addresses saved or typed under the product's old name. @param {string} url */
 export const renamedUrl = (url) => url.replace(/^keiro:/i, 'keiroid:');
 
-/** @param {string} query @param {boolean} deep */
-export function searchUrl(query, deep = false) {
+/** @param {string} query */
+export function searchUrl(query) {
   const url = new URL('keiroid://search');
   url.searchParams.set('q', query);
-  if (deep) url.searchParams.set('deep', '1');
   return url.toString();
 }
 
@@ -35,7 +34,7 @@ export function searchFor(query, options = {}) {
 }
 
 /**
- * Typed text to a URL. "?question" runs a Keiro Deep Search, "g rust" searches with the engine whose keyword is "g",
+ * Typed text to a URL. "?words" always searches with Keiro, "g rust" searches with the engine whose keyword is "g",
  * and anything else that isn't a URL goes to the default engine.
  * @param {string} input
  * @param {SearchOptions} [options]
@@ -44,7 +43,7 @@ export function toUrl(input, options = {}) {
   const search = (/** @type {string} */ q) => searchFor(q, options);
   const text = renamedUrl(input.trim());
   if (!text) return NEW_TAB;
-  if (text.startsWith('?')) return searchUrl(text.slice(1).trim(), true);
+  if (text.startsWith('?')) return searchUrl(text.slice(1).trim());
   // A path is checked before the keyword and space rules: folder names have spaces, and "C:" looks like a scheme.
   const file = typedPath(text);
   if (file) return fileUrlOf(file);
@@ -93,8 +92,7 @@ export function typedPath(text) {
 export function displayUrl(url) {
   if (url === NEW_TAB || url === `${NEW_TAB}/` || url === 'about:blank') return '';
   if (url.startsWith('keiroid://search')) {
-    const params = new URL(url).searchParams;
-    return (params.get('deep') ? '?' : '') + (params.get('q') ?? '');
+    return new URL(url).searchParams.get('q') ?? '';
   }
   // Reader mode URLs carry a one-time token: show the page, not the token.
   if (url.startsWith('keiroid://reader')) return 'keiroid://reader';

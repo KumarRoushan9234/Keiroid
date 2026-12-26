@@ -217,17 +217,17 @@ function asset(name, ctx) {
   return new Response(fs.readFileSync(file), { headers: { 'Content-Type': type, 'Cache-Control': 'max-age=31536000' } });
 }
 
-/** Keiro's search kinds: the `m` value on keiroid://search, its engine and its label. Deep stays `deep=1` and Search `m=fast` for old links. */
-const MODES = /** @type {const} */ ([['free', 'keiro', 'Free'], ['search', 'keiro-search', 'Search'], ['lite', 'keiro-lite', 'Lite'], ['deep', 'keiro-deep', 'Deep']]);
+/** Keiro's search kinds: the `m` value on keiroid://search, its engine and its label. Old links say `m=fast` or `deep=1` for Search. */
+const MODES = /** @type {const} */ ([['free', 'keiro', 'Free'], ['search', 'keiro-search', 'Search'], ['lite', 'keiro-lite', 'Lite']]);
 /** @typedef {typeof MODES[number][0]} SearchMode */
 
 /** @param {string} query @param {SearchMode} mode */
 function searchForm(query, mode) {
-  const keep = mode === 'search' || mode === 'lite' ? `<input type="hidden" name="m" value="${mode}">` : mode === 'deep' ? '<input type="hidden" name="deep" value="1">' : '';
+  const keep = mode === 'search' || mode === 'lite' ? `<input type="hidden" name="m" value="${mode}">` : '';
   return `<form action="keiroid://search">${keep}<input name="q" value="${escapeHtml(query)}" autofocus autocomplete="off" aria-label="Search"></form>`;
 }
 
-/** The search kinds under the box: Free without a key, Search, Lite and Deep with one. @param {string} query @param {SearchMode} mode @param {boolean} hasKey */
+/** The search kinds under the box: Free without a key, Search and Lite with one. @param {string} query @param {SearchMode} mode @param {boolean} hasKey */
 function modeTabs(query, mode, hasKey) {
   const shown = MODES.filter(([id]) => id === mode || (id === 'free' ? !hasKey : hasKey));
   if (shown.length < 2) return '';
@@ -1086,7 +1086,6 @@ function result(r, iconFor) {
  */
 export async function runSearch(mode, key, query, options = { zdr: true, kind: 'search' }, api = keiro) {
   const { zdr, kind } = options;
-  if (mode === 'deep') return api.deep(key, query, zdr);
   if (mode === 'search') return api.search(key, query, zdr);
   if (mode === 'lite') return api.lite(key, query, zdr);
   if (key) return kind === 'lite' ? api.lite(key, query, zdr) : api.search(key, query, zdr);
@@ -1145,21 +1144,17 @@ export async function handle(request, ctx) {
   }
   if (url.host !== 'search') return page('Not found', '<p class="note">This page does not exist.</p>', ctx);
 
-  let query = (url.searchParams.get('q') ?? '').trim();
+  const query = (url.searchParams.get('q') ?? '').trim();
   const m = url.searchParams.get('m');
   const key = ctx.keiroKey();
   const kind = ctx.keiroKind?.() ?? 'search';
   /** @type {SearchMode} */
-  let mode = url.searchParams.get('deep') === '1' ? 'deep' : m === 'search' || m === 'fast' ? 'search' : m === 'lite' ? 'lite' : key ? kind : 'free';
+  const mode = !key ? 'free' : m === 'search' || m === 'fast' || url.searchParams.get('deep') === '1' ? 'search' : m === 'lite' ? 'lite' : kind;
   // From the new tab picker: other engines (and Keiroid's other kinds) get a redirect.
   const chosen = url.searchParams.get('e');
   const engine = chosen ? engineById(chosen, ctx.search?.().custom) : undefined;
   if (engine && query && engine.id !== 'keiro') {
     return new Response(null, { status: 302, headers: { Location: engineUrl(engine, query) } });
-  }
-  if (query.startsWith('?')) {
-    mode = 'deep';
-    query = query.slice(1).trim();
   }
   const top = (/** @type {string} */ q) => `<div class="bar"><div class="top"><a href="keiroid://newtab"><img src="keiroid://assets/logo.svg" alt="New tab"></a>${searchForm(q, mode)}</div>${modeTabs(q, mode, Boolean(key))}</div>`;
   const serp = { css: SERP_STYLE, html: '', mainClass: 'serp' };

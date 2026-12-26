@@ -203,13 +203,16 @@ function engineFinder(s, engines, groups) {
     list);
 }
 
-/** The one ad in Settings besides About's: KeiroLabs search, cheap and private. */
+/** The coupon for the first KeiroLabs payment, copied with a click. */
+const COUPON = 'KEIRO20';
+
+/** The one ad in Settings besides About's: KeiroLabs search, cheap and private. Also in the setup, until a key is saved. */
 function keiroAd() {
   return h('div', { class: 'ad' },
     h('div', {},
       h('div', { class: 'ad-tag' }, maker()),
-      h('div', { class: 'ad-text' }, 'Private search at a low price. Zero data retention by default, from 0.5 credits a search on paid plans (half price in the beta).')),
-    button('Get a key', () => call('open-url', PLATFORM), 'primary'));
+      h('div', { class: 'ad-text' }, 'Lite search from $0.03 per 1,000, with zero data retention.')),
+    h('span', { class: 'actions' }, button(COUPON, () => call('copy', COUPON).then(() => toast('Coupon copied'), fail)), button('Get a key', () => call('open-url', PLATFORM), 'primary')));
 }
 
 function search(s) {
@@ -562,7 +565,8 @@ function setupView() {
     },
     search: () => [h('h1', {}, 'Pick a search engine'), engineCards(s, [...KEIRO_IDS, ...POPULAR_IDS]),
       isKeiro(s.searchEngine) && !state.secrets.keiroKey
-        ? h('div', { class: 'card' }, secret('keiroKey', 'KeiroLabs API key'), row('No key yet', button('Get one', () => call('open-url', KEIRO_KEYS)))) : null],
+        ? h('div', { class: 'card' }, secret('keiroKey', 'KeiroLabs API key')) : null,
+      state.secrets.keiroKey ? null : keiroAd()],
     privacy: () => [h('h1', {}, 'Privacy'),
       h('div', { class: 'levels two' },
         ...[['standard', 'shield', 'Standard', 'Ads and trackers blocked'], ['strict', 'lock', 'Strict', 'Also fingerprinting and more lists']].map(([id, icon, title, sub]) =>

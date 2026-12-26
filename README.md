@@ -340,7 +340,7 @@ Turn shields off per site, add your own rules, and see today's counts in the Shi
 
 Settings, Search: Private (Keiro), Popular, and every engine in a list you can filter. Only Keiro is called private, because it is ours and zero data retention is a setting you control (on by default). Every other engine sees your IP address and follows its own policy.
 
-- **Keiro** (KeiroLabs): without a key, a few searches a day with no key. With a key from [platform.keirolabs.cloud](https://platform.keirolabs.cloud) you choose **Search** (better quality) or **Lite** (cheaper), plus Keiro Deep. The key and billing live on the platform; Keiroid stores the key encrypted.
+- **Keiro** (KeiroLabs): without a key, a few searches a day with no key. With a key from [platform.keirolabs.cloud](https://platform.keirolabs.cloud) you choose **Search** (better quality) or **Lite** (cheaper, from $0.03 per 1,000). The key and billing live on the platform; Keiroid stores the key encrypted.
 - **The rest:** Google, Bing, DuckDuckGo, Brave Search, Startpage, Kagi, Ecosia, Qwant and more, then code and reference sources: GitHub, Stack Overflow, MDN, npm, PyPI, crates.io, NuGet, Maven, Hacker News, Wikipedia, arXiv and others. Add your own (`https://...?q=%s`).
 
 Each has a keyword: type `gh chromium` or `so rust lifetimes` to use another engine once, or a keyword and Tab. Type `@` to pick from a list. The address bar suggests pages from your bookmarks and history; nothing you type leaves the browser for suggestions.

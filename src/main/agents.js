@@ -1099,14 +1099,14 @@ export class Agents extends EventEmitter {
     const ref = z.string().regex(/^e\d+$/).describe('Control ref from read, like e12');
 
     mcp.registerTool('search', {
-      description: 'Search the web with KeiroLabs. deep=true reads the top pages in full and ranks them by how well they answer (15-50 s).',
-      inputSchema: { query: z.string().min(1).max(500), deep: z.boolean().optional() },
+      description: 'Search the web with KeiroLabs.',
+      inputSchema: { query: z.string().min(1).max(500) },
       annotations: { readOnlyHint: true, openWorldHint: true },
-    }, guarded('search', (a) => a.query, async ({ query, deep }) => {
+    }, guarded('search', (a) => a.query, async ({ query }) => {
       const key = this.store.secret('keiroKey');
-      // No key: Keiro Free (keyless Lite, a few a day). Deep always needs a key.
+      // No key: Keiro Free (keyless Lite, a few a day).
       const zdr = this.store.settings.keiroZdr;
-      const results = deep ? await keiro.deep(key, query, zdr) : key ? await (this.store.settings.keiroSearch === 'lite' ? keiro.lite : keiro.search)(key, query, zdr) : await keiro.lite('', query);
+      const results = key ? await (this.store.settings.keiroSearch === 'lite' ? keiro.lite : keiro.search)(key, query, zdr) : await keiro.lite('', query);
       return text(results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet.slice(0, 500)}`).join('\n') || 'No results.');
     }));
 
