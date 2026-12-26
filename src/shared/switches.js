@@ -4,10 +4,10 @@
 export const CACHE_BYTES = 128 * 1024 * 1024;
 
 /**
- * @param {{ memorySaver: boolean, cdpPort: number, agentsEnabled: boolean }} settings
+ * @param {{ memorySaver: boolean, lightMode?: boolean, cdpPort: number, agentsEnabled: boolean }} settings
  * @returns {[string, string][]}
  */
-export function chromiumSwitches({ memorySaver, cdpPort, agentsEnabled }) {
+export function chromiumSwitches({ memorySaver, lightMode, cdpPort, agentsEnabled }) {
   // Handing camera frames to the graphics card crashes Chromium's camera process on Windows a few seconds in, and the page is then
   // told there is no camera. Frames go through memory instead.
   const disabled = ['MediaFoundationD3D11VideoCapture'];
@@ -18,6 +18,8 @@ export function chromiumSwitches({ memorySaver, cdpPort, agentsEnabled }) {
   if (agentsEnabled) disabled.push('CalculateNativeWinOcclusion');
   /** @type {[string, string][]} */
   const switches = [['disk-cache-size', String(CACHE_BYTES)]];
+  // Pages are drawn by the processor: the graphics process and its drivers hold about 200 MB.
+  if (lightMode) switches.push(['disable-gpu', '']);
   if (memorySaver) {
     // No idle page process kept ready for the next tab, and audio inside the main process instead of its own.
     disabled.push('SpareRendererForSitePerProcess', 'AudioServiceOutOfProcess');

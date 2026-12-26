@@ -120,6 +120,8 @@ test('chromiumSwitches: memory saver and DevTools port', async () => {
   assert.equal(off['process-per-site'], undefined);
   assert.equal(off['disable-features'], 'MediaFoundationD3D11VideoCapture,CalculateNativeWinOcclusion');
   assert.equal(off['remote-debugging-port'], '9333');
+  assert.equal(off['disable-gpu'], undefined);
+  assert.equal(Object.fromEntries(chromiumSwitches({ memorySaver: true, lightMode: true, cdpPort: 0, agentsEnabled: true }))['disable-gpu'], '');
 });
 
 /** A download as Electron hands it over. @param {string} name */

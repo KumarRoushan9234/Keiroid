@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { idleEnough, idleFor, stoppable } from '../src/shared/sleep.js';
+import { idleEnough, idleFor, letGo, stoppable } from '../src/shared/sleep.js';
 
 const HOUR = 3_600_000;
 const tab = { sleeping: false, onScreen: false, waiting: false, busy: false, lastUsed: 0, url: 'https://a.example/', loading: false, audible: false, live: false, inspected: false };
@@ -27,4 +27,12 @@ test('sleep: a process is stopped only when everything it draws may sleep', () =
   assert.deepEqual(stoppable([{ id: 1, pids: [10] }, { id: 2, pids: [20, 10] }], new Set([1]), new Set()), [], 'an awake tab has a frame there');
   assert.deepEqual(stoppable([{ id: 1, pids: [10] }], new Set([1]), new Set([10])), [], 'a popup lives there');
   assert.deepEqual(stoppable([{ id: 1, pids: [] }], new Set([1]), new Set()), [], 'nothing to stop');
+});
+
+test('memory limit: the pages unused for longest go first, and no more than needed', () => {
+  const pages = [{ pid: 1, memory: 300, lastUsed: 30 }, { pid: 2, memory: 200, lastUsed: 10 }, { pid: 3, memory: 100, lastUsed: 20 }];
+  assert.deepEqual([...letGo(pages, 150)], [2]);
+  assert.deepEqual([...letGo(pages, 250)], [2, 3]);
+  assert.deepEqual([...letGo(pages, 9000)], [2, 3, 1]);
+  assert.deepEqual([...letGo(pages, 0)], []);
 });

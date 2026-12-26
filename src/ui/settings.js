@@ -67,8 +67,10 @@ const privacyBadge = (engine) => (engine.privacy === 'zdr' && (state.settings.ke
 function general(s) {
   return [
     group('Startup', row('On startup', seg('startup', [['restore', 'Last session'], ['newtab', 'New tab']])), defaultBrowserRow()),
-    group('Tabs', row('Sleep background tabs', select('sleepAfterMin', [[5, 'After 5 minutes'], [10, 'After 10 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [0, 'Never']])),
-      toggle('memorySaver', 'Memory saver')),
+    group('Tabs', row('Sleep background tabs', select('sleepAfterMin', [[5, 'After 5 minutes'], [10, 'After 10 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [0, 'Never']]))),
+    group('Memory', row('Limit', select('memoryLimit', [[0, 'None'], [1024, '1 GB'], [2048, '2 GB'], [4096, '4 GB']])),
+      toggle('memorySaver', 'Share processes between tabs'),
+      row('Light mode', switchButton(s.lightMode, () => set({ lightMode: !s.lightMode })), 'About 200 MB less. Video and 3D run slower')),
     group('Downloads', toggle('askWhereToSave', 'Ask where to save each file')),
     group('Window', toggle('keepRunning', 'Keep running in the tray when closed')),
     group('Notifications', row('System notifications', seg('systemNotifications', [['all', 'All'], ['important', 'Important'], ['off', 'Off']])), row('Test', button('Send', () => call('notice:test')))),

@@ -90,6 +90,8 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {string[]} signInSites  Sites where agents may use your sign-in: their cookies are copied into the agent profile when an agent opens a page with signed_in.
  * @property {Record<string, 'allow' | 'ask' | 'block'>} siteRules  What agents may do per site: allow (no asking), ask (every action, even in agent tabs), block.
  * @property {import('./permissions.js').Rules} sitePermissions  Camera, microphone, location and notifications, decided per site (its origin).
+ * @property {number} memoryLimit  MB: over it, tabs unused for longest sleep until Keiroid fits. 0 = no limit.
+ * @property {boolean} lightMode  Draw without the graphics card, which saves about 200 MB; video and 3D run slower (applies after restart).
  * @property {boolean} memorySaver  Same-site tabs share a process, no spare process, audio in the main process (applies after restart).
  */
 
@@ -107,7 +109,10 @@ const OLD_ASK_WIDTHS = /** @type {Record<string, number>} */ ({ normal: 340, wid
  */
 export const AGENT_SETTINGS = new Set(['theme', 'accent', 'textSize', 'fontStyle', 'fontCustom', 'corners', 'background', 'bgEffect', 'bgPalette', 'bgCell',
   'bgSpeed', 'bgMouse', 'bgHud', 'bgColors', 'bgAngle', 'tabLayout', 'sidebarCollapsed', 'startup', 'searchEngine', 'shortcuts', 'hiddenSites', 'topSites',
-  'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize', 'widgets', 'toolbar', 'panelWidth', 'askWidth', 'askSide', 'sleepAfterMin']);
+  'showShortcuts', 'showSearch', 'shortcutCount', 'shortcutSize', 'widgets', 'toolbar', 'panelWidth', 'askWidth', 'askSide', 'sleepAfterMin', 'memoryLimit']);
+
+/** Choices for memoryLimit, in MB. */
+const MEMORY_LIMITS = [0, 1024, 2048, 4096];
 
 /** @type {Settings} */
 export const DEFAULTS = Object.freeze({
@@ -178,6 +183,8 @@ export const DEFAULTS = Object.freeze({
   closeAgentTabs: true,
   systemNotifications: 'important',
   memorySaver: true,
+  memoryLimit: 0,
+  lightMode: false,
   handsOff: false,
   mailCodes: false,
   handsOffNot: [],
@@ -259,9 +266,10 @@ export function cleanSettings(input, current = DEFAULTS) {
     const n = Number(input.sleepAfterMin);
     if (Number.isInteger(n) && n >= 0 && n <= 240) s.sleepAfterMin = n;
   }
+  if (MEMORY_LIMITS.includes(Number(input.memoryLimit))) s.memoryLimit = Number(input.memoryLimit);
   // Themes from before the redesign (Night, Paper…) become the mode they were closest to.
   if (typeof input.theme === 'string') s.theme = themeId(input.theme);
-  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'topSites', 'showShortcuts', 'showSearch'])) {
+  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'lightMode', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'topSites', 'showShortcuts', 'showSearch'])) {
     if (typeof input[key] === 'boolean') s[key] = input[key];
   }
   if (input.customEngines !== undefined) s.customEngines = cleanCustomEngines(input.customEngines);

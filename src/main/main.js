@@ -860,7 +860,7 @@ async function start() {
     if (after.background !== before.background || HOME_KEYS.some((k) => after[k] !== before[k])) features.reloadKeiroPages();
     if (after.textSize !== before.textSize) for (const tab of tabs.all.values()) applyTextZoom(tab.wc);
     // Switches are read at launch. Turning agents on needs it too: covered windows keep painting only from then.
-    const needsRestart = after.memorySaver !== before.memorySaver || after.cdpPort !== before.cdpPort || (after.agentsEnabled && !before.agentsEnabled);
+    const needsRestart = after.memorySaver !== before.memorySaver || after.lightMode !== before.lightMode || after.cdpPort !== before.cdpPort || (after.agentsEnabled && !before.agentsEnabled);
     if (needsRestart) toast('Restart Keiroid to apply this');
     if (LOOK_KEYS.some((k) => after[k] !== before[k])) {
       applyTheme();
@@ -1523,6 +1523,10 @@ async function start() {
     // Short on memory: sleep idle tabs after a minute instead of waiting for the setting.
     const low = os.freemem() / os.totalmem() < LOW_MEMORY_SHARE;
     if (store.settings.sleepAfterMin || low) void tabs.sleepIdle(low ? LOW_MEMORY_IDLE_MS : store.settings.sleepAfterMin * 60_000, new Set(measure().processes.filter((p) => p.memory >= HEAVY_MB).map((p) => p.pid)));
+    if (store.settings.memoryLimit) {
+      const { memory, processes } = measure();
+      if (memory > store.settings.memoryLimit) void tabs.sleepOver(memory - store.settings.memoryLimit, new Map(processes.map((p) => [p.pid, p.memory])));
+    }
     if (store.settings.closeAgentTabs) agents.closeFinished();
     tabs.layout(false);
   }, 30_000);

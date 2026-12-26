@@ -6,7 +6,7 @@ import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../sh
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
 import { splitRects, devtoolsRects, screenRects, DEVTOOLS_MAX } from '../shared/split.js';
-import { idleEnough, idleFor, stoppable } from '../shared/sleep.js';
+import { OVER_IDLE_MS, idleEnough, idleFor, letGo, stoppable } from '../shared/sleep.js';
 import { DEFAULT_SCREEN, DOCKS, THROTTLE, cleanScreen, isPlainScreen, screenSize } from '../shared/devices.js';
 import * as cdp from './cdp.js';
 import { runInPage, watchDocument } from './in-page.js';
@@ -690,6 +690,21 @@ export class Tabs extends EventEmitter {
     await Promise.all(idle().map(async (tab) => { if (await this.holdsWork(tab)) unsaved.add(tab.id); }));
     // Asked again: a tab may have been opened or used while the pages answered.
     this.sleepTabs(idle().filter((t) => !unsaved.has(t.id)));
+  }
+
+  /** Over the memory limit: the tabs unused for longest sleep until the rest fits. @param {number} over  MB above it. @param {Map<number, number>} memory  MB by process. */
+  async sleepOver(over, memory) {
+    /** @type {Map<number, Tab[]>} */
+    const pages = new Map();
+    for (const tab of this.all.values()) if (!tab.sleeping && !tab.wc.isDestroyed()) pages.set(tab.wc.getOSProcessId(), [...(pages.get(tab.wc.getOSProcessId()) ?? []), tab]);
+    const may = (/** @type {Tab} */ t) => idleEnough(this.sleepFacts(t), OVER_IDLE_MS, Date.now());
+    const free = [];
+    for (const [pid, tabs] of pages) {
+      if (!tabs.every(may) || (await Promise.all(tabs.map((t) => this.holdsWork(t)))).some(Boolean)) continue;
+      free.push({ pid, memory: memory.get(pid) ?? 0, lastUsed: Math.max(...tabs.map((t) => t.lastUsed)) });
+    }
+    // Asked again: a tab may have been used while the pages answered.
+    this.sleepTabs([...letGo(free, over)].flatMap((pid) => pages.get(pid) ?? []).filter((t) => this.all.has(t.id) && may(t)));
   }
 
   /** @param {Tab} tab @returns {import('../shared/sleep.js').TabFacts} */
