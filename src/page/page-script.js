@@ -274,7 +274,67 @@
     return el?.isConnected ? el : null;
   }
 
+  /** A selector that leads to one element: its id, a test id, or its place among its siblings. @param {Element} el */
+  function selectorFor(el) {
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+    const parts = [];
+    for (let node = /** @type {Element | null} */ (el); node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
+      let part = node.tagName.toLowerCase();
+      const testid = node.getAttribute('data-testid');
+      if (testid) { parts.unshift(part + '[data-testid="' + testid.replace(/"/g, '\\"') + '"]'); break; }
+      const own = node.tagName;
+      const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === own) : [];
+      if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
+      parts.unshift(part);
+      if (node.id) { parts[0] = '#' + CSS.escape(node.id); break; }
+    }
+    return parts.join(' > ');
+  }
+
+  /** What a control is to someone using it. @param {Element} el */
+  function roleOf(el) {
+    const own = el.getAttribute('role');
+    if (own) return own;
+    const tag = el.tagName.toLowerCase();
+    const type = tag === 'input' ? /** @type {HTMLInputElement} */ (el).type : '';
+    if (tag === 'a') return 'link';
+    if (tag === 'button' || ['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'summary') return 'summary';
+    return { checkbox: 'checkbox', radio: 'radio', search: 'searchbox', number: 'spinbutton', file: 'file' }[type] ?? 'textbox';
+  }
+  /** What it is called. A button made from an input says its value. @param {Element} el */
+  const nameOf = (el) => (roleOf(el) === 'button' && kind(el, 'HTMLInputElement') ? /** @type {HTMLInputElement} */ (el).value || labelOf(el) : labelOf(el));
+  /** What the row or card around a control says: it tells one "Open" from the next. @param {Element} el */
+  const rowOf = (el) => (el.closest('li, tr, article, [role=row], [role=listitem], [role=article]')?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  /** Controls on show, in page order. */
+  const shown = () => roots(document).flatMap((root) => [...root.querySelectorAll(INTERACTIVE)]).filter((el) => { const r = box(el); return r.width > 0 && r.height > 0 && !el.closest('[data-keiroid-hidden]'); });
+
   window.__keiro = {
+    /** How to find this control again on another visit. */
+    spotOf(ref) {
+      const el = find(ref);
+      if (!el) return null;
+      const role = roleOf(el);
+      const name = nameOf(el);
+      const same = shown().filter((c) => roleOf(c) === role && nameOf(c) === name);
+      return { role, name, nth: Math.max(0, same.indexOf(el)), of: same.length, css: selectorFor(el), ...(same.length > 1 ? { row: rowOf(el) } : {}) };
+    },
+    /** The control a spot means, as a ref; '' while it isn't there, or when nothing tells which of several it is. */
+    seek(spot) {
+      const all = shown().filter((el) => roleOf(el) === spot.role);
+      const bare = (/** @type {string} */ s) => s.toLowerCase().replace(/\d+/g, '#');
+      let same = all.filter((el) => nameOf(el) === spot.name);
+      // A count or a price in the name changes: "Cart (2)" is still the cart.
+      if (!same.length && spot.name) same = all.filter((el) => bare(nameOf(el)) === bare(spot.name));
+      // One of several: only the one in the same row will do, not whichever is left.
+      if (spot.row) same = same.filter((el) => bare(rowOf(el)) === bare(spot.row));
+      if (!same.length) return '';
+      if (same.length === 1 && (spot.of === 1 || spot.row)) return refFor(same[0]);
+      const there = same.filter((el) => { try { return el.matches(spot.css); } catch (error) { return false; } });
+      if (there.length === 1) return refFor(there[0]);
+      return same.length === spot.of && same[spot.nth] ? refFor(same[spot.nth]) : '';
+    },
     read(mode, options) {
       const { warnings, hiddenCount } = markHidden();
       const elements = listElements(options ?? {});
@@ -396,20 +456,6 @@
         box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #4f8cff;background:rgba(79,140,255,.12);border-radius:3px;transition:all .05s';
         document.documentElement.append(box);
         let current = null;
-        const selectorFor = (el) => {
-          if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
-          const parts = [];
-          for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
-            let part = node.tagName.toLowerCase();
-            const testid = node.getAttribute('data-testid');
-            if (testid) { parts.unshift(part + '[data-testid="' + testid.replace(/"/g, '\\"') + '"]'); break; }
-            const same = node.parentElement ? [...node.parentElement.children].filter((c) => c.tagName === node.tagName) : [];
-            if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
-            parts.unshift(part);
-            if (node.id) { parts[0] = '#' + CSS.escape(node.id); break; }
-          }
-          return parts.join(' > ');
-        };
         const move = (e) => {
           current = e.target;
           const r = current.getBoundingClientRect();

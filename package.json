@@ -27,6 +27,7 @@
     "e2e:notify": "node test/notify-e2e.mjs",
     "e2e:waiting": "node test/waiting-e2e.mjs",
     "e2e:memory": "node test/memory-e2e.mjs",
+    "e2e:flows": "node test/flows-e2e.mjs",
     "e2e:installed": "node test/installed-e2e.mjs",
     "typecheck": "tsc -p .",
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",

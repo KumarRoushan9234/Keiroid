@@ -10,6 +10,7 @@ import { NEW_TAB, fileUrlOf, hostOf, isFile, launchTarget } from '../shared/addr
 import { Agents } from './agents.js';
 import { registerFeatures } from './features.js';
 import { Chats } from './chats.js';
+import { Flows } from './flows.js';
 import { Runners } from './runners.js';
 import { CLAUDE_MODELS } from '../shared/runners.js';
 import * as lake from './lake.js';
@@ -47,6 +48,7 @@ import { googleSignedIn } from './signins.js';
 import { Vault, loginOrigin, parsePasswordCsv } from './vault.js';
 import { FALLBACK_ID, engineById } from '../shared/engines.js';
 import { TEXT_ZOOM, resolveTheme } from '../shared/themes.js';
+import { playwright, sayStep } from '../shared/flows.js';
 import { summarize } from '../shared/stats.js';
 import { GUARD_FILE } from './secrets.js';
 import { chromiumSwitches } from '../shared/switches.js';
@@ -527,6 +529,8 @@ async function start() {
     theme: currentTheme, request: (id) => agents.state().pending.find((p) => p.id === id),
   });
   agents.on('change', () => small.send());
+  const flows = new Flows({ db: library.db, agents, tabs });
+  agents.flows = flows;
   const updater = new Updater();
   let panel = '';
   /** The panel's width while its edge is dragged; saved when let go. @type {number | null} */
@@ -594,6 +598,7 @@ async function start() {
         panelWidth: panelDrag ?? store.settings[panel === 'ask' ? 'askWidth' : 'panelWidth'],
         shields: { ...shields.stateFor(active?.id ?? -1, active?.wc.getURL() ?? ''), level: store.settings.shieldsLevel },
         agents: agents.state(panel === 'agents'),
+        flows: { rev: flows.rev, running: [...flows.active.keys()] },
         settings: store.settings,
         secrets: store.secretsSet(),
         platform: process.platform,
@@ -703,6 +708,7 @@ async function start() {
   shields.on('change', push);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
+  flows.on('change', push);
   sitePermissions.on('change', push);
   useChanged = push;
   // The bar above the page asks. Looking at another tab, or at another app: a notice asks too, and can be answered there.
@@ -1224,10 +1230,24 @@ async function start() {
     toast('Timeline saved', 'success');
   };
   handle('agents:export', exportTimeline);
+  handle('flows:list', () => ({ flows: flows.list().map((f) => ({ id: f.id, name: f.name, steps: f.steps.length, last: flows.runs(f.id, 1)[0] ?? null })), recent: flows.recent().slice(0, 3) }));
+  handle('flows:get', (id) => {
+    const flow = flows.get(str(id, 60));
+    return { ...flow, steps: flow.steps.map(sayStep), runs: flows.runs(flow.id) };
+  });
+  handle('flows:steps', (run) => flows.steps(num(run)));
+  handle('flows:save', (conn, name) => flows.save({ conn: str(conn, 60), name: str(name, 200) }).id);
+  handle('flows:rename', (id, name) => flows.rename(str(id, 60), str(name, 200)));
+  handle('flows:remove', (id) => flows.remove(str(id, 60)));
+  // Its page shows how it went; only a run that can't start is an error here.
+  handle('flows:run', (id) => { const flow = flows.get(str(id, 60)); void flows.run(flow.id, { by: 'You' }).catch((error) => toast(error.message, 'error')); });
+  handle('flows:stop', (id) => flows.stop(str(id, 60)));
+  handle('flows:playwright', (id) => { const flow = flows.get(str(id, 60)); clipboard.writeText(playwright(flow.name, flow.steps)); });
   handle('agents:export-menu', (at) => {
     const p = /** @type {{ x?: unknown, y?: unknown }} */ (at ?? {});
     menus.show([
       { label: 'Agent history', icon: 'history', click: () => tabs.create('keiroid://history/agents') },
+      { label: 'Flows', icon: 'play', click: () => openSettings('flows') },
       { type: 'separator' },
       { label: 'Export as Markdown', icon: 'download', click: () => void exportTimeline('md') },
       { label: 'Export as JSON', icon: 'download', click: () => void exportTimeline('json') },

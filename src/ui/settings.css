@@ -200,3 +200,21 @@ details.app > .row:not(summary) { display: flex; align-items: center; justify-co
 .swatch.pick::-webkit-color-swatch-wrapper { padding: 0; }
 .swatch.pick::-webkit-color-swatch { border: 0; border-radius: var(--r-sm); }
 @media (prefers-reduced-motion: reduce) { .slot, .swatch { transition: none; } }
+
+/* Flows: the list, one flow, and its runs step by step */
+.badge.bad { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.actions:has(.badge) { align-items: center; gap: 12px; }
+.label.open { flex: 1; text-align: left; }
+.flow-head { display: flex; align-items: center; gap: 8px; margin: 0 0 24px; }
+.flow-head .title { flex: 1; min-width: 0; font-weight: 600; }
+.steps { margin: 0; padding: 12px 16px 12px 40px; line-height: 1.8; overflow-wrap: anywhere; }
+.steps li::marker { color: var(--muted); }
+.run { display: grid; gap: 12px; padding: 4px 16px 16px; }
+.ran { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 16px; align-items: center; }
+.ran .label { overflow-wrap: anywhere; }
+.ran img, .ran .blank { width: 120px; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+.ran.failed .sub { color: var(--danger); }
+.output { margin: 0; padding: 12px; max-height: 320px; overflow: auto; border-radius: var(--radius); background: var(--raised); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.none { display: grid; justify-items: center; gap: 12px; padding: 96px 0; color: var(--muted); }
+.none .glyph svg { width: 32px; height: 32px; }
+@media (max-width: 480px) { .ran { grid-template-columns: 72px minmax(0, 1fr); } .ran img, .ran .blank { width: 72px; } }

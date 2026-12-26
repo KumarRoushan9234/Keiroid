@@ -27,6 +27,7 @@ import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.j
 import { AccountError } from './accounts.js';
 import { withoutKeys } from '../shared/api-keys.js';
 import { CheckPace, checkWorking } from '../shared/checks.js';
+import { MAX_STEPS, isStep, playwright, refArgs, sayStep } from '../shared/flows.js';
 import { cleanCode, codeMail, confirmMail } from '../shared/codes.js';
 import { extraGoogleAccess, googlePrivate, isFinal, isPayment, isSensitiveSite } from '../shared/hands-off.js';
 import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
@@ -59,6 +60,9 @@ const HANDOFF_MAX_MS = 15 * 60_000;
 const HANDOFF_NOTE_CHARS = 500;
 // Many Cloudflare checks pass by themselves within a few seconds; only hand over the ones that don't.
 const CHECK_LOOK_MS = 500;
+/** A page that doesn't say in this long which control a ref is, is left out of flows. */
+const SPOT_MS = 1000;
+const PICTURE_MS = 4000;
 const sleep = (/** @type {number} */ ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LOG_LIMIT = 1000;
 /** Screenshots after page actions, kept in memory only (never written to disk). */
@@ -114,7 +118,7 @@ function asExpression(code) {
 
 /** Settings agents may never change: their own permissions and ports. */
 /** Tools most tasks never need. Agents start without them (each listed tool costs tokens on every call) and ask with `more`. */
-const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save'];
+const ADVANCED_TOOLS = ['devtools', 'newtab', 'har', 'network', 'console', 'shields', 'settings', 'history', 'downloads', 'usage', 'browser', 'drag', 'upload', 'pdf', 'save', 'flow'];
 
 /** Agents may only load web pages and Keiroid pages: never file:// or cloud metadata endpoints. @param {string} input */
 function agentUrl(input) {
@@ -184,6 +188,8 @@ export class Agents extends EventEmitter {
     this.handoffs = new Map();
     /** Handoffs the user finished after their agent stopped waiting. @type {{ agent: string, connId: string, tabId: number, action: string, done: boolean, note: string }[]} */
     this.answered = [];
+    /** Set by main once flows exist. @type {import('./flows.js').Flows | null} */
+    this.flows = null;
     /** The human checks sites have shown lately. */
     this.pace = new CheckPace();
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
@@ -200,6 +206,8 @@ export class Agents extends EventEmitter {
     this.connections = new WeakMap();
     /** Each connection's tools, to switch `account` with the hands-off setting. @type {WeakMap<McpServer, Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>>} */
     this.tools = new WeakMap();
+    /** Each connection's tools as plain functions, for flows. @type {WeakMap<McpServer, Map<string, (args: any) => Promise<any>>>} */
+    this.handlers = new WeakMap();
     /** @type {Set<string>} */
     this.filled = new Set();
     /** The MCP connection whose tool call is running: agent tabs belong to their connection, and names are per connection. */
@@ -1068,6 +1076,62 @@ export class Agents extends EventEmitter {
     this.changed();
   }
 
+  // ---------- flows ----------
+
+  /** What a flow works with: every tool as a function, under the flow's name, with the same checks and questions as for an agent. @param {string} name @param {{ restricted: boolean }} opts */
+  hands(name, { restricted }) {
+    const mcp = this.buildServer({ name, restricted });
+    const conn = /** @type {string} */ (this.connections.get(mcp));
+    return {
+      conn,
+      /** @param {string} tool @param {Record<string, unknown>} args */
+      call: async (tool, args) => {
+        const r = await /** @type {(args: any) => Promise<any>} */ (this.handlers.get(mcp)?.get(tool))(args);
+        return { error: Boolean(r.isError), text: r.content.map((/** @type {{ text?: string }} */ c) => c.text ?? '').join('\n') };
+      },
+      /** The ref of a control, or '' while it isn't there. @param {number} tab @param {import('../shared/flows.js').Spot} spot @returns {Promise<string>} */
+      find: (tab, spot) => this.conn.run(conn, async () => pageCall((await this.usableTab(tab)).wc, 'seek', spot)),
+      done: () => this.finished(mcp),
+    };
+  }
+
+  /** How to find the controls of a call again, for a flow. Asked before the click, which may take the page away. @param {string} tool @param {Record<string, unknown>} args @returns {Promise<Record<string, import('../shared/flows.js').Spot>>} */
+  async spots(tool, args) {
+    const tab = typeof args.tab === 'number' ? this.tabs.get(args.tab) : undefined;
+    if (!isStep(tool) || !tab || !this.reachable(tab) || tab.sleeping || tab.wc.isDestroyed() || tab.wc.isCrashed() || this.withUser(tab.id) || cdp.openDialog(tab.wc)) return {};
+    /** @type {Record<string, import('../shared/flows.js').Spot>} */
+    const spots = {};
+    for (const key of refArgs(args)) {
+      const spot = await Promise.race([pageCall(tab.wc, 'spotOf', args[key]).catch(() => null), sleep(SPOT_MS)]);
+      if (spot) spots[key] = { ...spot, name: withoutKeys(spot.name), ...(spot.row ? { row: withoutKeys(spot.row) } : {}) };
+    }
+    return spots;
+  }
+
+  /** Tells whoever keeps flows what an agent just did. What is typed goes on without keys and filled-in secrets. @param {{ conn: string, agent: string, tool: string, tab?: number, args: Record<string, unknown>, spots: Record<string, import('../shared/flows.js').Spot> }} what */
+  did(what) {
+    const tab = what.tab === undefined ? undefined : this.tabs.get(what.tab);
+    if (!tab || tab.wc.isDestroyed() || refArgs(what.args).some((k) => !what.spots[k])) return;
+    const clean = (/** @type {unknown} */ v) => (typeof v === 'string' ? withoutKeys(withoutSecrets(v, [...this.filled])) : v);
+    this.emit('did', { ...what, args: Object.fromEntries(Object.entries(what.args).map(([k, v]) => [k, clean(v)])), url: withoutKeys(tab.wc.getURL()), mine: tab.owner === 'user' });
+  }
+
+  /** A small picture of a tab as a data URL, or '' for pages nobody should keep one of. @param {number} tabId */
+  async picture(tabId) {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.private || tab.internal || tab.sleeping || tab.wc.isDestroyed() || this.withUser(tabId) || cdp.openDialog(tab.wc) || (!isLocalDev(tab.wc.getURL()) && await hasSecrets(tab.wc))) return '';
+    // A page another tab covers draws no picture: bring it back up, and never wait long for one.
+    if (tab.owner === 'agent') this.tabs.raise(tab);
+    return Promise.race([this.shoot(tab), sleep(PICTURE_MS).then(() => '')]);
+  }
+
+  /** Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size. @param {import('./tabs.js').Tab} tab */
+  async shoot(tab) {
+    const restoreWindow = this.tabs.beginCapture();
+    const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
+    return image?.data ? `data:image/jpeg;base64,${image.data}` : '';
+  }
+
   /**
    * Keep a small screenshot of the tab after an action, for the timeline.
    * @param {LogEntry} entry @param {number} tabId
@@ -1075,11 +1139,9 @@ export class Agents extends EventEmitter {
   async snap(entry, tabId) {
     const tab = this.tabs.get(tabId);
     if (!tab || tab.private || tab.internal || tab.wc.isDestroyed() || this.withUser(tabId)) return;
-    // Through the DevTools protocol, not capturePage: it works for tabs that aren't on screen, at a small size.
-    const restoreWindow = this.tabs.beginCapture();
-    const image = await cdp.screenshot(tab.wc, { maxWidth: 480, quality: 55 }).catch(() => null).finally(restoreWindow);
-    if (!image?.data) return;
-    this.shots.set(entry.id, `data:image/jpeg;base64,${image.data}`);
+    const image = await this.shoot(tab);
+    if (!image) return;
+    this.shots.set(entry.id, image);
     entry.shot = true;
     for (const id of this.shots.keys()) {
       if (this.shots.size <= SHOT_LIMIT) break;
@@ -1092,7 +1154,7 @@ export class Agents extends EventEmitter {
 
   // ---------- tools ----------
 
-  /** @param {{ restricted?: boolean }} [opts] */
+  /** @param {{ restricted?: boolean, name?: string }} [opts]  name: what the user sees it as, when no app is behind it (a flow). */
   buildServer(opts = {}) {
     const mcp = new McpServer({ name: SERVER, version: '0.1.0' }, { instructions: `${INSTRUCTIONS}${this.store.settings.handsOff && !opts.restricted ? HANDS_OFF_NOTE : ''}`, capabilities: { logging: {} } });
     // The handlers of the single-step tools, so `act` runs each step through exactly the same checks as calling it alone.
@@ -1101,6 +1163,7 @@ export class Agents extends EventEmitter {
     /** @type {Map<string, import('@modelcontextprotocol/sdk/server/mcp.js').RegisteredTool>} */
     const registered = new Map();
     this.tools.set(mcp, registered);
+    this.handlers.set(mcp, handlers);
     const register = mcp.registerTool.bind(mcp);
     /** @type {any} */ (mcp).registerTool = (/** @type {string} */ name, /** @type {any} */ config, /** @type {any} */ handler) => {
       handlers.set(name, handler);
@@ -1108,7 +1171,7 @@ export class Agents extends EventEmitter {
       registered.set(name, tool);
       return tool;
     };
-    const who = () => agentName(mcp.server.getClientVersion()?.name);
+    const who = () => opts.name ?? agentName(mcp.server.getClientVersion()?.name);
     // One MCP connection: its tabs, names and background handoffs stay its own.
     const connId = crypto.randomUUID();
     this.connections.set(mcp, connId);
@@ -1169,8 +1232,10 @@ export class Agents extends EventEmitter {
         this.used.set(mcp, set);
       };
       try {
+        const spots = opts.name ? {} : await this.conn.run(connId, () => this.spots(tool, args));
         const result = await this.conn.run(connId, () => this.restricted.run(Boolean(opts.restricted), () => Promise.race([run(args, agent, ctx), frozen])));
         used();
+        if (!opts.name && !result.isError) this.did({ conn: connId, agent, tool, tab: ctx.tab, args, spots });
         await this.hideSecrets(ctx.tab, result);
         this.announcePopups(tabId, result);
         this.tellLater(agent, connId, result);
@@ -1896,6 +1961,33 @@ ${formatRead(page, max_chars)}`);
       const now = this.shields.stateFor(t.id, t.wc.getURL());
       return text(`Shields ${now.off ? 'off' : 'on'} for ${now.host || 'this page'}. ${now.blocked} blocked on this page.`);
     }));
+
+    const { flows } = this;
+    if (flows && !opts.name) {
+      mcp.registerTool('flow', {
+        description: 'Flows repeat steps without an AI, so a job done once costs nothing the next time. steps: what you did so far, numbered. save: keep it under a name (keep=[1,3,4] leaves the detours out). list. run: do one again and get what it read at the end. playwright: one as a Playwright test.',
+        inputSchema: { do: z.enum(['steps', 'save', 'list', 'run', 'playwright']), name: z.string().min(1).max(60).optional(), keep: z.array(z.number().int().min(1).max(MAX_STEPS)).max(MAX_STEPS).optional() },
+      }, guarded('flow', (a) => `${a.do} ${a.name ?? ''}`.trim(), async ({ do: what, name, keep }, agent) => {
+        if (what === 'steps') return text(flows.recent().find((r) => r.conn === connId)?.steps.map((s, i) => `${i + 1}. ${s}`).join('\n') || 'Nothing yet.');
+        if (what === 'list') return text(flows.list().map((f) => `${f.name}: ${f.steps.length} steps`).join('\n') || 'No flows yet.');
+        if (!name) throw new Refused('Give the name of the flow.');
+        try {
+          if (what === 'save') {
+            const flow = flows.save({ conn: connId, name, keep });
+            return text(`Saved "${flow.name}": ${flow.steps.length} steps.`);
+          }
+          const flow = flows.get(name);
+          if (what === 'playwright') return text(playwright(flow.name, flow.steps));
+          // Signing in through a flow needs the same yes as signing in.
+          if (flow.steps.some((s) => s.do === 'account') && !this.handsOff(agent)) throw new Refused('This flow signs in, and the user has hands-off turned off for you.');
+          const run = await flows.run(flow.id, { by: agent, restricted: Boolean(opts.restricted) });
+          if (run.result === 'ok') return text(`Done: ${run.of} steps in ${Math.round(run.ms / 1000)} s.${run.output ? `\n\n${run.output}` : ''}`);
+          return fail(`Stopped at step ${run.done + 1} of ${run.of} (${sayStep(flow.steps[run.done])}): ${run.note}`);
+        } catch (error) {
+          throw error instanceof Refused ? error : new Refused(error instanceof Error ? error.message : String(error));
+        }
+      }));
+    }
 
     this.browserTools(mcp, guarded, tab);
     if (!this.store.settings.handsOff || opts.restricted) registered.get('account')?.disable();

@@ -4,6 +4,7 @@ import { BACKGROUNDS, CANVAS, PALETTES, canvasQuery, customGradient } from '../s
 import { EFFECTS, fromQuery, start as startBackground } from '../page/bg/engine.js';
 import { copyBlock, switchButton } from './controls.js';
 import { $, call, cleanError, h } from './dom.js';
+import { flowsSection } from './settings-flows.js';
 import { homeSection } from './settings-home.js';
 import { KINDS, KIND_NAMES } from '../shared/permissions.js';
 import { KEIRO_IDS, POPULAR_IDS, allEngines, engineById, findEngines, usableEngines } from '../shared/engines.js';
@@ -25,6 +26,7 @@ const SECTIONS = [
   ['passwords', 'Passwords', 'key'],
   ['accounts', 'Accounts', 'user'],
   ['agents', 'Agents & MCP', 'agent'],
+  ['flows', 'Flows', 'play'],
   ['ai', 'AI', 'ask'],
   ['data', 'Your data', 'database'],
   ['advanced', 'Advanced', 'terminal'],
@@ -541,7 +543,8 @@ function about() {
   ];
 }
 
-const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, ai, data, advanced, about };
+const flows = () => flowsSection({ state, group, row, button, badge, deleteButton, toast, fail });
+const VIEWS = { general, appearance, home, search, privacy, passwords, accounts, agents, flows, ai, data, advanced, about };
 
 // ---------- motion ----------
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -615,7 +618,7 @@ function applyTheme(theme) {
 
 /** Only what Settings shows: tab and page changes don't rebuild (and refetch) the open section. */
 const renderKey = () => JSON.stringify([current, setup.step, state.settings, state.secrets, state.theme, state.version, state.update, state.updating,
-  state.agents.enabled, state.agents.paused, state.agents.connected, state.agents.url]);
+  state.agents.enabled, state.agents.paused, state.agents.connected, state.agents.url, current === 'flows' ? state.flows : 0]);
 
 function render(force = false) {
   if (!state) return;
