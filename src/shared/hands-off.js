@@ -23,6 +23,7 @@ const DETAIL_CHARS = 200;
  * @property {string} label
  * @property {boolean} secret  A password, card or code field.
  * @property {number} maxLength  -1 for none.
+ * @property {boolean} [required]
  */
 
 /** Only the known details, as one line of text each. @param {unknown} input @returns {Record<string, string>} */
@@ -185,6 +186,12 @@ export function detailsPlan(fields, details) {
     used[key] = value;
   }
   return { values, filled, missing, username: used.username ?? used.email ?? used.phone ?? '' };
+}
+
+/** Details a form must have and the user hasn't given, to ask them for. @param {FormField[]} fields @param {Details} details @returns {[DetailKey, string][]} */
+export function neededDetails(fields, details) {
+  const keys = new Set(fields.filter((f) => f.required).flatMap((f) => { const key = detailFor(f); return key === 'fullName' ? ['firstName', 'lastName'] : key; }));
+  return DETAILS.filter(([key]) => keys.has(key) && !details[key]);
 }
 
 /**

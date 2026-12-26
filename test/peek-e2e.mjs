@@ -11,6 +11,7 @@ const site = http.createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
   const name = req.url?.slice(1) || 'home';
   res.end(`<title>${name}</title><body style="margin:0"><h1 style="margin:0;height:60px">${name}</h1><a id="go" href="/linked" style="display:block;width:300px;height:40px">Linked page</a>
+    <a href="http://other.example:${port}/away" style="display:block;width:300px;height:40px">Away</a><button onclick="location.href='http://other.example:${port}/moved'" style="display:block;width:300px;height:40px">Move</button>
     <div id="ad" style="height:80px;background:#ddd">Buy things</div><button onclick="window.open('/popup', 'x', 'width=300,height=300')" style="display:block;width:300px;height:40px">Popup</button>`);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
@@ -49,7 +50,8 @@ const snap = async (/** @type {any} */ page, /** @type {string} */ name, size = 
 
 try {
   await invoke('nav:go', at('list'));
-  const list = await pageAt(at('list'));
+  let list = await pageAt(at('list'));
+  await app.ui.evaluate(`(() => { let s; keiroid.on('state', (x) => { s = x; }); window.__pinned = () => s?.tabs.find((t) => t.pinned)?.id; })()`);
   await until(async () => (await strip()).includes('list*'), 'the page');
   await wait(1200); // a page takes clicks once it has drawn
   await check('shift+click shows the link over the page; Esc goes back', async () => {
@@ -80,8 +82,32 @@ try {
     await invoke('command', 'close-tab');
     await until(async () => (await strip()).join() === 'list*', 'one tab');
   });
+  await check('in a pinned tab a link to another site opens over it; its own links and its own moves don’t', async () => {
+    await invoke('nav:go', at('desk'));
+    let desk = await pageAt(at('desk'));
+    await invoke('command', 'pin-tab');
+    await wait(1200);
+    await click(desk, 120);
+    await gone(at('desk')).then(() => assert.fail('it left the pinned tab'), () => {});
+    await pageAt(at('away', 'other.example'));
+    assert.equal(await hidden('peek-keep'), false);
+    await invoke('tab:activate', (await app.ui.evaluate('window.__pinned?.()')) ?? 0);
+    await gone(at('away', 'other.example'));
+    await click(desk, 80);
+    await pageAt(at('linked'));
+    await invoke('nav:go', at('desk'));
+    desk = await pageAt(at('desk'));
+    await wait(1200);
+    await click(desk, 160);
+    await pageAt(at('moved', 'other.example'));
+    assert.equal(await hidden('peek-keep'), true, 'a page’s own move opened over it');
+    await invoke('command', 'pin-tab');
+    await invoke('nav:go', at('list'));
+    list = await pageAt(at('list'));
+    await wait(1200);
+  });
   await check('a popup a page asks for is still a popup', async () => {
-    await click(list, 200);
+    await click(list, 285);
     const popup = await pageAt(at('popup'));
     assert.ok(await popup.evaluate('Boolean(window.opener)'));
     assert.equal(await hidden('peek-keep'), true);

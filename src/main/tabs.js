@@ -1,7 +1,7 @@
 // Tabs: one WebContentsView each. User tabs use your profile; agent tabs use the separate agent profile.
 import { BaseWindow, WebContentsView, clipboard, webContents } from 'electron';
 import { EventEmitter } from 'node:events';
-import { isGoogleAccounts } from '../shared/privacy.js';
+import { isGoogleAccounts, leavesSite } from '../shared/privacy.js';
 import { NEW_TAB, displayUrl, isFile, isLocalDev, searchFor, toUrl } from '../shared/address.js';
 import { MAX_ENTRIES } from './session.js';
 import { GROUP_COLORS, MAX_GROUPS, cleanGroup, cleanName, nextColor, stripOrder } from '../shared/groups.js';
@@ -31,10 +31,16 @@ export const AGENT_PAINT_BACKGROUND_MS = 1_500;
 export const isFailed = (n) => (n.error ? n.error !== 'net::ERR_BLOCKED_BY_CLIENT' && n.error !== 'net::ERR_ABORTED' : n.status >= 400);
 
 const LOG_LIMIT = 300;
+/** A script world of our own: the page can't see or change what runs there. */
+const LINK_WORLD = 1207;
+/** A page that goes on this soon after a press on a link was sent there by it. */
+const PRESS_MS = 3000;
 const BLANK = 'about:blank';
 const WAKE_TIMEOUT_MS = 15_000;
 /** A page that doesn't answer in this long is left awake. */
 const UNSAVED_CHECK_MS = 1500;
+/** An agent's tab unused this long stands still. */
+const FREEZE_IDLE_MS = Number(process.env.KEIRO_FREEZE_MS) || 60_000;
 /** Runs in a page: something typed that a reload would lose, or a picture-in-picture window. Search boxes don't count. */
 const UNSAVED = `(() => {
   if (document.pictureInPictureElement) return true;
@@ -99,6 +105,13 @@ export class Tab {
     this.opener = null;
     /** An agent's script ran on the page shown now (outside localhost). */
     this.scripted = false;
+    /** When the mouse or a key was last pressed in it, and when it was last sent somewhere from the address bar. */
+    this.pressedAt = 0;
+    this.sentAt = 0;
+    /** The link under the last press, in a pinned tab. */
+    this.pressedLink = '';
+    /** Its page stands still until it is used again (freezeIdle). */
+    this.frozen = false;
     /** Agent tool calls working in this tab right now. It isn't put to sleep under them. */
     this.busy = 0;
     /** What an app last asked Google for in this tab (an OAuth scope list), and what the user said yes to. */
@@ -327,7 +340,19 @@ export class Tabs extends EventEmitter {
       }
     };
     wc.on('focus', takeFocus);
-    wc.on('input-event', (_e, input) => { if (input.type === 'mouseDown') takeFocus(); });
+    wc.on('input-event', (_e, input) => {
+      if (input.type !== 'mouseDown' && !/keydown/i.test(input.type)) return;
+      tab.pressedAt = Date.now();
+      tab.pressedLink = '';
+      if (input.type !== 'mouseDown') return;
+      if (tab.pinned && this.peekPinned()) void this.linkUnder(tab, /** @type {Electron.MouseInputEvent} */ (input));
+      takeFocus();
+    });
+    wc.on('will-navigate', (e) => {
+      if (!e.isMainFrame || !this.leavesPinned(tab, e.url)) return;
+      e.preventDefault();
+      this.peek(tab, e.url);
+    });
     wc.on('enter-html-full-screen', () => this.setFullscreen(tab, true));
     wc.on('leave-html-full-screen', () => this.setFullscreen(tab, false));
     wc.on('did-stop-loading', () => {
@@ -378,6 +403,10 @@ export class Tabs extends EventEmitter {
       const web = /^https?:/.test(url);
       // Shift+click on a link: only a script asks for a window with a size or a name of its own.
       if (web && tab.owner === 'user' && disposition === 'new-window' && !features && !tab.apart) {
+        this.peek(tab, url);
+        return { action: 'deny' };
+      }
+      if (web && disposition === 'foreground-tab' && this.leavesPinned(tab, url)) {
         this.peek(tab, url);
         return { action: 'deny' };
       }
@@ -583,6 +612,7 @@ export class Tabs extends EventEmitter {
     next.lastUsed = Date.now();
     this.switchedAt = next.lastUsed;
     if (next.sleeping) void this.wake(next);
+    void this.thaw(next);
     this.layout();
     this.changed();
     // A preview is over once you look at something else.
@@ -600,6 +630,27 @@ export class Tabs extends EventEmitter {
     child.view.setBorderRadius(PEEK_RADIUS);
     this.activate(child.id);
     return child;
+  }
+
+  /** Whether links to other sites in a pinned tab open over it. Set by main. */
+  peekPinned = () => false;
+
+  /** Notes the link that is being clicked: only a click on a link leaves a pinned tab, never a page's own redirect. @param {Tab} tab @param {{ x: number, y: number }} at */
+  async linkUnder(tab, { x, y }) {
+    const press = tab.pressedAt;
+    const zoom = tab.wc.getZoomFactor();
+    const href = await tab.wc.executeJavaScriptInIsolatedWorld(LINK_WORLD, [{ code: `(() => {
+      let el = document.elementFromPoint(${Number(x) / zoom}, ${Number(y) / zoom});
+      while (el?.shadowRoot?.elementFromPoint(${Number(x) / zoom}, ${Number(y) / zoom})) { const inner = el.shadowRoot.elementFromPoint(${Number(x) / zoom}, ${Number(y) / zoom}); if (inner === el) break; el = inner; }
+      return el?.closest('a[href]')?.href ?? '';
+    })()` }]).catch(() => '');
+    if (tab.pressedAt === press) tab.pressedLink = typeof href === 'string' ? href : '';
+  }
+
+  /** A clicked link in a pinned tab that goes to another site. Sign-ins go on in the tab: they report back to it. @param {Tab} tab @param {string} url */
+  leavesPinned(tab, url) {
+    if (!tab.pinned || tab.owner !== 'user' || tab.busy || !this.peekPinned() || !tab.pressedLink || Date.now() - tab.pressedAt > PRESS_MS) return false;
+    return url === tab.pressedLink && leavesSite(tab.wc.getURL(), url);
   }
 
   /** A preview, or the page in the small window, becomes a tab like the others. @param {Tab} tab */
@@ -787,6 +838,27 @@ export class Tabs extends EventEmitter {
     await Promise.all(idle().map(async (tab) => { if (await this.holdsWork(tab)) unsaved.add(tab.id); }));
     // Asked again: a tab may have been opened or used while the pages answered.
     this.sleepTabs(idle().filter((t) => !unsaved.has(t.id)));
+  }
+
+  /**
+   * Agent tabs nobody used for a while stand still: no timers, no animations, no CPU. The page stays as it is, and goes on
+   * with the next tool call or when you look at it. Pages on this computer keep going: they may be what is being built.
+   * @param {number} [idleMs]
+   */
+  async freezeIdle(idleMs = FREEZE_IDLE_MS) {
+    for (const tab of this.all.values()) {
+      if (tab.frozen || tab.owner !== 'agent' || !idleEnough(this.sleepFacts(tab), idleMs, Date.now()) || isLocalDev(tab.wc.getURL())) continue;
+      tab.frozen = true;
+      tab.view.setVisible(false); // a page that is drawn can't stand still
+      await cdp.standStill(tab.wc, true).catch(() => { tab.frozen = false; });
+    }
+  }
+
+  /** @param {Tab} tab */
+  async thaw(tab) {
+    if (!tab.frozen) return;
+    tab.frozen = false;
+    if (!tab.wc.isDestroyed()) await cdp.standStill(tab.wc, false).catch(() => {});
   }
 
   /** Over the memory limit: the tabs unused for longest sleep until the rest fits. @param {number} over  MB above it. @param {Map<number, number>} memory  MB by process. */
@@ -1377,6 +1449,7 @@ export class Tabs extends EventEmitter {
     if (!tab) return;
     // Settings has a trusted preload: anything typed there opens in a normal tab instead.
     if (tab.internal) return void this.create(toUrl(input, this.searchOptions()));
+    tab.sentAt = Date.now();
     void tab.wc.loadURL(toUrl(input, this.searchOptions())).catch(() => {});
   }
 

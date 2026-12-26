@@ -120,6 +120,27 @@ export class Shields extends EventEmitter {
   prepare(s) {
     for (const filePath of [GOOGLE_PRELOAD, PASSKEY_PRELOAD]) s.registerPreloadScript({ type: 'frame', filePath });
     s.webRequest.onBeforeSendHeaders((details, callback) => callback(this.onSendHeaders(details)));
+    this.listen(s);
+  }
+
+  /**
+   * Whether a request the shields let through may go out. Set by main: agents' scripts and light agent tabs.
+   * @type {(details: Electron.OnBeforeRequestListenerDetails) => boolean | Promise<boolean>}
+   */
+  allows = () => true;
+
+  /** @param {Electron.Session} s */
+  listen(s) {
+    s.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+      const last = (/** @type {Electron.CallbackResponse} */ response) => {
+        if (response.cancel || response.redirectURL) return callback(response);
+        const allowed = this.allows(details);
+        if (typeof allowed === 'boolean') return callback(allowed ? response : { cancel: true });
+        void allowed.then((ok) => callback(ok ? response : { cancel: true }), () => callback({ cancel: true }));
+      };
+      if (this.blocker) this.blocker.onBeforeRequest(details, last);
+      else last({});
+    });
   }
 
   /** A profile that came later (a new space with its own sign-ins). @param {Electron.Session} s */
@@ -332,6 +353,7 @@ export class Shields extends EventEmitter {
     // engine, so the handlers are identical: clear the previous registration before each session adds its own.
     for (const channel of IPC_CHANNELS) ipcMain.removeHandler(channel);
     blocker.enableBlockingInSession(s);
+    this.listen(s); // a session has one listener: the blocker runs inside ours
   }
 
   /** @param {ElectronBlocker} blocker */

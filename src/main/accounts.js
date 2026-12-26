@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codePlan } from '../shared/codes.js';
-import { detailsPlan, loginPlan, makePassword, signupPlan } from '../shared/hands-off.js';
+import { detailsPlan, loginPlan, makePassword, neededDetails, signupPlan } from '../shared/hands-off.js';
 import { runInPage } from './in-page.js';
 import { GUARD_FILE, GUARD_WORLD } from './secrets.js';
 import { loginOrigin } from './vault.js';
@@ -177,6 +177,11 @@ export class Accounts {
     if (length && code.length !== length) throw new AccountError(`The site wants a code of ${length} characters. Call this again.`);
     const done = await fill(wc, origin, into.map((i, at) => [i, length ? code[at] : code, 'code']));
     if (!done.length) throw new AccountError('The field did not take the code. Read the page, then call this again.');
+  }
+
+  /** What this form needs that the user hasn't given. @param {Electron.WebContents} wc */
+  async needed(wc) {
+    return neededDetails(await fieldsOf(wc), this.details());
   }
 
   /** Fill any form with the user's details. @param {Electron.WebContents} wc @returns {Promise<{ said: string, secret: string }>} */

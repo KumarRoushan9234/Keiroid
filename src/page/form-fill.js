@@ -62,6 +62,7 @@
       return shown.map((el, i) => ({
         i, tag: el.tagName.toLowerCase(), type: String(el.type).toLowerCase(), autocomplete: el.getAttribute('autocomplete') || '', name: `${el.getAttribute('name') || ''} ${el.id}`.trim().slice(0, 120),
         label: labelOf(el), secret: w.__keiroSecrets.isSecret(el), maxLength: el.maxLength ?? -1,
+        required: Boolean(el.required) || el.getAttribute('aria-required') === 'true' || /\*\s*:?\s*$/.test(labelOf(el)),
       }));
     },
     /**

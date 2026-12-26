@@ -46,13 +46,13 @@ export function drawHandoff(bar, request, { here, more = null }) {
   const note = () => bar.querySelector('.note');
   if (bar.dataset.id !== request.id) {
     bar.dataset.id = request.id;
-    const label = code ? 'Code' : 'Note for the agent';
+    const label = code ? request.asks ?? 'Code' : 'Note for the agent';
     bar.replaceChildren(
       h('span', { class: 'hand', icon: 'handWave' }),
       h('span', { class: 'what' }, h('span', { class: 'task', title: request.action }, sentence(request.action)),
         h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), h('span', { class: 'where' }))),
       h('span', { class: 'left', role: 'timer', title: 'Time left' }),
-      h('input', { class: code ? 'note code' : 'note', maxlength: code ? 20 : 500, spellcheck: false, autocomplete: 'off', placeholder: label, 'aria-label': label,
+      h('input', { class: code && !request.asks ? 'note code' : 'note', maxlength: request.asks ? 200 : code ? 20 : 500, spellcheck: false, autocomplete: 'off', placeholder: label, 'aria-label': label,
         onkeydown: (e) => { if (e.key === 'Enter' && (!code || note().value.trim())) call('agents:answer', request.id, true, note().value); } }),
       h('button', { class: 'btn more', title: 'Three more minutes', onclick: () => call('agents:extend', request.id) }, 'More time'),
       h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false, note().value) }, 'Can’t'),

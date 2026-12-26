@@ -29,6 +29,7 @@ export function spacesSection({ state, group, row, button, select, set, deleteBu
       s.own ? 'Own sign-ins' : undefined)),
       h('div', { class: 'pad ways' }, button('New space', () => call('space:add').catch(fail)), button('New space, own sign-ins', () => call('space:add', true).catch(fail)))),
     group('Unused tabs', row('Put away', select('archiveHours', [[0, 'Never'], [12, 'After 12 hours'], [24, 'After 1 day'], [168, 'After 7 days'], [720, 'After 30 days']]))),
+    group('Pinned tabs', row('Open links to other sites over the tab', switchButton(state.settings.peekPinned, () => set({ peekPinned: !state.settings.peekPinned })))),
     group('Links from other apps', row('Open in', select('outsideLinks', [['tab', 'A tab'], ['little', 'A small window']])),
       ...linkRules.map((r) => row(r.site, h('span', { class: 'actions' }, h('span', { class: 'muted' }, r.to === 'little' ? 'Small window' : spaces.find((s) => s.id === r.to)?.name), deleteButton(() => set({ linkRules: linkRules.filter((x) => x !== r) }))))),
       h('div', { class: 'pad form rules' }, site, to, button('Add', add))),

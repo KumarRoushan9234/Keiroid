@@ -76,7 +76,8 @@ function general(s) {
     group('Tabs', row('Sleep background tabs', select('sleepAfterMin', [[5, 'After 5 minutes'], [10, 'After 10 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [0, 'Never']]))),
     group('Memory', row('Limit', select('memoryLimit', [[0, 'None'], [1024, '1 GB'], [2048, '2 GB'], [4096, '4 GB']])),
       toggle('memorySaver', 'Share processes between tabs'),
-      row('Light mode', switchButton(s.lightMode, () => set({ lightMode: !s.lightMode })), 'About 200 MB less. Video and 3D run slower')),
+      row('Light mode', switchButton(s.lightMode, () => set({ lightMode: !s.lightMode })), 'About 200 MB less. Video and 3D run slower'),
+      row('Pictures and fonts in agent tabs', switchButton(s.agentPictures, () => set({ agentPictures: !s.agentPictures })), 'Off uses less memory and data')),
     group('Downloads', toggle('askWhereToSave', 'Ask where to save each file')),
     group('Window', toggle('keepRunning', 'Keep running in the tray when closed')),
     group('Notifications', row('System notifications', seg('systemNotifications', [['all', 'All'], ['important', 'Important'], ['off', 'Off']])), row('Test', button('Send', () => call('notice:test')))),
@@ -447,7 +448,7 @@ function handsOff(s) {
         deleteButton(() => call('accounts:forget', a.id).then(load, fail)))))), fail);
   load();
   return [
-    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'),
+    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail, paying and sites set to Ask still ask'),
       s.handsOff ? row('Find sign-in codes in your Gmail', switchButton(s.mailCodes, () => set({ mailCodes: !s.mailCodes })), 'Otherwise you type them') : null,
       s.handsOff ? row('Google account', seg('googleForAgents', [['mine', 'Mine'], ['own', 'Their own']])) : null, google, s.handsOff ? fields : null),
     s.handsOff ? group('Agents with hands-off', who) : null,

@@ -155,3 +155,9 @@ export function homeOf(url) {
     return '';
   }
 }
+
+/** Whether a link goes to another site. Sign-in pages don't count: they report back to the page that sent you. @param {string} from @param {string} to */
+export function leavesSite(from, to) {
+  if (!/^https?:/.test(from) || !/^https?:/.test(to) || isSignInHost(to) || isGoogleAccounts(to)) return false;
+  return new URL(from).hostname !== new URL(to).hostname && siteOf(from) !== siteOf(to);
+}

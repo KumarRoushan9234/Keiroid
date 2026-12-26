@@ -321,3 +321,9 @@ async function captureAt(wc, viewport, { scale, full }) {
     if (viewport.ua) await send(wc, 'Emulation.setUserAgentOverride', { userAgent: wc.session.getUserAgent() }).catch(() => {});
   }
 }
+
+/** Stop a page's timers and drawing, or let it go on. Pages an agent uses are told they are in front, and those never stop. @param {Electron.WebContents} wc @param {boolean} still */
+export async function standStill(wc, still) {
+  await send(wc, 'Emulation.setFocusEmulationEnabled', { enabled: !still });
+  await send(wc, 'Page.setWebLifecycleState', { state: still ? 'frozen' : 'active' });
+}

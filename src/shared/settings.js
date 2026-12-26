@@ -85,7 +85,9 @@ import { EFFECT_IDS } from '../page/bg/engine.js';
  * @property {'all' | 'important' | 'off'} systemNotifications  System notifications while the window is out of view.
  * @property {boolean} handsOff  Agents may sign in, sign up and fill forms on any site without asking (hands-off.js says what is still asked).
  * @property {boolean} agentDownloads  Agents may download files; each site is asked about first.
- * @property {boolean} askNewSites  Ask before an agent goes from your own pages to a site you have never visited.
+ * @property {boolean} askNewSites  Ask before an agent, or a script it runs, goes from your own pages to a site you have never visited.
+ * @property {boolean} agentPictures  Agents' tabs load pictures, video and fonts. Off saves memory and data.
+ * @property {boolean} peekPinned  A link to another site in a pinned tab opens over it.
  * @property {boolean} chatAnswers  Questions can also be answered in the coding app's chat.
  * @property {boolean} askFinal  Agents ask before they send, post or delete something, at every control level (isFinal in hands-off.js). Paying always asks.
  * @property {import('./spaces.js').Space[]} spaces
@@ -211,6 +213,8 @@ export const DEFAULTS = Object.freeze({
   askFinal: true,
   agentDownloads: true,
   askNewSites: true,
+  agentPictures: true,
+  peekPinned: true,
   chatAnswers: false,
   signInSites: [],
   signInLent: [],
@@ -291,7 +295,7 @@ export function cleanSettings(input, current = DEFAULTS) {
   if (MEMORY_LIMITS.includes(Number(input.memoryLimit))) s.memoryLimit = Number(input.memoryLimit);
   // Themes from before the redesign (Night, Paper…) become the mode they were closest to.
   if (typeof input.theme === 'string') s.theme = themeId(input.theme);
-  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'lightMode', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'agentDownloads', 'askNewSites', 'chatAnswers', 'topSites', 'showShortcuts', 'showSearch'])) {
+  for (const key of /** @type {const} */ (['stripParams', 'httpsUpgrade', 'blockThirdPartyCookies', 'trimReferrers', 'blockFingerprinting', 'autoUpdate', 'googleSignIn', 'savePasswords', 'askWhereToSave', 'setupDone', 'keepRunning', 'memorySaver', 'lightMode', 'closeAgentTabs', 'keiroZdr', 'agentLiberal', 'handsOff', 'mailCodes', 'askFinal', 'agentDownloads', 'askNewSites', 'agentPictures', 'peekPinned', 'chatAnswers', 'topSites', 'showShortcuts', 'showSearch'])) {
     if (typeof input[key] === 'boolean') s[key] = input[key];
   }
   if (input.customEngines !== undefined) s.customEngines = cleanCustomEngines(input.customEngines);

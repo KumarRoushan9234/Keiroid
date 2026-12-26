@@ -328,7 +328,7 @@ Either way:
 - Password, card and code fields can't be read or filled by any tool, and scripts are off on pages that have one (localhost excepted). Before you take over a tab, it is loaded again if an agent ran a script in it.
 - Outside localhost, `devtools` only does layout, styles and speed: no input, scripts, cookies, storage or response bodies.
 - Agents can't open `file:` URLs. A file they download waits until you allow the site, and programs are never downloaded.
-- After an agent has read one of your own pages, going to a site you have never visited asks you first, because an address can carry what it read. (Scripts an agent runs on a page aren't covered.)
+- After an agent has read one of your own pages, going to a site you have never visited asks you first, because an address can carry what it read. The same goes for a script it runs on a page: nothing it sends reaches such a site before your yes, and after a no that page reaches nothing new.
 - The agent server listens on `127.0.0.1` only, needs a token, and refuses any request from a web page.
 - Human checks (Cloudflare, hCaptcha, reCAPTCHA and similar) are never solved by an agent. If one doesn't pass on its own within a few seconds, Keiroid brings the tab to the front, flashes the window and asks you; the agent waits until you finish. Agents can also hand you a step with the `handoff` tool.
 
@@ -417,7 +417,7 @@ Light, dark or follow the system; an accent colour; text size, font and corner r
 
 Memory saver (Settings, General, on by default) keeps tabs on the same site in one process, drops the spare page process and keeps audio in the main process; restart to apply. The usage panel shows private memory per process, the number Task Manager shows by default. An empty window uses about 300 MB; each extra site adds roughly 60 to 150 MB. The disk cache is capped at 128 MB. The installer is large because it carries its own copy of Chromium.
 
-**Limit** makes the longest unused tabs sleep once Keiroid goes over 1, 2 or 4 GB. **Light mode** draws without the graphics card and saves about 200 MB; video and 3D run slower.
+**Limit** makes the longest unused tabs sleep once Keiroid goes over 1, 2 or 4 GB. **Light mode** draws without the graphics card and saves about 200 MB; video and 3D run slower. **Pictures and fonts in agent tabs** can be switched off to save memory and data. An agent's tab nobody used for a minute stands still until the next call.
 
 ## Your data
 

@@ -27,6 +27,7 @@ const SHOP = {
     <div style="position:absolute;left:-4000px"><label>Phone <input name="phone"></label></div>
     <label>Password <input name="pw" type="password" autocomplete="new-password"></label><label>Confirm password <input name="pw2" type="password"></label>
     <label>Company <input name="company"></label><button>Create account</button></form>`,
+  '/ship': `<title>Ship</title><h1>Ship</h1><form method="post" action="/ship"><label>City * <input name="city" required></label><label>Postcode <input name="zip" required></label><label>Company <input name="company"></label><button>Ship it</button></form>`,
   '/keys': `<title>Keys</title><h1>Keys</h1><form method="post" action="/code"><label>Your secret key <input name="k" type="password"></label><label>Note <input name="note"></label><button>Connect</button></form>`,
   '/login': `<title>Login</title><h1>Login</h1><form method="post" action="/login"><label>Email <input name="email" type="email"></label><label>Password <input id="pw" name="pw" type="password"></label><button>Sign in</button></form>
     <button onclick="window.open('https://accounts.google.com/o/oauth2/v2/auth?scope=openid%20email%20profile&client_id=1')">Continue with Google</button>
@@ -150,6 +151,27 @@ try {
     const page = await call('read', { tab });
     assert.match(page.text, /Welcome Ada/);
     assert.match(page.text, /Your password is/);
+  });
+  await check('a detail the form must have is asked once and kept; Can’t is not asked again; what is optional is left', async () => {
+    const answer = async (/** @type {string} */ about, /** @type {boolean} */ ok, /** @type {string} */ value) => {
+      let p;
+      for (let i = 0; i < 60 && !p; i++) { p = (await app.ui.evaluate('window.__asked?.() ?? []')).find((/** @type {any} */ x) => x.asks === about); if (!p) await wait(100); }
+      assert.ok(p, `${about} was not asked`);
+      await invoke('agents:answer', p.id, ok, value);
+    };
+    await app.ui.evaluate(`(() => { let s; keiroid.on('state', (x) => { s = x; }); window.__asked = () => s?.agents.pending ?? []; })()`);
+    const { tab } = await open('https://shop.example/ship');
+    const working = call('account', { tab, do: 'fill' });
+    await answer('City', true, 'London');
+    await answer('Postcode', false, '');
+    const r = await working;
+    assert.ok(!r.error, r.text);
+    assert.match(r.text, /has not given: "Postcode", "Company"/);
+    assert.equal((await invoke('details:get')).find((/** @type {any} */ d) => d.key === 'city').value, 'London');
+    const again = await open('https://other.example/ship');
+    const second = await call('account', { tab: again.tab, do: 'fill' });
+    assert.match(second.text, /Filled in: "City/);
+    assert.ok(!told.includes('London'), 'the agent was told what the user typed');
   });
   const password = () => people.get('ada@mail.example') ?? 'missing';
 

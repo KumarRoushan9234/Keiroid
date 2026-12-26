@@ -21,6 +21,7 @@
     "e2e:parallel": "node test/parallel-e2e.mjs",
     "e2e:sleep": "node test/sleep-e2e.mjs",
     "e2e:minimised": "node test/minimised-e2e.mjs",
+    "e2e:scripts": "node test/scripts-e2e.mjs",
     "e2e:tray": "node test/tray-e2e.mjs",
     "e2e:dialogs": "node test/dialogs-e2e.mjs",
     "e2e:extras": "node test/extras-e2e.mjs",

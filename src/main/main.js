@@ -327,6 +327,7 @@ async function start() {
     await Promise.all([...userSessions.values()].map((s) => clearProfile(s, what)));
   };
   tabOf = (wc) => [...tabs.all.values()].find((t) => t.wc === wc);
+  tabs.peekPinned = () => store.settings.peekPinned;
   tabs.notifies = (tab) => sitePermissions.state(tab.wc.getURL(), ['notifications'], tab.private, tab.id) === 'allow';
   ipcMain.on('keiroid:permission', (event, name) => {
     const kinds = kindsOf(name) ?? KINDS.filter((k) => k === name);
@@ -495,7 +496,7 @@ async function start() {
       },
       always: (id) => alwaysAllow(id),
       knows: (site) => library.knows(site, (url) => siteOf(url, true)),
-      attention: (tabId, message, id, title, answers) => {
+      attention: (tabId, message, id, title, answers, asks) => {
         const out = background || win.isMinimized();
         const away = out || !win.isFocused();
         const page = tabs.get(tabId);
@@ -505,7 +506,7 @@ async function start() {
         else if (!answers) tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
-          ...(answers === 'code' ? { reply: { hint: 'Code', run: (text) => agents.answer(id, true, text) } } : {}),
+          ...(answers === 'code' ? { reply: { hint: asks ?? 'Code', run: (text) => agents.answer(id, true, text) } } : {}),
           answers: answers === 'code' ? [{ label: 'Can’t', run: () => agents.answer(id, false) }] : answers ? [
             { label: 'Allow', run: () => agents.answer(id, true) },
             ...(answers === 'always' ? [{ label: 'Always', run: () => void alwaysAllow(id) }] : []),
@@ -767,6 +768,7 @@ async function start() {
     if (![...tabs.all.values()].some((t) => t.private)) sitePermissions.forgetPrivate();
   });
   shields.on('change', push);
+  shields.allows = (details) => agents.allowsRequest(details);
   shields.on('blocked', (id) => id === tabs.activeId && push());
   agents.on('change', push);
   flows.on('change', push);
@@ -1675,6 +1677,7 @@ async function start() {
     }
     if (store.settings.archiveHours) void features.spaces.archive();
     if (store.settings.closeAgentTabs) agents.closeFinished();
+    void tabs.freezeIdle();
     tabs.layout(false);
   }, 30_000);
   win.on('closed', () => clearInterval(sleepTimer));
