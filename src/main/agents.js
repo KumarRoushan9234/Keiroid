@@ -23,8 +23,9 @@ import * as keiro from './keiro.js';
 import * as lake from './lake.js';
 import { documentReady, runInPage } from './in-page.js';
 import { hasSecrets, markScripted, secretValues, wasScripted } from './secrets.js';
-import { clearSignIn, copySignIn, googleSignedIn } from './signins.js';
+import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.js';
 import { AccountError } from './accounts.js';
+import { cleanCode, codeMail } from '../shared/codes.js';
 import { extraGoogleAccess, googlePrivate, isPayment, isSensitiveSite } from '../shared/hands-off.js';
 import { isGoogleAccounts, siteOf as wholeSite } from '../shared/privacy.js';
 import { asContext, pageCall, readPage } from './reader.js';
@@ -74,6 +75,9 @@ class Refused extends Error {}
 const GOOGLE_SIGN_IN = 'accounts.google.com';
 /** Passwords filled for agents, kept out of everything they read after that. */
 const FILLED_KEPT = 50;
+/** How long to look for a code in the mail before asking the user for it, and how often. */
+const MAIL_WAIT_MS = 40_000;
+const MAIL_EVERY_MS = 3000;
 
 const AsyncFunction = /** @type {FunctionConstructor} */ (Object.getPrototypeOf(async () => {}).constructor);
 /** Whether a script is one expression, so run_js can return it. Only parsed here, never run. @param {string} code */
@@ -99,7 +103,7 @@ function asExpression(code) {
  * @property {(query: string) => { title: string, url: string }[]} history
  * @property {(del: { urls?: string[], host?: string, range?: string }) => number} deleteHistory  Full control only; returns how many entries went.
  * @property {() => { name: string, url: string, state: string, file: string }[]} downloads
- * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always') => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too); without, only they can do it, so the window comes up on this tab.
+ * @property {(tabId: number, message: string, id: string, title?: string, answers?: 'once' | 'always' | 'code') => void} attention  Tell the user an agent needs them. With answers it is a question, answered on the notification without the window or tab opening ('always' offers Always too, 'code' a box to type a code in); without, only they can do it, so the window comes up on this tab.
  * @property {(id: string) => void} [resolved]  That request was answered: take its notification down.
  */
 
@@ -200,11 +204,13 @@ export class Agents extends EventEmitter {
     /** @type {NodeJS.Timeout | undefined} */
     this.saveTimer = undefined;
     /**
-     * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent).
+     * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent). code: they type a sign-in code.
      * once: asked every time, so there is no Always. until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
-     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff' | 'code', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
      */
     this.pending = new Map();
+    /** Mails whose code was used, or turned down. @type {Set<string>} */
+    this.usedMails = new Set();
   }
 
   /**
@@ -232,6 +238,52 @@ export class Agents extends EventEmitter {
     } catch (error) {
       throw error instanceof AccountError ? new Refused(error.message) : error;
     }
+  }
+
+  /**
+   * Fill in the code a site sent: from the user's Gmail when they allow that, otherwise they type it on the notification or
+   * in the bar. The agent only hears that it is in. @param {import('./tabs.js').Tab} t @param {string} agent @param {'email' | 'phone' | 'app'} from
+   */
+  async signInCode(t, agent, from) {
+    const url = t.wc.getURL();
+    if (!/^https:/.test(url) || isLocalDev(url)) throw new Refused('account works on https sites only: anyone on the way could read what is filled in here.');
+    const site = siteOf(url);
+    await this.approve(t, agent, `fill in the code from ${site}`);
+    await this.cleanForUser(t);
+    try {
+      const { length } = await this.accounts.codeSpot(t.wc);
+      let code = from === 'email' && this.store.settings.mailCodes && !isSensitiveSite(site) ? await this.mailedCode(t, agent, site, length) : '';
+      while (!code) {
+        const { done, note } = await this.askUser(t, agent, `type the code ${site} sent${{ email: ' by email', phone: ' to your phone', app: '. It is in your authenticator app' }[from]}`, 'code');
+        if (!done) throw new Refused('The user did not give the code (they cancelled, or time ran out). Ask them in your reply how to go on.');
+        code = cleanCode(note);
+        if (length && code.length !== length) code = '';
+      }
+      const { origin } = new URL(url);
+      if (new URL(t.wc.getURL()).origin !== origin) throw new Refused('The page went to another site while waiting. Call read again.');
+      await this.accounts.putCode(t.wc, origin, code);
+      return 'The code is filled in; you never see it. If the page does not go on by itself, click its button. If the site says the code is wrong, make it send a new one and call this again.';
+    } catch (error) {
+      throw error instanceof AccountError ? new Refused(error.message) : error;
+    }
+  }
+
+  /**
+   * The code this site just mailed the user, or ''. Only a mail the site itself sent is used without a question.
+   * @param {import('./tabs.js').Tab} t @param {string} agent @param {string} site @param {number} length
+   */
+  async mailedCode(t, agent, site, length) {
+    if (!(await googleSignedIn())) return '';
+    for (const until = Date.now() + MAIL_WAIT_MS; Date.now() < until && !this.paused && !t.wc.isDestroyed(); await sleep(MAIL_EVERY_MS)) {
+      const mails = await unreadMail();
+      if (!mails) return '';
+      const found = codeMail(mails, site, { now: Date.now(), length, used: (id) => this.usedMails.has(id) });
+      if (!found) continue;
+      this.usedMails.add(found.mail.id);
+      if (found.sure || await this.ask(t, agent, `use the code that ${found.mail.email} mailed you, on ${site}`, { once: true })) return found.code;
+      return '';
+    }
+    return '';
   }
 
   /** Lends the agent profile the user's Google sign-in, for "Continue with Google" only (see googleClosed). @param {import('./tabs.js').Tab} t @param {string} agent */
@@ -706,7 +758,7 @@ export class Agents extends EventEmitter {
 
   /** Who fills a protected field in. */
   whoFills() {
-    return this.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a card or a code, call handoff.' : 'Ask the user to fill it in.';
+    return this.handsOff ? 'Use the account tool: it fills passwords in without showing them. For a sign-in code, use do=code. For a card, call handoff.' : 'Ask the user to fill it in.';
   }
 
   /** Take what is in a page's secret fields out of a tool's answer. @param {number | undefined} tabId @param {any} result */
@@ -743,6 +795,15 @@ export class Agents extends EventEmitter {
    * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
    */
   handoff(tab, agent, action, cleared) {
+    return this.askUser(tab, agent, action, 'handoff', cleared);
+  }
+
+  /**
+   * Wait for the user to do something: in the tab (a handoff, which leaves the tab to them), or type a code, which comes back as the note.
+   * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {'handoff' | 'code'} kind @param {() => Promise<boolean>} [cleared]
+   * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
+   */
+  askUser(tab, agent, action, kind, cleared) {
     const id = crypto.randomUUID();
     const started = Date.now();
     const answered = new Promise((resolve) => {
@@ -750,7 +811,7 @@ export class Agents extends EventEmitter {
       let poll;
       let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
       const request = {
-        id, tabId: tab.id, agent, action, kind: /** @type {const} */ ('handoff'), site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
+        id, tabId: tab.id, agent, action, kind, site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
         extend: () => {
           request.until = Math.min(request.until + HANDOFF_EXTEND_MS, started + HANDOFF_MAX_MS);
           clearTimeout(timer);
@@ -760,7 +821,7 @@ export class Agents extends EventEmitter {
       };
       this.pending.set(id, request);
       if (cleared) poll = setInterval(() => void cleared().then((done) => done && this.answer(id, true), () => {}), 1000);
-      if (this.control) this.control.attention(tab.id, sentence(action), id, `${agent} needs you`);
+      if (this.control) this.control.attention(tab.id, sentence(action), id, `${agent} needs you`, kind === 'code' ? 'code' : undefined);
       else this.tabs.activate(tab.id);
       this.changed();
     });
@@ -777,10 +838,10 @@ export class Agents extends EventEmitter {
     return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`;
   }
 
-  /** "More time" on a handoff. @param {string} id */
+  /** "More time" on a handoff or a code. @param {string} id */
   extend(id) {
     const request = this.pending.get(id);
-    if (request?.kind !== 'handoff' || !request.extend) return;
+    if (!request?.extend) return;
     request.extend();
     this.changed();
   }
@@ -1233,12 +1294,12 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('account', {
-      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button.',
-      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google']), username: z.string().max(200).optional().describe('login: which saved login, when there are several') },
-    }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username }, agent, ctx) => {
+      description: 'Sign in, sign up or fill a form for the user; you never see passwords. login: fill the saved login into the sign-in form on this page. signup: fill a new account form with the user\'s details and a new saved password. fill: put the user\'s details in any form. google: call it before you click a site\'s "Continue with Google" button. code: fill in the one-time code the site just sent the user.',
+      inputSchema: { tab, do: z.enum(['login', 'signup', 'fill', 'google', 'code']), username: z.string().max(200).optional().describe('login: which saved login, when there are several'), from: z.enum(['email', 'phone', 'app']).optional().describe('code: where the site sent it (default email); app is an authenticator app') },
+    }, guarded('account', (a) => a.do, async ({ tab: id, do: what, username, from }, agent, ctx) => {
       const t = await this.usableTab(id);
       if (!this.handsOff) throw new Refused('The user has hands-off turned off. Call handoff for sign-ins.');
-      const said = await this.account(t, agent, what, username);
+      const said = what === 'code' ? await this.signInCode(t, agent, from ?? 'email') : await this.account(t, agent, what, username);
       ctx.target = siteOf(t.wc.getURL());
       return text(said);
     }));

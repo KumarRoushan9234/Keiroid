@@ -111,6 +111,8 @@
 
   w.__keiroSecrets = {
     isSecret,
+    /** A code goes in this field, whatever its label says. @param {Element} el */
+    protect: (el) => { ever.add(el); },
     /** Every field on the page, for form-fill.js. */
     inputs: () => roots().flatMap((root) => [...root.querySelectorAll('input, textarea, select')]),
     /** Whether this page has, or had since it loaded, a secret field. */

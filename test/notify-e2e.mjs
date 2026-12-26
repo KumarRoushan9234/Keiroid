@@ -1,8 +1,12 @@
 // Questions answered on the system notification alone: Allow, Always and Deny do their work, the window stays minimised and no
 // tab opens. The notifications are caught inside the app, so none reaches the screen: npm run e2e:notify
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -14,11 +18,19 @@ const site = http.createServer((_req, res) => {
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const { port } = /** @type {net.AddressInfo} */ (site.address());
+const keys = fs.mkdtempSync(path.join(os.tmpdir(), 'keiroid-cert-'));
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=test', '-keyout', path.join(keys, 'k.pem'), '-out', path.join(keys, 'c.pem')], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+const safe = https.createServer({ key: fs.readFileSync(path.join(keys, 'k.pem')), cert: fs.readFileSync(path.join(keys, 'c.pem')) }, (_req, res) => {
+  res.setHeader('Content-Type', 'text/html');
+  res.end('<!doctype html><title>Code</title><h1>Check your phone</h1><label>Verification code <input id="code"></label>');
+});
+await new Promise((resolve) => safe.listen(0, '127.0.0.1', () => resolve(undefined)));
+const safePort = /** @type {net.AddressInfo} */ (safe.address()).port;
 const inspectPort = await new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port: p } = /** @type {net.AddressInfo} */ (s.address()); s.close(() => resolve(p)); }); });
 
 process.env.KEIRO_SYSTEM_NOTIFICATIONS = '1';
-const app = await launch({ shields: false, httpsUpgrade: false, agentTools: 'all', agentControl: 'auto', siteRules: { 'asks.localhost': 'ask' } },
-  [`--inspect=127.0.0.1:${inspectPort}`, '--host-resolver-rules=MAP *.localhost 127.0.0.1', '--use-fake-device-for-media-stream']);
+const app = await launch({ shields: false, httpsUpgrade: false, agentTools: 'all', agentControl: 'auto', handsOff: true, siteRules: { 'asks.localhost': 'ask' } },
+  [`--inspect=127.0.0.1:${inspectPort}`, `--host-resolver-rules=MAP *.localhost 127.0.0.1, MAP shop.example:443 127.0.0.1:${safePort}`, '--ignore-certificate-errors', '--use-fake-device-for-media-stream']);
 const client = new Client({ name: 'notify-e2e', version: '1.0.0' });
 let failed = 0;
 const check = async (/** @type {string} */ name, /** @type {() => Promise<unknown>} */ fn) => {
@@ -110,6 +122,20 @@ try {
     assert.equal(await total(), '4');
     assert.equal(await main('return shown.length'), 0, 'asked again');
   });
+  await check('a sign-in code is typed on the notification', async () => {
+    const at = Number(/Tab (\d+)/i.exec((await call('open', { url: 'https://shop.example/' })).text)?.[1]);
+    const before = await view();
+    const working = call('account', { tab: at, do: 'code', from: 'phone' });
+    for (let i = 0; i < 80 && !(await main('return shown.length')); i++) await wait(100);
+    assert.deepEqual(await main('const n = shown[0]; return [n.hasReply, n.replyPlaceholder, n.actions.map((a) => a.text)]'), [true, 'Code', ['Can’t']]);
+    await main("shown.shift().emit('reply', { reply: '739 184' })");
+    const result = await working;
+    assert.ok(!result.error, result.text);
+    assert.deepEqual(await view(), before, 'the window or its tab changed');
+    const shop = await app.connect((/** @type {{ url: string }} */ t) => t.url === 'https://shop.example/');
+    assert.equal(await shop.evaluate('code.value'), '739184');
+    assert.ok(!result.text.includes('739'));
+  });
   await check('a site asking for the camera: This time, on the notification', async () => {
     await main('electron.BaseWindow.getAllWindows()[0].restore()');
     await invoke('nav:go', `http://meet.localhost:${port}/`);
@@ -126,6 +152,8 @@ try {
   ws.close();
   await app.stop();
   site.close();
+  safe.close();
+  fs.rmSync(keys, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

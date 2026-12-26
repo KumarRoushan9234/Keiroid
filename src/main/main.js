@@ -465,7 +465,8 @@ async function start() {
         if (!answers) tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
-          answers: answers ? [
+          ...(answers === 'code' ? { reply: { hint: 'Code', run: (text) => agents.answer(id, true, text) } } : {}),
+          answers: answers === 'code' ? [{ label: 'Can’t', run: () => agents.answer(id, false) }] : answers ? [
             { label: 'Allow', run: () => agents.answer(id, true) },
             ...(answers === 'always' ? [{ label: 'Always', run: () => void alwaysAllow(id) }] : []),
             { label: 'Deny', run: () => agents.answer(id, false) },
@@ -476,7 +477,9 @@ async function start() {
             if (Date.now() - tabs.switchedAt > USER_SWITCH_WINS_MS) tabs.activate(tabId);
           } }] });
         if (!away) return;
-        if (!(answers && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
+        // Linux notifications have no box to type in.
+        const onNotice = answers && !(answers === 'code' && process.platform === 'linux');
+        if (!(onNotice && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
           if (background) setBackground(false, 'attention: Show');
           if (win.isMinimized()) win.restore();
         }

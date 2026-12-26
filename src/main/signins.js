@@ -2,6 +2,11 @@
 // site are copied into the agent profile. The agent never sees history, bookmarks or saved passwords, and other sites stay signed out.
 import { session } from 'electron';
 import { cookieBelongsTo } from '../shared/agent-rules.js';
+import { readFeed } from '../shared/codes.js';
+
+const MAIL_FEED = 'https://mail.google.com/mail/feed/atom';
+const MAIL_TIMEOUT_MS = 10_000;
+const MAIL_CHARS = 500_000;
 
 /** Copies the user's cookies for a site into the agent profile. Returns how many. @param {string} site */
 export async function copySignIn(site) {
@@ -29,6 +34,20 @@ export async function copySignIn(site) {
 /** Whether the user is signed in to Google in Keiroid. */
 export async function googleSignedIn() {
   return (await session.fromPartition('persist:main').cookies.get({ domain: 'google.com' })).some((c) => c.name === 'SID' || c.name === '__Secure-3PSID');
+}
+
+/**
+ * The user's newest unread mails, by sender, title and first line: Gmail's own feed, so nothing is opened or marked read.
+ * Null when it can't be read. Only for finding a sign-in code; never given to an agent.
+ */
+export async function unreadMail() {
+  try {
+    const res = await session.fromPartition('persist:main').fetch(MAIL_FEED, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(MAIL_TIMEOUT_MS) });
+    const xml = res.ok ? (await res.text()).slice(0, MAIL_CHARS) : '';
+    return xml.includes('<feed') ? readFeed(xml) : null;
+  } catch {
+    return null; // offline, or Google wants a new sign-in: the user types the code
+  }
 }
 
 /** Sign agents out of a site: its cookies and stored data leave the agent profile. @param {string} origin */

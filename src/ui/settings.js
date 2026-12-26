@@ -410,7 +410,8 @@ function handsOff(s) {
         deleteButton(() => call('accounts:forget', a.id).then(load, fail)))))), fail);
   load();
   return [
-    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'), s.handsOff ? fields : null),
+    group('Hands-off', row('Sign in, sign up and fill forms without asking', switchButton(s.handsOff, () => set({ handsOff: !s.handsOff })), 'Banks, mail and paying still ask'),
+      s.handsOff ? row('Find sign-in codes in your Gmail', switchButton(s.mailCodes, () => set({ mailCodes: !s.mailCodes })), 'Otherwise you type them') : null, s.handsOff ? fields : null),
     group('Accounts agents made', made),
   ];
 }

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codePlan } from '../shared/codes.js';
 import { detailsPlan, loginPlan, makePassword, signupPlan } from '../shared/hands-off.js';
 import { runInPage } from './in-page.js';
 import { GUARD_FILE, GUARD_WORLD } from './secrets.js';
@@ -20,6 +21,8 @@ const DAY_MS = 24 * 3_600_000;
 /** What to tell the agent instead of filling. */
 export class AccountError extends Error {}
 
+/** A field's number, what goes in it, and what that is. @typedef {[number, string, 'text' | 'password' | 'code']} Value */
+
 /** @type {string | undefined} */
 let code;
 
@@ -33,7 +36,7 @@ function onForms(wc, call) {
 const fieldsOf = (wc) => onForms(wc, 'fields()');
 
 /**
- * @param {Electron.WebContents} wc @param {string} origin @param {[number, string, boolean][]} values
+ * @param {Electron.WebContents} wc @param {string} origin @param {Value[]} values
  * @returns {Promise<number[]>} the fields that took their value
  */
 async function fill(wc, origin, values) {
@@ -102,10 +105,10 @@ export class Accounts {
     const plan = loginPlan(await fieldsOf(wc));
     if (!plan) throw new AccountError('There is no sign-in form on this page. Open the sign-in page first.');
     const { password } = this.vault.reveal(login.id);
-    /** @type {[number, string, boolean][]} */
+    /** @type {Value[]} */
     const values = [];
-    if (plan.user !== null && login.username) values.push([plan.user, login.username, false]);
-    if (plan.password !== null) values.push([plan.password, password, true]);
+    if (plan.user !== null && login.username) values.push([plan.user, login.username, 'text']);
+    if (plan.password !== null) values.push([plan.password, password, 'password']);
     const done = await fill(wc, loginOrigin(url), values);
     if (plan.password !== null && !done.includes(plan.password)) throw new AccountError('The password field did not take the password. Ask the user with handoff.');
     this.note(url, login.username, agent, false);
@@ -134,8 +137,8 @@ export class Accounts {
     const plan = signupPlan(await fieldsOf(wc), details);
     if (!plan) throw new AccountError('This form changes the password of an account that exists. Ask the user with handoff.');
     if (!plan.values.length && !plan.passwords.length) throw new AccountError('There is no sign-up form on this page. Open the sign-up page first.');
-    /** @type {[number, string, boolean][]} */
-    const values = plan.values.map(([i, value]) => [i, value, false]);
+    /** @type {Value[]} */
+    const values = plan.values.map(([i, value]) => [i, value, 'text']);
     let password = '';
     if (plan.passwords.length) {
       const username = plan.username || details.email;
@@ -148,18 +151,36 @@ export class Accounts {
       }
       if (!again) this.vault.save(url, username, password);
       this.note(url, again?.username ?? username, agent, true);
-      for (const i of plan.passwords) values.push([i, password, true]);
+      for (const i of plan.passwords) values.push([i, password, 'password']);
     }
     const done = await fill(wc, loginOrigin(url), values);
     if (plan.passwords.some((i) => !done.includes(i))) throw new AccountError('A password field did not take the new password. Read the page, then call do=signup again.');
     return { said: `${filledText(plan)}${plan.passwords.length ? ' A new password is filled in and saved in the user’s passwords; you never see it.' : ' There is no password field on this step.'} Fill in what is left yourself, then send the form.`, secret: password };
   }
 
+  /**
+   * Where a one-time code goes on this page, closed to agents from here on. @param {Electron.WebContents} wc
+   */
+  async codeSpot(wc) {
+    const plan = codePlan(await fieldsOf(wc));
+    if (!plan) throw new AccountError('There is no field for a code on this page. Make the site send one first. For a card, call handoff.');
+    await onForms(wc, `protect(${JSON.stringify(plan.into)})`);
+    return plan;
+  }
+
+  /** Put a code in. The page may have drawn itself again since it was looked at. @param {Electron.WebContents} wc @param {string} origin @param {string} code */
+  async putCode(wc, origin, code) {
+    const { into, length } = await this.codeSpot(wc);
+    if (length && code.length !== length) throw new AccountError(`The site wants a code of ${length} characters. Call this again.`);
+    const done = await fill(wc, origin, into.map((i, at) => [i, length ? code[at] : code, 'code']));
+    if (!done.length) throw new AccountError('The field did not take the code. Read the page, then call this again.');
+  }
+
   /** Fill any form with the user's details. @param {Electron.WebContents} wc @returns {Promise<{ said: string, secret: string }>} */
   async form(wc) {
     const plan = detailsPlan(await fieldsOf(wc), this.details());
     if (!plan.values.length) throw new AccountError(plan.missing.length ? `The user has not given: ${plan.missing.join(', ')}. Ask them.` : 'No field here asks for the user’s details.');
-    await fill(wc, loginOrigin(wc.getURL()), plan.values.map(([i, value]) => [i, value, false]));
+    await fill(wc, loginOrigin(wc.getURL()), plan.values.map(([i, value]) => [i, value, 'text']));
     return { said: `${filledText(plan)} Fill in what is left yourself.`, secret: '' };
   }
 }

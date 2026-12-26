@@ -718,9 +718,10 @@ function renderAgentBar() {
   const bar = $('agent-bar');
   const tab = activeTab();
   const request = state.agents.pending.find((p) => p.tabId === tab?.id) ?? state.agents.pending[0];
-  bar.classList.toggle('handoff', request?.kind === 'handoff');
+  const waits = request?.kind === 'handoff' || request?.kind === 'code';
+  bar.classList.toggle('handoff', waits);
   stopApprovalClock();
-  if (request?.kind === 'handoff') {
+  if (waits) {
     bar.hidden = false;
     renderHandoff(bar, request, request.tabId === tab?.id);
     return;
@@ -776,14 +777,17 @@ function stopHandoffClock() {
 
 /**
  * The handoff bar: what the agent needs, time left, a note back to it, More time, Can't, Done.
- * Built once per request, then only its parts change, so a note being typed survives updates.
+ * A sign-in code is typed in the same bar, whatever tab is open. Built once per request, then only its parts change, so what
+ * is being typed survives updates.
  */
 function renderHandoff(bar, request, here) {
   if (bar.dataset.id !== request.id) {
     stopHandoffClock();
     bar.dataset.id = request.id;
-    const note = h('input', { class: 'note', maxlength: 500, spellcheck: false, placeholder: 'Note for the agent', 'aria-label': 'Note for the agent',
-      onkeydown: (e) => { if (e.key === 'Enter') call('agents:answer', request.id, true, note.value); } });
+    const code = request.kind === 'code';
+    const label = code ? 'Code' : 'Note for the agent';
+    const note = h('input', { class: code ? 'note code' : 'note', maxlength: code ? 20 : 500, spellcheck: false, autocomplete: 'off', placeholder: label, 'aria-label': label,
+      onkeydown: (e) => { if (e.key === 'Enter' && (!code || note.value.trim())) call('agents:answer', request.id, true, note.value); } });
     bar.replaceChildren(
       h('span', { class: 'hand', icon: 'handWave' }),
       h('span', { class: 'what' }, h('span', { class: 'task', title: request.action }, `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`),
@@ -799,8 +803,9 @@ function renderHandoff(bar, request, here) {
   const others = state.agents.pending.length - 1;
   bar.querySelector('.where').textContent = [request.site, request.auto ? 'continues by itself when done' : '', others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join('');
   const go = bar.querySelector('.go');
-  go.textContent = here ? 'Done' : 'Show tab';
-  go.onclick = here ? () => call('agents:answer', request.id, true, bar.querySelector('.note').value) : () => call('tab:activate', request.tabId);
+  const code = request.kind === 'code';
+  go.textContent = code ? 'Fill in' : here ? 'Done' : 'Show tab';
+  go.onclick = code ? () => { const { value } = bar.querySelector('.note'); if (value.trim()) call('agents:answer', request.id, true, value); } : here ? () => call('agents:answer', request.id, true, bar.querySelector('.note').value) : () => call('tab:activate', request.tabId);
   bar.querySelector('.more').disabled = !request.until || request.until - request.started >= HANDOFF_MAX_MS;
   const tick = () => {
     const left = bar.querySelector('.left');

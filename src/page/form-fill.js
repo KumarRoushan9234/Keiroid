@@ -50,6 +50,10 @@
   }
 
   w.__keiroForms = {
+    /** Keep agents out of the fields a code goes in, before there is one. @param {number[]} into */
+    protect(into) {
+      for (const i of into) if (shown[i]) w.__keiroSecrets.protect(shown[i]);
+    },
     /** The fields on the page, without what is in them. */
     fields() {
       const at = [scrollX, scrollY];
@@ -63,13 +67,13 @@
     /**
      * Fill fields from the last report, only on the site they were meant for. A password only goes in a field that still
      * hides what is typed. Returns the numbers of the fields that took their value.
-     * @param {string} origin @param {[number, string, boolean][]} values  number, value, whether it is a password
+     * @param {string} origin @param {[number, string, 'text' | 'password' | 'code'][]} values  number, value, what it is
      */
     fill(origin, values) {
       if (location.origin !== origin) return null;
-      return values.filter(([i, value, password]) => {
+      return values.filter(([i, value, kind]) => {
         const el = shown[i];
-        if (!el?.isConnected || el.ownerDocument.defaultView?.origin !== origin || (password ? el.type !== 'password' : w.__keiroSecrets.isSecret(el))) return false;
+        if (!el?.isConnected || el.ownerDocument.defaultView?.origin !== origin || (kind === 'password' ? el.type !== 'password' : kind === 'text' && w.__keiroSecrets.isSecret(el))) return false;
         return put(el, value);
       }).map(([i]) => i);
     },

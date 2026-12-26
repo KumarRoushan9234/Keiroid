@@ -13,6 +13,7 @@ import { addNotice, sendSystem } from '../shared/notices.js';
  * @property {{ label: string, run: () => void }[]} [actions]
  * @property {() => void} [open]  What a click on the system notification itself does; without it, the first action.
  * @property {{ label: string, run: () => void }[]} [answers]  Buttons on the system notification, so it can be answered without opening the window.
+ * @property {{ hint: string, run: (text: string) => void }} [reply]  A box to type in on the system notification (Windows and macOS).
  * @property {boolean} [sticky]  Stays until closed.
  * @property {boolean} [system]  Worth a system notification even with "important only".
  * @property {boolean} [quiet]  Not in the corner: the window already shows it (the agent bar). The system notification still goes out.
@@ -65,6 +66,7 @@ export class Notices {
         title: notice.title || this.options.appName, body: notice.body, icon: this.options.icon,
         silent: notice.kind === 'info' || notice.kind === 'success', timeoutType: urgent ? 'never' : 'default',
         actions: (input.answers ?? []).map(({ label }) => ({ type: /** @type {const} */ ('button'), text: label })),
+        ...(input.reply ? { hasReply: true, replyPlaceholder: input.reply.hint } : {}),
       });
       const held = input.key ?? id;
       // The same thing again replaces its notification instead of piling up in the action centre.
@@ -80,6 +82,11 @@ export class Notices {
       system.on('action', (details) => {
         forget();
         input.answers?.[details.actionIndex]?.run();
+        this.close(id);
+      });
+      system.on('reply', (details) => {
+        forget();
+        input.reply?.run(details.reply);
         this.close(id);
       });
       system.on('close', forget);

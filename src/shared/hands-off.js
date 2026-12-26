@@ -111,7 +111,8 @@ const TEXT_TYPES = new Set(['text', 'email', 'tel', 'date', '', 'textarea', 'sel
 /** Labels longer than this are questions, not names of a detail. */
 const LABEL_CHARS = 40;
 
-const plain = (/** @type {string} */ s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+/** Lower-case words: "otpCode" and "otp_code" are both "otp code". */
+export const plain = (/** @type {string} */ s) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
 
 /** The detail a field asks for, or ''. @param {FormField} f @returns {DetailKey | 'fullName' | ''} */
 export function detailFor(f) {
