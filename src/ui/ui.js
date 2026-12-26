@@ -6,6 +6,7 @@ import { initFind } from './find.js';
 import { initPalette } from './palette.js';
 import { downloadsPanel } from './downloads.js';
 import { askPanel } from './ask.js';
+import { answers, drawHandoff, runDown, sentence, stopHandoff, timeLeft } from './waiting.js';
 
 import { switchButton } from './controls.js';
 import { foldConsole } from '../shared/devlog.js';
@@ -717,29 +718,29 @@ function stopApprovalClock() {
 function renderAgentBar() {
   const bar = $('agent-bar');
   const tab = activeTab();
-  const request = state.agents.pending.find((p) => p.tabId === tab?.id) ?? state.agents.pending[0];
+  // What ran out of time waits in the Agents panel, and here only in its own tab.
+  const open = state.agents.pending.filter((p) => !p.parked);
+  const request = state.agents.pending.find((p) => p.tabId === tab?.id) ?? open[0];
+  const others = state.agents.pending.length - 1;
+  const more = others > 0 ? h('button', { class: 'link', onclick: () => state.panel !== 'agents' && call('panel', 'agents') }, `${others} more waiting`) : null;
   const waits = request?.kind === 'handoff' || request?.kind === 'code';
   bar.classList.toggle('handoff', waits);
   stopApprovalClock();
   if (waits) {
     bar.hidden = false;
-    renderHandoff(bar, request, request.tabId === tab?.id);
+    drawHandoff(bar, request, { here: request.tabId === tab?.id, more });
     return;
   }
-  stopHandoffClock();
-  delete bar.dataset.id;
+  stopHandoff(bar);
   if (request) {
     bar.hidden = false;
-    const others = state.agents.pending.length - 1;
-    const what = `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`;
+    const what = sentence(request.action);
     bar.replaceChildren(.../** @type {Node[]} */ ([
       h('span', { class: 'hand', icon: 'hand' }),
       h('span', { class: 'what' }, h('span', { class: 'task', title: what }, what),
-        h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), [request.site, others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join(''))),
+        h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), request.site ? ` · ${request.site}` : '', more ? ' · ' : '', more)),
       h('span', { class: 'left', role: 'timer', title: 'Auto-denies when the time runs out' }),
-      h('button', { class: 'btn primary', onclick: () => call('agents:answer', request.id, true) }, 'Allow'),
-      request.site && !request.once ? h('button', { class: 'btn', title: `Always allow on ${request.site}`, onclick: () => call('agents:always', request.id).then((site) => site && toast(`Always allowed on ${site}`)) }, 'Always') : null,
-      h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false) }, 'Deny'),
+      ...answers(request, toast),
     ].filter(Boolean)));
     // Countdown to the automatic denial, so the user knows how long the request stays open.
     const tick = () => {
@@ -754,69 +755,6 @@ function renderAgentBar() {
     return;
   }
   bar.hidden = true;
-}
-
-/** Minutes and seconds left: "2:41". @param {number} ms */
-const timeLeft = (ms) => {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
-const LOW_MS = 30_000;
-/** The line along the bottom of the bar: the share of the time still left. */
-const runDown = (bar, ms, request) => {
-  const whole = request.until - (request.started ?? request.until - 1);
-  bar.style.setProperty('--left', String(Math.min(1, Math.max(0, ms / whole))));
-  bar.classList.toggle('low', ms < LOW_MS);
-};
-const HANDOFF_MAX_MS = 15 * 60_000;
-let handoffClock = 0;
-function stopHandoffClock() {
-  clearInterval(handoffClock);
-  handoffClock = 0;
-}
-
-/**
- * The handoff bar: what the agent needs, time left, a note back to it, More time, Can't, Done.
- * A sign-in code is typed in the same bar, whatever tab is open. Built once per request, then only its parts change, so what
- * is being typed survives updates.
- */
-function renderHandoff(bar, request, here) {
-  if (bar.dataset.id !== request.id) {
-    stopHandoffClock();
-    bar.dataset.id = request.id;
-    const code = request.kind === 'code';
-    const label = code ? 'Code' : 'Note for the agent';
-    const note = h('input', { class: code ? 'note code' : 'note', maxlength: code ? 20 : 500, spellcheck: false, autocomplete: 'off', placeholder: label, 'aria-label': label,
-      onkeydown: (e) => { if (e.key === 'Enter' && (!code || note.value.trim())) call('agents:answer', request.id, true, note.value); } });
-    bar.replaceChildren(
-      h('span', { class: 'hand', icon: 'handWave' }),
-      h('span', { class: 'what' }, h('span', { class: 'task', title: request.action }, `${request.action.charAt(0).toUpperCase()}${request.action.slice(1)}`),
-        h('span', { class: 'from' }, h('span', { class: 'who' }, request.agent), h('span', { class: 'where' }))),
-      h('span', { class: 'left', role: 'timer', title: 'Time left' }),
-      note,
-      h('button', { class: 'btn more', title: 'Three more minutes', onclick: () => call('agents:extend', request.id) }, 'More time'),
-      h('button', { class: 'btn', onclick: () => call('agents:answer', request.id, false, note.value) }, 'Can’t'),
-      h('button', { class: 'btn primary go' }),
-    );
-    if (here) note.focus({ preventScroll: true });
-  }
-  const others = state.agents.pending.length - 1;
-  bar.querySelector('.where').textContent = [request.site, request.auto ? 'continues by itself when done' : '', others > 0 ? `${others} more waiting` : ''].filter(Boolean).map((x) => ` · ${x}`).join('');
-  const go = bar.querySelector('.go');
-  const code = request.kind === 'code';
-  go.textContent = code ? 'Fill in' : here ? 'Done' : 'Show tab';
-  go.onclick = code ? () => { const { value } = bar.querySelector('.note'); if (value.trim()) call('agents:answer', request.id, true, value); } : here ? () => call('agents:answer', request.id, true, bar.querySelector('.note').value) : () => call('tab:activate', request.tabId);
-  bar.querySelector('.more').disabled = !request.until || request.until - request.started >= HANDOFF_MAX_MS;
-  const tick = () => {
-    const left = bar.querySelector('.left');
-    if (!left || !request.until) return;
-    const ms = request.until - Date.now();
-    left.textContent = timeLeft(ms);
-    runDown(bar, ms, request);
-  };
-  tick();
-  stopHandoffClock();
-  handoffClock = setInterval(tick, 1000);
 }
 
 // ---------- side panel ----------
@@ -925,11 +863,22 @@ function agentsPanel() {
     a.enabled && !a.connected.length && a.paused ? h('div', { class: 'row' }, 'Paused', h('button', { class: 'btn primary', onclick: () => call('agents:pause', false) }, 'Resume')) : null,
     tab && tab.owner === 'user' && /^https?:/.test(tab.url) && state.settings.agentControl === 'ask'
       ? h('div', { class: 'row' }, h('span', {}, 'Share this tab'), switchButton(tab.shared, () => call('tab:share', tab.id, !tab.shared))) : null,
+    needsYou(a.pending),
     a.enabled && !a.connected.length && !hasAgentTabs ? h('div', { class: 'empty' }, 'No agents connected') : null,
     a.enabled && !a.connected.length ? h('button', { class: 'btn', onclick: () => call('settings:open', 'agents') }, 'Connect apps') : null,
     agentTabRows(),
     timeline(),
   );
+}
+
+/** Everything agents are waiting for you to answer or do, oldest first. */
+function needsYou(pending) {
+  if (!pending.length) return null;
+  return h('div', { class: 'section needs' }, h('h3', {}, 'Needs you'), ...pending.map((r) => h('div', { class: 'need' },
+    h('span', { class: 'what' }, h('span', { class: 'task', title: sentence(r.action) }, sentence(r.action)), h('span', { class: 'from' }, [r.agent, r.site].filter(Boolean).join(' · '))),
+    h('span', { class: 'actions' }, ...(r.kind === 'approve' ? answers(r, toast) : [
+      h('button', { class: 'btn primary', onclick: () => call('tab:activate', r.tabId) }, 'Show'),
+      h('button', { class: 'btn', onclick: () => call('agents:answer', r.id, false) }, 'Can’t')])))));
 }
 
 // ---------- agent timeline ----------

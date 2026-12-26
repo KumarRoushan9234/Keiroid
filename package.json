@@ -25,6 +25,7 @@
     "e2e:bridge": "node test/bridge-e2e.mjs",
     "e2e:permissions": "node test/permissions-e2e.mjs",
     "e2e:notify": "node test/notify-e2e.mjs",
+    "e2e:waiting": "node test/waiting-e2e.mjs",
     "e2e:installed": "node test/installed-e2e.mjs",
     "typecheck": "tsc -p .",
     "check": "npm run typecheck && npm test && node scripts/check-brand.mjs && node scripts/check-design.mjs",

@@ -44,7 +44,10 @@ const AGENT_TAB_CAP = 6;
 const ACT_DEADLINE_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const LOAD_GRACE_MS = 3000;
-const HANDOFF_TIMEOUT_MS = 180_000;
+const HANDOFF_TIMEOUT_MS = Number(process.env.KEIRO_HANDOFF_MS) || 180_000;
+/** What an agent hears when the user is away. */
+const LATER = 'The user hasn’t come to it yet. It stays open for them: leave this tab alone, go on with anything else, and tell them what is waiting. You will be told with a later call once it is done, also in a new session.';
+const ANSWERED_MAX = 50;
 /** A dialog open this long into a tool's work ends the call: the page is frozen until someone answers it. */
 const DIALOG_GRACE_MS = 300;
 /** These don't end when a dialog opens: they answer it, wait for the person, or run other tools that report it. */
@@ -178,6 +181,8 @@ export class Agents extends EventEmitter {
     this.paused = false;
     /** Handoffs an agent started without waiting, by short id: wait with handoff=id collects the answer. Only its own connection may collect it. @type {Map<string, { asked: Promise<{ done: boolean, note: string }>, connId: string }>} */
     this.handoffs = new Map();
+    /** Handoffs the user finished after their agent stopped waiting. @type {{ agent: string, connId: string, tabId: number, action: string, done: boolean, note: string }[]} */
+    this.answered = [];
     /** Names agents gave their tabs: open name=..., then use the name wherever a tab id goes. @type {Map<string, number>} */
     this.tabNames = new Map();
     /** What the agent last read of each tab, to say what changed after an action. @type {Map<number, ReturnType<typeof snapshotOf>>} */
@@ -206,8 +211,8 @@ export class Agents extends EventEmitter {
     this.saveTimer = undefined;
     /**
      * approve: Allow / Deny. handoff: the user does something in the tab, then Done (with an optional note for the agent). code: they type a sign-in code.
-     * once: asked every time, so there is no Always. until: when a handoff gives up; auto: Keiroid notices by itself when it's done (a human check).
-     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff' | 'code', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, extend?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
+     * once: asked every time, so there is no Always. until: when a handoff stops being waited for (parked: it still stands, see park()); auto: Keiroid notices by itself when it's done (a human check).
+     * @type {Map<string, { id: string, tabId: number, agent: string, action: string, kind: 'approve' | 'handoff' | 'code', site?: string, signin?: boolean, once?: boolean, started?: number, until?: number, auto?: boolean, parked?: boolean, extend?: () => void, stop?: () => void, resolve: (allowed: boolean, note?: string) => void }>}
      */
     this.pending = new Map();
     /** Mails whose code was used, or turned down. @type {Set<string>} */
@@ -466,6 +471,7 @@ export class Agents extends EventEmitter {
 
   /** Drop what an agent tab left behind when it closes. @param {number} id */
   forgetTab(id) {
+    for (const [key, request] of this.pending) if (request.tabId === id) this.answer(key, false);
     this.seen.delete(id);
     for (const [key, tabId] of this.tabNames) if (tabId === id) this.tabNames.delete(key);
   }
@@ -800,19 +806,55 @@ export class Agents extends EventEmitter {
 
   /**
    * Hand a tab to the user for something only a person should do. Resolves when they click Done (or `cleared`
-   * reports the job done by itself), with their note for the agent; `done` is false if they cancel, agents are
-   * stopped, or time runs out. They can ask for more time, up to HANDOFF_MAX_MS.
+   * reports the job done by itself), with their note for the agent; `done` is false if they cancel or agents are stopped.
+   * They can ask for more time, up to HANDOFF_MAX_MS. When time runs out the agent goes on without the answer (`later`),
+   * and the request stays open: see tellLater.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {() => Promise<boolean>} [cleared]
-   * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
+   * @returns {Promise<{ done: boolean, note: string, later?: boolean }> & { id: string }}
    */
   handoff(tab, agent, action, cleared) {
     return this.askUser(tab, agent, action, 'handoff', cleared);
   }
 
   /**
+   * Out of time: the agent stops waiting, the user doesn't have to hurry. The tab stays theirs until they answer, and the
+   * agent hears about it with its next call, also after it connected again.
+   * @param {string} id @param {(answer: { done: boolean, note: string, later?: boolean }) => void} release
+   */
+  park(id, release) {
+    const request = this.pending.get(id);
+    if (!request) return;
+    const connId = this.conn.getStore() ?? this.tabs.get(request.tabId)?.agentId ?? '';
+    Object.assign(request, { parked: true, until: 0, resolve: (/** @type {boolean} */ done, note = '') => {
+      request.stop?.();
+      this.answered.push({ agent: request.agent, connId, tabId: request.tabId, action: request.action, done, note });
+      if (this.answered.length > ANSWERED_MAX) this.answered.shift();
+    } });
+    release({ done: false, note: '', later: true });
+    this.changed();
+  }
+
+  /**
+   * Answers that came after their agent stopped waiting: said with the next result of the agent that asked, or of a new
+   * connection of the same app once that one is gone, which then gets the tab. @param {string} agent @param {string} connId @param {any} result
+   */
+  tellLater(agent, connId, result) {
+    if (!this.answered.length || !Array.isArray(result?.content)) return;
+    const alive = new Set([...this.sessions.values()].map(({ mcp }) => this.connections.get(mcp)));
+    const mine = this.answered.filter((a) => a.connId === connId || (a.agent === agent && !alive.has(a.connId)));
+    if (!mine.length) return;
+    this.answered = this.answered.filter((a) => !mine.includes(a));
+    for (const { tabId, action, done, note } of mine) {
+      const tab = this.tabs.get(tabId);
+      if (tab?.owner === 'agent') Object.assign(tab, { agentId: connId, agentDone: 0, lastUsed: Date.now() });
+      result.content.push({ type: 'text', text: `\nThe user ${done ? 'has done' : 'can’t do'} what you asked earlier: ${action}.${note ? ` Their note: ${note}` : ''}${tab ? ` It is in tab ${tabId}, which is yours again.` : ' Its tab is closed.'}` });
+    }
+  }
+
+  /**
    * Wait for the user to do something: in the tab (a handoff, which leaves the tab to them), or type a code, which comes back as the note.
    * @param {import('./tabs.js').Tab} tab @param {string} agent @param {string} action @param {'handoff' | 'code'} kind @param {() => Promise<boolean>} [cleared]
-   * @returns {Promise<{ done: boolean, note: string }> & { id: string }}
+   * @returns {Promise<{ done: boolean, note: string, later?: boolean }> & { id: string }}
    */
   askUser(tab, agent, action, kind, cleared) {
     const id = crypto.randomUUID();
@@ -820,15 +862,17 @@ export class Agents extends EventEmitter {
     const answered = new Promise((resolve) => {
       /** @type {NodeJS.Timeout | undefined} */
       let poll;
-      let timer = setTimeout(() => this.answer(id, false), HANDOFF_TIMEOUT_MS);
+      const late = () => (kind === 'handoff' ? this.park(id, resolve) : this.answer(id, false));
+      let timer = setTimeout(late, HANDOFF_TIMEOUT_MS);
       const request = {
         id, tabId: tab.id, agent, action, kind, site: siteOf(tab.wc.getURL()) || undefined, started, until: started + HANDOFF_TIMEOUT_MS, auto: Boolean(cleared),
         extend: () => {
           request.until = Math.min(request.until + HANDOFF_EXTEND_MS, started + HANDOFF_MAX_MS);
           clearTimeout(timer);
-          timer = setTimeout(() => this.answer(id, false), request.until - Date.now());
+          timer = setTimeout(late, request.until - Date.now());
         },
-        resolve: (/** @type {boolean} */ ok, note = '') => { clearTimeout(timer); clearInterval(poll); resolve({ done: ok, note }); },
+        stop: () => { clearTimeout(timer); clearInterval(poll); },
+        resolve: (/** @type {boolean} */ ok, note = '') => { request.stop(); resolve({ done: ok, note }); },
       };
       this.pending.set(id, request);
       if (cleared) poll = setInterval(() => void cleared().then((done) => done && this.answer(id, true), () => {}), 1000);
@@ -842,11 +886,12 @@ export class Agents extends EventEmitter {
     return Object.assign(answered, { id });
   }
 
-  /** What an agent is told when a handoff ends. @param {import('./tabs.js').Tab} t @param {{ done: boolean, note: string }} answer */
-  async handoffResult(t, { done, note }) {
+  /** What an agent is told when a handoff ends. @param {import('./tabs.js').Tab} t @param {{ done: boolean, note: string, later?: boolean }} answer */
+  async handoffResult(t, { done, note, later }) {
+    if (later) return LATER;
     await settled(t.wc);
     const said = note ? `\nThe user's note: ${note}` : '';
-    return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled, or time ran out).${said}`;
+    return done ? `The user is done. Now: ${t.wc.getTitle()} ${t.wc.getURL()}${said}` : `The user didn’t finish (they cancelled).${said}`;
   }
 
   /** "More time" on a handoff or a code. @param {string} id */
@@ -893,7 +938,8 @@ export class Agents extends EventEmitter {
     if (!check?.blocking) return '';
     const provider = check.provider;
     await this.cleanForUser(t);
-    const { done } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
+    const { done, later } = await this.handoff(t, agent, `complete the ${provider} check`, async () => !(await this.pageCheck(t))?.blocking);
+    if (later) return `\nA ${provider} human check came up. ${LATER}`;
     await settled(t.wc);
     return done ? `\nA ${provider} human check came up; the user completed it.` : `\nA ${provider} human check is still waiting for the user. Call read later.`;
   }
@@ -1068,6 +1114,7 @@ export class Agents extends EventEmitter {
         used();
         await this.hideSecrets(ctx.tab, result);
         this.announcePopups(tabId, result);
+        this.tellLater(agent, connId, result);
         const entry = this.record({ agent, tool, detail, result: 'ok', ms: Date.now() - started, ...where(), ...this.control?.load?.() });
         if (SHOT_TOOLS.has(tool) && ctx.tab !== undefined) void this.snap(entry, ctx.tab);
         return result;
@@ -1467,7 +1514,7 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('handoff', {
-      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note.',
+      description: 'Ask the user to do something only a person should do in a tab: sign in, enter a code, a human check. Tell the user in your reply what you need first. Keiroid shows them the tab, notifies them, and waits until they click Done (3 minutes, longer if they ask for more time). They may leave you a note. If they are away, it stays open and you are told once it is done.',
       inputSchema: {
         tab, task: z.string().min(1).max(200).describe('What the user should do, like "sign in to GitHub"'),
         background: z.boolean().optional().describe('Return at once with an id, so you can keep working; collect the answer with wait handoff=id'),
@@ -1978,7 +2025,7 @@ ${formatRead(page, max_chars)}`);
       token: this.token,
       discoveryFile: this.discoveryFile,
       connected: this.connectedAgents(),
-      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, once, started, until, auto }) => ({ id, tabId, agent, action, kind, site, once, started, until, auto })),
+      pending: [...this.pending.values()].map(({ id, tabId, agent, action, kind, site, once, started, until, auto, parked }) => ({ id, tabId, agent, action, kind, site, once, started, until, auto, parked })),
       log: withLog ? this.log.slice(-200) : [],
     };
   }

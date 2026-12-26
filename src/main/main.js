@@ -34,6 +34,7 @@ import { PANEL, clampPanel } from '../shared/panel.js';
 import { DETAILS } from '../shared/hands-off.js';
 import { answeredOutside } from '../shared/notices.js';
 import { Shields } from './shields.js';
+import { SmallWindow } from './small-window.js';
 import { SitePermissions } from './site-permissions.js';
 import { cpuLoad } from '../shared/computer.js';
 import { HEAVY_MB } from '../shared/sleep.js';
@@ -457,12 +458,17 @@ async function start() {
       setVisible: (visible) => setBackground(!visible, 'agent browser tool'),
       resolved: (id) => {
         notices.closeKey(`attention:${id}`);
+        small.close(id);
         win.flashFrame(false);
       },
       attention: (tabId, message, id, title, answers) => {
-        const away = background || win.isMinimized() || !win.isFocused();
-        // A question is answered on the notification, or in the bar of whatever tab is open. Something only a person can do in the page brings the window up on it.
-        if (!answers) tabs.activate(tabId);
+        const out = background || win.isMinimized();
+        const away = out || !win.isFocused();
+        const page = tabs.get(tabId);
+        // A question is answered on the notification, or in the bar of whatever tab is open. Something only a person can do in the page brings the page up:
+        // in the browser, or in a window of its own while the browser is out of the way.
+        if (!answers && out && page && page.id !== tabs.activeId) small.open(page, id);
+        else if (!answers) tabs.activate(tabId);
         // The bar under the toolbar says it in the window; the system notification says it everywhere else.
         notices.show({ kind: 'attention', title: title ?? 'An agent needs you', body: message, key: `attention:${id}`, sticky: true, quiet: true,
           ...(answers === 'code' ? { reply: { hint: 'Code', run: (text) => agents.answer(id, true, text) } } : {}),
@@ -472,6 +478,7 @@ async function start() {
             { label: 'Deny', run: () => agents.answer(id, false) },
           ] : [],
           actions: [{ label: 'Show', run: () => {
+            if (small.id === id && small.focus()) return;
             showWindow();
             // Windows can report a toast click as the user switches tabs; a switch just made wins.
             if (Date.now() - tabs.switchedAt > USER_SWITCH_WINS_MS) tabs.activate(tabId);
@@ -479,6 +486,7 @@ async function start() {
         if (!away) return;
         // Linux notifications have no box to type in.
         const onNotice = answers && !(answers === 'code' && process.platform === 'linux');
+        if (small.id === id) return;
         if (!(onNotice && answeredOutside({ system: notices.canNotify, setting: store.settings.systemNotifications }))) {
           if (background) setBackground(false, 'attention: Show');
           if (win.isMinimized()) win.restore();
@@ -514,6 +522,11 @@ async function start() {
       downloads: () => features.downloads.list().filter((d) => !d.private).map((d) => ({ name: d.name, url: d.url, state: d.state, file: d.file })),
     },
   });
+  const small = new SmallWindow(tabs, {
+    page: path.join(SRC, 'ui', 'small.html'), preload: path.join(SRC, 'preload', 'ui-preload.cjs'), icon: path.join(SRC, 'ui', 'assets', 'icon.png'),
+    theme: currentTheme, request: (id) => agents.state().pending.find((p) => p.id === id),
+  });
+  agents.on('change', () => small.send());
   const updater = new Updater();
   let panel = '';
   /** The panel's width while its edge is dragged; saved when let go. @type {number | null} */
@@ -714,7 +727,7 @@ async function start() {
   /** @param {string} channel @param {(...args: any[]) => unknown} fn */
   const handle = (channel, fn) =>
     ipcMain.handle(channel, (event, ...args) => {
-      if (event.sender !== ui.webContents && !overlay.owns(event.sender) && !isSettings(event.sender)) throw new Error('Not allowed');
+      if (event.sender !== ui.webContents && !overlay.owns(event.sender) && !small.owns(event.sender) && !isSettings(event.sender)) throw new Error('Not allowed');
       return fn(...args);
     });
 

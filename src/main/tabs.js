@@ -120,6 +120,8 @@ export class Tab {
     this.emptying = null;
     /** Where the empty page is in the tab's history, until it is taken out again; -1 for none. */
     this.blankAt = -1;
+    /** In the small window instead of this one (small-window.js). @type {Electron.BaseWindow | null} */
+    this.apart = null;
     /** Popup windows this page has open. */
     this.popups = 0;
     /** Given the camera or microphone since the page opened. */
@@ -359,6 +361,7 @@ export class Tabs extends EventEmitter {
       const open = (/** @type {Electron.WebContents | undefined} */ adopt) => {
         const child = this.create(url, { ...this.lineage(tab), activate: tab.owner === 'user' && disposition !== 'background-tab', adopt });
         child.opener = tab.id;
+        if (tab.apart) this.emit('popup', child);
         return child.wc;
       };
       // The new tab stays linked to this page (window.opener): "Sign in with Google / GitHub / Apple" reports back through it.
@@ -544,12 +547,20 @@ export class Tabs extends EventEmitter {
     if (!next) return;
     const previous = this.active;
     if (previous && previous !== next && this.fullscreenId === previous.id) void previous.wc.executeJavaScript('document.exitFullscreen()', true).catch(() => {});
+    if (next.apart) this.emit('activated', next);
     this.activeId = id;
     next.lastUsed = Date.now();
     this.switchedAt = next.lastUsed;
     if (next.sleeping) void this.wake(next);
     this.layout();
     this.changed();
+  }
+
+  /** A tab comes back from the small window. @param {Tab} tab */
+  takeBack(tab) {
+    if (this.win.isDestroyed() || !this.all.has(tab.id)) return;
+    this.win.contentView.addChildView(tab.view, tab.id === this.activeId ? undefined : this.belowActive());
+    this.layout(false);
   }
 
   /** Where to put a view so it sits right under the tab you are looking at. */
@@ -566,7 +577,7 @@ export class Tabs extends EventEmitter {
    * @param {Tab} tab
    */
   raise(tab) {
-    if (tab.id === this.activeId) return;
+    if (tab.id === this.activeId || tab.apart) return;
     if (!tab.view.getVisible()) {
       // It stopped drawing while idle (AGENT_PAINT_MS): draw it again from scratch.
       tab.view.setVisible(true);
@@ -618,7 +629,7 @@ export class Tabs extends EventEmitter {
     if (this.win.isDestroyed()) return;
     const keep = this.paintKeepMs();
     const now = Date.now();
-    const waiting = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping && t.id !== this.activeId && t.view.getVisible());
+    const waiting = [...this.all.values()].filter((t) => t.owner === 'agent' && !t.sleeping && t.id !== this.activeId && !t.apart && t.view.getVisible());
     if (!waiting.length) return;
     // Wait until the earliest deadline, or the given delay when one is passed.
     const until = waiting.reduce((soonest, t) => Math.min(soonest, t.lastUsed + keep), Infinity);
@@ -641,7 +652,7 @@ export class Tabs extends EventEmitter {
     const index = order.indexOf(id);
     this.all.delete(id);
     this.dropDevTools(tab);
-    this.win.contentView.removeChildView(tab.view);
+    (tab.apart ?? this.win).contentView.removeChildView(tab.view);
     if (tab.wc && !tab.wc.isDestroyed()) tab.wc.close();
     if (tab.group) this.dropEmptyGroups();
     if (this.split && (this.split.left === id || this.split.right === id)) {
@@ -683,7 +694,7 @@ export class Tabs extends EventEmitter {
   sleepFacts(tab) {
     const { wc } = tab;
     return {
-      sleeping: tab.sleeping, onScreen: this.onScreen(tab) && !this.unseen, waiting: this.waitedOn(tab), busy: tab.busy > 0, lastUsed: tab.lastUsed, url: wc.getURL(),
+      sleeping: tab.sleeping, onScreen: this.onScreen(tab) && (Boolean(tab.apart) || !this.unseen), waiting: this.waitedOn(tab), busy: tab.busy > 0, lastUsed: tab.lastUsed, url: wc.getURL(),
       loading: wc.isLoading(), audible: wc.isCurrentlyAudible(), live: tab.capturing || this.notifies(tab), inspected: wc.isDevToolsOpened() || Boolean(tab.devtools),
     };
   }
@@ -707,7 +718,7 @@ export class Tabs extends EventEmitter {
 
   /** The tab you are looking at, or the other half of a split view. @param {Tab} tab */
   onScreen(tab) {
-    return tab.id === this.activeId || (this.splitShown() && this.inSplit(tab));
+    return Boolean(tab.apart) || tab.id === this.activeId || (this.splitShown() && this.inSplit(tab));
   }
 
   /** A sign-in this page opened must be able to report back to it. @param {Tab} tab */
@@ -1049,6 +1060,7 @@ export class Tabs extends EventEmitter {
     const active = this.active;
     const shown = this.splitShown();
     for (const tab of this.all.values()) {
+      if (tab.apart) continue;
       const [page, tools] = this.rectsOf(tab);
       if (tab.devtools && tools) {
         // The screen bar sits above the page; an emulated device is scaled to fit and centred.
@@ -1075,7 +1087,7 @@ export class Tabs extends EventEmitter {
         if (partner.devtools) this.win.contentView.addChildView(partner.devtools);
       }
     }
-    if (active) {
+    if (active && !active.apart) {
       this.win.contentView.addChildView(active.view);
       if (active.devtools) this.win.contentView.addChildView(active.devtools);
     }
