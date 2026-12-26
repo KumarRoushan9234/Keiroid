@@ -27,6 +27,7 @@ import { clearSignIn, copySignIn, googleSignedIn, unreadMail } from './signins.j
 import { AccountError } from './accounts.js';
 import { ScriptWatch } from './script-watch.js';
 import { withoutKeys } from '../shared/api-keys.js';
+import { KEY_PEEK_BYTES, isSecretFile } from '../shared/secret-files.js';
 import { CheckPace, checkWorking } from '../shared/checks.js';
 import { MAX_STEPS, isStep, playwright, refArgs, sayStep } from '../shared/flows.js';
 import { cleanCode, codeMail, confirmMail } from '../shared/codes.js';
@@ -97,6 +98,20 @@ const MAIL_WAIT_MS = 40_000;
 const MAIL_EVERY_MS = 3000;
 
 const AsyncFunction = /** @type {FunctionConstructor} */ (Object.getPrototypeOf(async () => {}).constructor);
+/** The first part of a file, as text; '' for one that can't be read, which can't be uploaded either. @param {string} file */
+function startOf(file) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const bytes = Buffer.alloc(KEY_PEEK_BYTES);
+    return bytes.toString('latin1', 0, fs.readSync(fd, bytes, 0, KEY_PEEK_BYTES, 0));
+  } catch {
+    return '';
+  } finally {
+    if (fd >= 0) fs.closeSync(fd);
+  }
+}
+
 /** Whether a script is one expression, so run_js can return it. Only parsed here, never run. @param {string} code */
 function asExpression(code) {
   try {
@@ -593,19 +608,20 @@ export class Agents extends EventEmitter {
 
   /**
    * A file an agent may upload: an absolute path to an existing file, outside Keiroid's own data (profiles, passwords,
-   * keys). Returns the resolved path. @param {string} file
+   * keys) and without keys or passwords in it. Returns the resolved path. @param {string} file
    */
   uploadable(file) {
     if (!path.isAbsolute(file)) throw new Refused(`Give an absolute path: ${file}`);
     let real = '';
     try {
-      real = fs.realpathSync(file);
+      real = fs.realpathSync.native(file); // the long name, too: ENV~1 is .env
     } catch {
       throw new Refused(`No file at ${file}`);
     }
     if (!fs.statSync(real).isFile()) throw new Refused(`${file} is not a file.`);
     const inside = (/** @type {string} */ dir) => { const rel = path.relative(dir, real); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
-    if (this.privateDirs.some(inside)) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
+    if (this.privateDirs.some((dir) => inside(dir) || (fs.existsSync(dir) && inside(fs.realpathSync.native(dir))))) throw new Refused(`${file} is in Keiroid's own data and can't be uploaded.`);
+    if (isSecretFile(real, startOf(real)) || isSecretFile(file)) throw new Refused(`${path.basename(file)} holds keys or passwords, so agents can't upload it, and the user isn't asked. If it is needed, tell them to add it themselves.`);
     return real;
   }
 
@@ -1776,7 +1792,7 @@ ${formatRead(page, max_chars)}`);
     }));
 
     mcp.registerTool('upload', {
-      description: 'Choose files for a file input, by absolute path on this computer. The user is always asked first, with the file names.',
+      description: 'Choose files for a file input, by absolute path on this computer. The user is always asked first, with the file names. Files with keys or passwords are refused.',
       inputSchema: { tab, ref, files: z.array(z.string().min(1).max(1000)).min(1).max(10) },
     }, guarded('upload', (a) => `${a.ref} ${a.files.map((f) => path.basename(f)).join(', ')}`, async ({ tab: id, ref: r, files }, agent) => {
       const t = await this.usableTab(id);
@@ -1786,6 +1802,8 @@ ${formatRead(page, max_chars)}`);
       if (!input.ok) throw new Refused(`"${input.label}" is not a file input.`);
       if (paths.length > 1 && !input.multiple) throw new Refused(`"${input.label}" takes one file.`);
       await this.approve(t, agent, `upload ${paths.join(', ')} to ${siteOf(t.wc.getURL()) || 'this page'}`, { always: true });
+      // The user may have taken a while: still the files they said yes to.
+      if (files.some((f, i) => this.uploadable(f) !== paths[i])) throw new Refused('A file changed while the user decided. Call upload again.');
       await cdp.setFiles(t.wc, r, paths);
       await ready(t.wc);
       return text(`Chose ${paths.length === 1 ? path.basename(paths[0]) : `${paths.length} files`} for "${input.label}".`);

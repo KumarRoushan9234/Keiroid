@@ -16,7 +16,7 @@ const site = http.createServer((req, res) => {
   const name = req.url?.slice(1) || 'home';
   if (/\.(csv|exe)$/.test(name)) return res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${name}"` }).end('a,b\n1,2\n');
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<title>${name}</title><h1>${name}</h1><a href="/report.csv">Report</a> <a href="/setup.exe">Setup</a>`);
+  res.end(`<title>${name}</title><h1>${name}</h1><a href="/report.csv">Report</a> <a href="/setup.exe">Setup</a> <input type="file" aria-label="Photo">`);
 });
 await new Promise((resolve) => site.listen(0, '127.0.0.1', () => resolve(undefined)));
 const port = /** @type {import('node:net').AddressInfo} */ (site.address()).port;
@@ -126,6 +126,38 @@ try {
     const refused = await leak;
     assert.ok(refused.error);
     assert.match(refused.text, /said no to opening evil\.example/);
+  });
+  await check('uploads ask every time, and files with keys or passwords are refused without a question', async () => {
+    const files = fs.mkdtempSync(path.join(temp, 'files-'));
+    const put = (/** @type {string} */ name, body = 'x') => { const f = path.join(files, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); return f; };
+    const page = await first.call('open', { url: at('files') });
+    const tab = tabOf(page.text);
+    const ref = /\[(e\d+)\][^\n]*Photo/.exec(page.text)?.[1];
+    await first.call('more', { tools: ['upload'] });
+    const upload = (/** @type {string} */ file) => first.call('upload', { tab, ref, files: [file] });
+    put('.ssh/config');
+    fs.symlinkSync(path.join(files, '.ssh'), path.join(files, 'pictures'), 'junction');
+    for (const file of [put('.env', 'KEY=1'), put('notes.txt', '-----BEGIN OPENSSH PRIVATE KEY-----\nabc'), put('Login Data'), path.join(files, 'pictures', 'config')]) {
+      const r = await upload(file);
+      assert.ok(r.error, file);
+      assert.match(r.text, /holds keys or passwords/, file);
+      assert.equal((await pending()).length, 0, `asked about ${file}`);
+    }
+    const photo = put('photo.png');
+    for (const ok of [false, true]) {
+      const working = upload(photo);
+      const [asked] = await until(async () => { const p = await pending(); return p.length && p; }, 'a question');
+      assert.ok(asked.action.includes('photo.png'));
+      await invoke('agents:answer', asked.id, ok);
+      assert.equal((await working).error, !ok);
+      await until(async () => !(await pending()).length, 'answered');
+    }
+    // Turned into something else while the user decides.
+    const swapped = upload(photo);
+    const [asked] = await until(async () => { const p = await pending(); return p.length && p; }, 'a question');
+    fs.writeFileSync(photo, '-----BEGIN PRIVATE KEY-----');
+    await invoke('agents:answer', asked.id, true);
+    assert.match((await swapped).text, /holds keys or passwords/);
   });
   await check('usage says about how many tokens the answers were', async () => assert.match((await first.call('usage')).text, /answers added about \d+k? tokens/));
   await first.client.close();

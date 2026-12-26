@@ -328,6 +328,7 @@ Either way:
 - Password, card and code fields can't be read or filled by any tool, and scripts are off on pages that have one (localhost excepted). Before you take over a tab, it is loaded again if an agent ran a script in it.
 - Outside localhost, `devtools` only does layout, styles and speed: no input, scripts, cookies, storage or response bodies.
 - Agents can't open `file:` URLs. A file they download waits until you allow the site, and programs are never downloaded.
+- An upload asks you every time, with the file's full path. Files that hold keys or passwords (`.env`, SSH and signing keys, browsers' password files, anything with a private key inside) are refused without asking.
 - After an agent has read one of your own pages, going to a site you have never visited asks you first, because an address can carry what it read. The same goes for a script it runs on a page: nothing it sends reaches such a site before your yes, and after a no that page reaches nothing new.
 - The agent server listens on `127.0.0.1` only, needs a token, and refuses any request from a web page.
 - Human checks (Cloudflare, hCaptcha, reCAPTCHA and similar) are never solved by an agent. If one doesn't pass on its own within a few seconds, Keiroid brings the tab to the front, flashes the window and asks you; the agent waits until you finish. Agents can also hand you a step with the `handoff` tool.
