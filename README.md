@@ -1,44 +1,28 @@
 <p align="center"><img src="docs/logo.svg" alt="" width="72" height="72"></p>
 
-# Keiroid
+<h1 align="center">Keiroid</h1>
+
+<p align="center"><b>A free browser for you and your AI agents.</b><br>By <a href="https://keirolabs.cloud">KeiroLabs</a></p>
 
 [![Latest release](https://img.shields.io/github/v/release/KumarRoushan9234/Keiroid?label=latest)](https://github.com/KumarRoushan9234/Keiroid/releases/latest) [![Released](https://img.shields.io/github/release-date/KumarRoushan9234/Keiroid?label=released)](https://github.com/KumarRoushan9234/Keiroid/releases/latest)
 
-**[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Project page](https://kumarroushan9234.github.io/Keiroid/)** · **[Your data](https://kumarroushan9234.github.io/Keiroid/docs.html#data)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)** · by [KeiroLabs](https://keirolabs.cloud)
+**[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Website](https://kumarroushan9234.github.io/Keiroid/)** · **[Docs](https://kumarroushan9234.github.io/Keiroid/docs.html)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)**
 
 [![Keiroid on Amazon.in. Click to play the 45 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
 
-**A free browser for you and your AI agents.** Claude Code, Codex, Cursor or any MCP client works in tabs of its own while you carry on in yours. It hands sign-ins and payments back to you, and nothing is sent to us.
+Claude Code, Codex, Cursor or any MCP client works in tabs of its own while you carry on in yours. When a page needs a password, a code or a payment, it comes to you.
 
-## Search that keeps nothing, from the KeiroLabs team
+> **The code is coming.** We are making major changes to it now, and will make it public here in the next few days.
 
-The search inside Keiroid is the [KeiroLabs Search API](https://platform.keirolabs.cloud/register), and your own apps can use it too.
-
-| | |
-|---|---|
-| **From $0.03** | per 1,000 lite searches, on a plan |
-| **2,000 free credits** | no card |
-| **KEIRO20** | 20% off any plan |
-| **Zero data retention** | on paid plans, for every call |
-
-**[Get your key](https://platform.keirolabs.cloud/register)** · [Pricing](https://keirolabs.cloud/pricing)
-
-## Things to ask for
-
-Connect your coding app once (Settings, Agents & MCP, Connect), then type these in Claude Code, Cursor or OpenCode.
-
-| You want | Type |
-|---|---|
-| **An Amazon cart, filled** | `/keiroid find a 65 W USB-C charger under ₹2,000 on amazon.in, deliver to 560001, and put the best rated one in my cart` |
-| **An order, up to the last button** | `/keiroid reorder the coffee I bought last month, same address, and stop before you pay` |
-| **A job search** | `/keiroid find 10 remote frontend jobs posted this week, and put title, company, pay and link in jobs.csv` |
-| **A job application, filled in** | `/keiroid fill in this application from my resume.md and leave anything you are unsure about to me` |
-| **Your own site, checked** | `/keiroid check localhost:3000 on a phone and a desktop, and fix what is broken` |
-| **The same thing every morning** | `/keiroid check the price of this page and save it as a flow that runs every day at 9` |
-
-Keiroid stops at the pay button every time, in every mode. Passwords and sign-in codes stay with you.
+**On this page:** [Install](#install) · [Connect your agent](#connect-your-agent) · [Things to ask for](#things-to-ask-for) · [What your agent never gets](#what-your-agent-never-gets) · [Working together](#working-together) · [Memory](#light-on-memory) · [Measurements](#how-it-measures-up) · [Search API](#the-search-inside-it) · [Help](#help)
 
 ## Install
+
+| System | State |
+|---|---|
+| **Windows** | Where we use and test it |
+| **Linux** | Experimental |
+| **macOS** | Experimental, and missing from most releases |
 
 Windows (PowerShell):
 
@@ -52,21 +36,51 @@ Linux:
 curl -fsSL https://raw.githubusercontent.com/KumarRoushan9234/Keiroid/main/install.sh | sh
 ```
 
-The scripts check the download against `SHA256SUMS.txt`. Builds are unsigned for now, so Windows SmartScreen will warn. macOS is experimental and missing from most releases.
+Or take a file from the [latest release](https://github.com/KumarRoushan9234/Keiroid/releases/latest). The scripts check the download against `SHA256SUMS.txt`. Builds are unsigned for now, so Windows SmartScreen will warn.
 
-Then open Settings, Agents & MCP and press Connect next to your coding app. In Claude Code, Cursor or OpenCode, type `/keiroid` and what you want.
+## Connect your agent
 
-AI tools can read everything Keiroid does in [llms.txt](https://kumarroushan9234.github.io/Keiroid/llms.txt). Connected agents get the same from its `guide` tool.
+1. Open Settings, Agents & MCP.
+2. Press Connect next to your coding app.
+3. In Claude Code, Cursor or OpenCode, type `/keiroid` and what you want. In Codex it is `$keiroid`.
 
-## You and your agent, at the same time
+Any other MCP client can copy its config from the same page. AI tools can read everything Keiroid does in [llms.txt](https://kumarroushan9234.github.io/Keiroid/llms.txt).
 
-- **It asks, you answer on the page.** When an agent needs you, the page comes to you with a place to write back. It replies there, and waits until you press Done.
+## Things to ask for
+
+| You want | Type |
+|---|---|
+| **An Amazon cart, filled** | `/keiroid find a 65 W USB-C charger under ₹2,000 on amazon.in, deliver to 560001, and put the best rated one in my cart` |
+| **An order, up to the last button** | `/keiroid reorder the coffee I bought last month, same address, and stop before you pay` |
+| **A job search** | `/keiroid find 10 remote frontend jobs posted this week, and put title, company, pay and link in jobs.csv` |
+| **A job application, filled in** | `/keiroid fill in this application from my resume.md and leave anything you are unsure about to me` |
+| **Your own site, checked** | `/keiroid check localhost:3000 on a phone and a desktop, and fix what is broken` |
+| **The same thing every morning** | `/keiroid check the price of this page and save it as a flow that runs every day at 9` |
+
+## What your agent never gets
+
+| | What happens instead |
+|---|---|
+| **Passwords** | You type them, or Keiroid fills the saved one on its own site. Password fields are closed to agents. |
+| **Sign-in codes** | You type the code, or Keiroid fills it if you turned that on. The agent is only told that it worked. |
+| **Card numbers** | Card fields are closed to agents, and paying asks you every time, in every mode. |
+| **API keys** | The agent asks for a key by name. Keiroid types it, only on the sites you chose. |
+| **Private tabs** | Agents cannot see or open them. |
+
+- **Your sign-ins stay yours.** Agents have a profile of their own, until you share a tab, lend a sign-in or give full control.
+- **CAPTCHAs come to you.** Agents are not allowed to click or solve them.
+- **Files are checked.** Uploads ask you first, unless you allowed the folder. A file that holds keys or passwords is refused.
+- **You can look back.** Every page and action is listed in Agent history.
+
+An agent does see the pages you let it work on, and anything you paste in its chat. So never paste a password there. [What is stored, and what leaves your computer](https://kumarroushan9234.github.io/Keiroid/docs.html#data)
+
+## Working together
+
+- **It asks, you answer on the page.** The page comes to you with a place to write back, and waits until you press Done.
 - **It never takes your cursor.** Agents open and load pages without touching what you are typing.
 - **It works with the window closed.** Keiroid folds into the tray, and you can answer from the notification.
 
 ## Light on memory
-
-Memory got expensive: Bloomberg found some prices at [more than ten times](https://www.bloomberg.com/graphics/2026-ai-boom-memory-chip-shortage/) what they were in January 2025. So Keiroid uses less, and lets you cap it.
 
 - **A limit you set:** 1, 2 or 4 GB. Over it, the tabs you left longest ago sleep, and come back when you click them.
 - **Idle tabs sleep** after five minutes, sooner when your computer runs low. Agents' tabs stand still between steps.
@@ -86,8 +100,21 @@ A long page costs an agent about 13 times fewer tokens than with Playwright MCP 
 
 A fixed script, with no model, played the same plan through both on four test pages on one Windows computer in December 2026, and counted what each tool returned. The gap is widest on long pages. On a single-page app Keiroid returned more on first contact (157 tokens against 82).
 
+## The search inside it
+
+Keiroid's own search is the [KeiroLabs Search API](https://platform.keirolabs.cloud/register), and your apps can use it too.
+
+| | |
+|---|---|
+| **From $0.03** | per 1,000 lite searches, on a plan |
+| **2,000 free credits** | no card |
+| **KEIRO20** | 20% off any plan |
+| **Zero data retention** | on paid plans, for every call |
+
+**[Get your key](https://platform.keirolabs.cloud/register)** · [Pricing](https://keirolabs.cloud/pricing)
+
 ## Help
 
 [Report a problem](https://github.com/KumarRoushan9234/Keiroid/issues) · [Report a security problem privately](SECURITY.md)
 
-Free to use, under the [Keiroid licence](LICENSE). This repository holds the installers and the project page, not the code.
+Free to use, under the [Keiroid licence](LICENSE). For now this repository holds the installers and the project page.
