@@ -6,13 +6,13 @@
 
 [![Latest release](https://img.shields.io/github/v/release/KumarRoushan9234/Keiroid?label=latest)](https://github.com/KumarRoushan9234/Keiroid/releases/latest) [![Released](https://img.shields.io/github/release-date/KumarRoushan9234/Keiroid?label=released)](https://github.com/KumarRoushan9234/Keiroid/releases/latest)
 
-**[Download](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Website](https://kumarroushan9234.github.io/Keiroid/)** · **[Docs](https://kumarroushan9234.github.io/Keiroid/docs.html)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)**
+**[Download for your system](https://kumarroushan9234.github.io/Keiroid/)** · **[All downloads](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Docs](https://kumarroushan9234.github.io/Keiroid/docs.html)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)**
 
 [![Keiroid on Amazon.in. Click to play the 45 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
 
 Claude Code, Codex, Cursor or any MCP client works in tabs of its own while you carry on in yours. When a page needs a password, a code or a payment, it comes to you.
 
-> **The code is coming.** We are making major changes to it now, and will make it public here in the next few days.
+> **The code is coming.** We are making major changes to it now, and will make it public here in the next few days. Press **Star** at the top of this page to help others find Keiroid.
 
 **On this page:** [Install](#install) · [Connect your agent](#connect-your-agent) · [Things to ask for](#things-to-ask-for) · [What your agent never gets](#what-your-agent-never-gets) · [Working together](#working-together) · [Memory](#light-on-memory) · [Measurements](#how-it-measures-up) · [Search API](#the-search-inside-it) · [Help](#help)
 

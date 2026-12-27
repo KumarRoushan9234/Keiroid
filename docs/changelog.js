@@ -54,7 +54,7 @@ function card(release) {
 }
 
 try {
-  const response = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: 'application/vnd.github+json' } });
+  const response = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } });
   if (!response.ok) throw new Error(String(response.status));
   const releases = (await response.json()).filter((/** @type {{ draft: boolean }} */ r) => !r.draft);
   if (!releases.length) state.textContent = 'No releases yet.';
