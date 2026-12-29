@@ -1,4 +1,4 @@
-// The home page: the seam in the hero, the examples, and the copy buttons. The page reads fine without it.
+// The home page: the clips, the seam between two views, the examples, and the copy buttons. The page reads fine without it.
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const stage = /** @type {HTMLElement} */ (document.getElementById('stage'));
@@ -7,8 +7,8 @@ const REST = innerWidth < 760 ? 42 : 52;
 let taken = false;
 const put = (/** @type {number} */ percent) => stage.style.setProperty('--x', `${percent}%`);
 slider.addEventListener('input', () => { taken = true; put(Number(slider.value)); });
-/** Once, on arrival: the seam sweeps across the page and settles, so people see it moves. */
-if (!calm) {
+/** Once, when it comes into view: the seam sweeps across and settles, so people see it moves. */
+function sweepOnce() {
   const stops = [[0, 96], [1500, 30], [2700, REST]];
   const ease = (/** @type {number} */ t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
   const started = performance.now();
@@ -20,7 +20,36 @@ if (!calm) {
     put(a + (b - a) * ease(Math.max(0, now - started - from) / (to - from)));
     requestAnimationFrame(sweep);
   });
-} else put(REST);
+}
+put(REST);
+if (!calm) {
+  const seen = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) { seen.disconnect(); sweepOnce(); } }, { threshold: 0.4 });
+  seen.observe(stage);
+}
+
+/** Clips load and play only while they are on screen. One that a person paused stays paused. */
+const stopped = new WeakSet();
+const watch = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    const video = /** @type {HTMLVideoElement} */ (target);
+    if (isIntersecting && !stopped.has(video)) video.play().catch(() => { /* the browser said no: the button starts it */ });
+    else video.pause();
+  }
+}, { threshold: 0.35 });
+for (const video of /** @type {NodeListOf<HTMLVideoElement>} */ (document.querySelectorAll('[data-loop]'))) {
+  const button = /** @type {HTMLButtonElement} */ (video.nextElementSibling);
+  const name = () => button.setAttribute('aria-label', video.paused ? 'Play' : 'Pause');
+  video.controls = false;
+  button.hidden = false;
+  name();
+  video.addEventListener('play', name);
+  video.addEventListener('pause', name);
+  button.addEventListener('click', () => {
+    if (video.paused) { stopped.delete(video); void video.play(); } else { stopped.add(video); video.pause(); }
+  });
+  if (calm) stopped.add(video);
+  watch.observe(video);
+}
 
 const tabs = /** @type {HTMLButtonElement[]} */ ([...document.querySelectorAll('#try [role="tab"]')]);
 const panelOf = (/** @type {HTMLElement} */ tab) => /** @type {HTMLElement} */ (document.getElementById(tab.getAttribute('aria-controls') ?? ''));

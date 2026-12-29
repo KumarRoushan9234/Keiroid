@@ -8,13 +8,13 @@
 
 **[Download for your system](https://kumarroushan9234.github.io/Keiroid/)** · **[All downloads](https://github.com/KumarRoushan9234/Keiroid/releases/latest)** · **[Docs](https://kumarroushan9234.github.io/Keiroid/docs.html)** · **[Changelog](https://kumarroushan9234.github.io/Keiroid/changelog.html)**
 
-[![Keiroid on Amazon.in. Click to play the 45 second video.](docs/demo/landing.jpg)](docs/demo/landing.mp4)
+[![An agent finds an SSD on Amazon and stops at the payment. Click for the film, 77 seconds.](docs/shots/keiroid.gif)](https://kumarroushan9234.github.io/Keiroid/demo/film.mp4)
+
+**[Watch the film, 77 seconds](https://kumarroushan9234.github.io/Keiroid/demo/film.mp4)**
 
 Claude Code, Codex, Cursor or any MCP client works in tabs of its own while you carry on in yours. When a page needs a password, a code or a payment, it comes to you.
 
-> **The code is coming.** We are making major changes to it now, and will make it public here in the next few days. Press **Star** at the top of this page to help others find Keiroid.
-
-**On this page:** [Install](#install) · [Connect your agent](#connect-your-agent) · [Things to ask for](#things-to-ask-for) · [What your agent never gets](#what-your-agent-never-gets) · [Working together](#working-together) · [Memory](#light-on-memory) · [Measurements](#how-it-measures-up) · [Search API](#the-search-inside-it) · [Help](#help)
+> **The code is coming.** Press **Star** at the top of this page to help others find Keiroid.
 
 ## Install
 
@@ -46,6 +46,15 @@ Or take a file from the [latest release](https://github.com/KumarRoushan9234/Kei
 
 Any other MCP client can copy its config from the same page. AI tools can read everything Keiroid does in [llms.txt](https://kumarroushan9234.github.io/Keiroid/llms.txt).
 
+## Three real jobs
+
+| | | |
+|---|---|---|
+| [![Three breads on Blinkit with their price per 100 g](docs/demo/groceries.jpg)](https://kumarroushan9234.github.io/Keiroid/demo/groceries.mp4) | [![25 jobs in a sheet](docs/demo/jobs.jpg)](https://kumarroushan9234.github.io/Keiroid/demo/jobs.mp4) | [![The same book in two shops](docs/demo/books.jpg)](https://kumarroushan9234.github.io/Keiroid/demo/books.mp4) |
+| **The cheapest bread, by weight.** It put it in the Blinkit cart and stopped at the payment. | **25 jobs in one sheet.** Backend jobs in Bengaluru from the past week, read from LinkedIn. | **The same book for ₹113 less.** ₹649 at Bookswagon, ₹536 at Amazon. |
+
+Click a picture to play it. Recorded on 27 December 2026, with labels added and waiting time cut. Prices change.
+
 ## Things to ask for
 
 | You want | Type |
@@ -67,24 +76,21 @@ Any other MCP client can copy its config from the same page. AI tools can read e
 | **API keys** | The agent asks for a key by name. Keiroid types it, only on the sites you chose. |
 | **Private tabs** | Agents cannot see or open them. |
 
+[![An agent is refused at a password field](docs/demo/sign-in.jpg)](https://kumarroushan9234.github.io/Keiroid/demo/sign-in.mp4)
+
 - **Your sign-ins stay yours.** Agents have a profile of their own, until you share a tab, lend a sign-in or give full control.
 - **CAPTCHAs come to you.** Agents are not allowed to click or solve them.
-- **Files are checked.** Uploads ask you first, unless you allowed the folder. A file that holds keys or passwords is refused.
-- **You can look back.** Every page and action is listed in Agent history.
+- **Files are checked.** A file that holds keys or passwords is refused.
 
 An agent does see the pages you let it work on, and anything you paste in its chat. So never paste a password there. [What is stored, and what leaves your computer](https://kumarroushan9234.github.io/Keiroid/docs.html#data)
 
 ## Working together
 
-- **It asks, you answer on the page.** The page comes to you with a place to write back, and waits until you press Done.
-- **It never takes your cursor.** Agents open and load pages without touching what you are typing.
-- **It works with the window closed.** Keiroid folds into the tray, and you can answer from the notification.
+It asks on the page and waits until you press Done. It never takes your cursor, and it goes on working with the window closed.
 
 ## Light on memory
 
-- **A limit you set:** 1, 2 or 4 GB. Over it, the tabs you left longest ago sleep, and come back when you click them.
-- **Idle tabs sleep** after five minutes, sooner when your computer runs low. Agents' tabs stand still between steps.
-- **Never the wrong one:** a tab on screen, in a call, playing sound or holding something you typed stays awake.
+Set a limit of 1, 2 or 4 GB and the tabs you left longest ago sleep. A tab on screen, in a call, playing sound or holding something you typed stays awake.
 
 The same ten websites open for one minute, on one Windows computer in December 2026, one run:
 
