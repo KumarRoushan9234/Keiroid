@@ -22,7 +22,7 @@
 <p>Settings → General → Updates. "Download new versions automatically" checks GitHub Releases every six hours; a new version installs when you restart. "Check now" looks right away. If an update did not go in, Keiroid says so on the next start. You can also download any release by hand. Unsigned macOS builds cannot update themselves.</p>
 
 <h2 id="connect">Connect agents</h2>
-<p>Settings → Agents &amp; MCP → Connect lists the coding apps found on your computer. Pick one and Keiroid writes its config for you. For any other MCP client, the same page shows the exact config to copy (a stdio server that starts Keiroid). Choose the control level there: Ask, Full control or Autonomous. "No stops for agents" removes Allow and Deny prompts; passwords, private tabs, <code>file:</code> pages and your blocked sites stay protected.</p>
+<p>Settings → Agents &amp; MCP → Connect lists the coding apps found on your computer. Pick one and Keiroid writes its config for you. For any other MCP client, the same page shows the exact config to copy (a stdio server that starts Keiroid). Choose the control level there: Ask, Full control, Autonomous or Ultimate. "No stops for agents" removes Allow and Deny prompts; passwords, private tabs, <code>file:</code> pages and your blocked sites stay protected. Ultimate is the exception for passwords and mail: there an agent may type a password you gave it, and read your mail and messages with your sign-in, so what it reads goes to the AI service that agent uses.</p>
 <p>Connect also adds a command. In Claude Code, Cursor or OpenCode type <code>/keiroid</code> and a task, or <code>/keiroid open</code>, <code>check</code>, <code>tabs</code>, <code>usage</code> or <code>history</code>. In Codex it is <code>$keiroid</code>. In Claude Desktop's chat, press +, then Keiroid, and pick a ready-made prompt.</p>
 
 <h2 id="talk">When an agent needs you</h2>
@@ -49,6 +49,7 @@
 <tr><td>History, bookmarks, site icons</td><td>A local SQLite database. Only your own tabs write to it, never private tabs or agent tabs. Clear it from the History page.</td></tr>
 <tr><td>Cookies and site storage</td><td>In your profile's Partitions folder. Cookies, which hold your sign-ins, are encrypted with your operating system's key store; what else a site stores is not. Your tabs use one profile; agent tabs use a separate one, so agents never see your logins unless you give them a tab.</td></tr>
 <tr><td>Open tabs</td><td>A session file, so Keiroid can reopen them. Web pages only, never private tabs.</td></tr>
+<tr><td>Your new tab pictures</td><td>Copies of the pictures you add, in the pictures folder there. Remove one in Settings and its copy is deleted. Agents see their names, not the pictures.</td></tr>
 <tr><td>Whether to ask you to share Keiroid</td><td>A small file with the date of the next request, or that you never want one. Nothing is sent: X and LinkedIn open in a tab only when you press them.</td></tr>
 <tr><td>Ask panel chats</td><td>A local file. Delete a chat to delete it.</td></tr>
 <tr><td>Agent actions</td><td>On the Agent history page: the last 20,000 actions (time, page address and title, the control used, duration, why it failed) and every page an agent tab visited. What an agent typed is not kept. Screenshots from agent actions stay in memory only. All of it can be cleared.</td></tr>
@@ -56,6 +57,7 @@
 <tr><td>Flows and their runs</td><td>The steps, the sites, and how the last 30 runs went, in the local database. Passwords are not in them.</td></tr>
 <tr><td>Spaces, link rules, Boosts</td><td>In the settings file. A space with its own sign-ins has its own cookies, which go when you delete it.</td></tr>
 <tr><td>Files for agents</td><td>A file an agent wants waits in your temporary folder until you allow it, then goes to Downloads. If you say no it is deleted.</td></tr>
+<tr><td>Sync</td><td>Off until you choose a folder in Settings → Sync. Each device then keeps one file there with its bookmarks, looks, shortcuts, search engines, Boosts, filter rules, open tabs and its name, and your passwords if you turn that on. It is encrypted with a code made on your computer; your drive sees only that the file is there and changes. The code is kept with your keys.</td></tr>
 <tr><td>Private tabs</td><td>In memory only. Closed means gone: no history, no cookies, no saved passwords.</td></tr>
 </tbody></table>
 <p>On Windows the uninstaller asks whether to delete this folder and keeps it unless you say yes. It also takes Keiroid out of the coding apps you connected. Elsewhere, delete the folder yourself.</p>
@@ -66,6 +68,8 @@
 <tr><td>KeiroLabs (<code>api.keirolabs.cloud</code>)</td><td>Keiro search and agent search/extract, with zero data retention unless you turn that off. Without a key, a few searches a day per address.</td><td>Pick another search engine</td></tr>
 <tr><td>GitHub Releases</td><td>Checking for and downloading updates.</td><td>Settings → General → Updates</td></tr>
 <tr><td>Filter list hosts (jsDelivr, GitHub)</td><td>The ad and tracker lists the blocker downloads and caches.</td><td>Shields off</td></tr>
+<tr><td>jsDelivr, GitHub</td><td>A list of sites reported for scams or malware, once a day. Pages are checked against it on your computer: no address is sent.</td><td>Settings → Privacy → Warn about scam sites</td></tr>
+<tr><td>Google (<code>redirector.gvt1.com</code>)</td><td>A dictionary, once per language, when Windows has none for it, and on Linux. What you type is checked on your computer.</td><td>Settings → General → Check spelling</td></tr>
 <tr><td>The sites you visit</td><td>Fetching their icons once a day for your new tab tiles and history.</td><td>Clear history</td></tr>
 <tr><td>The sites you visit</td><td>The browser's name and version, as every browser sends: Keiroid's says Chrome, Electron and Keiroid. Google sign-in, WhatsApp and Teams refuse that, so they get it without the last two.</td><td>No</td></tr>
 <tr><td>The AI provider you choose</td><td>Only when you use the Ask panel: Anthropic, an OpenAI-compatible server, or one on your computer.</td><td>Don't use Ask</td></tr>

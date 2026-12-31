@@ -14,13 +14,14 @@ function el(tag, text = '', attrs = {}) {
 
 /**
  * Release notes as headings and bullets. The download table, the diff link and HTML wrappers are left out:
- * this page already shows the files, and nothing from a release is ever turned into markup.
+ * this page already shows the files, and nothing from a release is ever turned into markup. So is what Keiroid does overall
+ * (release-notes/features.md), which comes last: the rest of the site says it.
  * @param {string} body
  * @returns {{ heading: boolean, text: string }[]}
  */
 function lines(body) {
   const skip = /^(\||<|\*\*(Full Changelog|All changes)|Already running|small fixes)/i;
-  return body.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !skip.test(l) && !/^#{1,2}\s/.test(l) && !/^###\s+get it/i.test(l))
+  return body.split(/^## Everything Keiroid does/m)[0].split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !skip.test(l) && !/^#{1,2}\s/.test(l) && !/^###\s+get it/i.test(l))
     .map((l) => (l.startsWith('###') ? { heading: true, text: l.replace(/^#+\s*/, '') } : { heading: false, text: l.replace(/^[*-]\s+/, '') }));
 }
 
